@@ -263,6 +263,7 @@ fn as_exp_accurate(x: f64, t: f64, tz: DoubleDouble, ie: i64) -> f64 {
         f = DoubleDouble::add(tz, f);
 
         let new_f = DoubleDouble::from_exact_add(f64::from_bits(ix), f.hi);
+        f.hi = new_f.hi;
         f.lo += new_f.lo;
         f.hi = to_denormal(f.hi + f.lo);
     } else {
@@ -440,5 +441,16 @@ mod tests {
         assert_eq!(f_exp(f64::INFINITY), f64::INFINITY);
         assert_eq!(f_exp(f64::NEG_INFINITY), 0.);
         assert!(f_exp(f64::NAN).is_nan());
+        for (x_bits, expected) in [
+            (0xc086_263f_be0d_7fb7, 0x000a_e3f2_3bc1_40a5),
+            (0xc086_27d1_c419_7bd4, 0x0008_f309_8119_3cab),
+            (0xc086_28b6_9269_3005, 0x0008_00db_dd17_c3e9),
+            (0xc086_2965_e1a6_faa6, 0x0007_58c5_c4f7_4071),
+            (0xc086_2a89_e63d_7531, 0x0006_5ed7_41f1_1bae),
+        ] {
+            let x = f64::from_bits(x_bits);
+            assert_eq!(f_exp(x).to_bits(), expected);
+            assert_eq!(exp_gen(x, GenericExpfBackend {}).to_bits(), expected);
+        }
     }
 }
