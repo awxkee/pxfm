@@ -427,6 +427,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_atan2pi_tiny_angle_sign() {
+        assert_eq!(f_atan2pi(-1e-300, 1e300).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2pi(-1e-200, 1e200).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2pi(-1e-30, 1e300).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2pi(-5e-324, 2.0).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2pi(1e-300, 1e300).to_bits(), 0);
+    }
+
+    #[test]
     fn test_atan2pi() {
         assert_eq!(
             f_atan2pi(-0.000000000000010659658919444194, 2088960.4374061823),

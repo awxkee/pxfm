@@ -106,11 +106,14 @@ fn f_powi(x: f64, y: f64) -> f64 {
 
     let dz = if POWI_HAS_RECIP && y.is_sign_negative() {
         // Below 2^-968, the products forming the accumulator can lose low bits
-        // to underflow before we take the reciprocal. Above 2^915, the
-        // double-double or triple-double reciprocal can lose low bits to
-        // subnormal underflow.
-        if !(f64::from_bits(0x0370_0000_0000_0000)..=f64::from_bits(0x7920_0000_0000_0000))
-            .contains(&acc.hi.abs())
+        // to underflow before we take the reciprocal. A product at or above
+        // 2^-968 has operand exponents summing to at least -969, so its exact
+        // 106-bit significand fits down to the subnormal grid (2^-1074).
+        // At 2^900 and above, use the dyadic path to preserve the low terms
+        // of the reciprocal, including those in the triple-double fallback.
+        let magnitude = acc.hi.abs();
+        if magnitude < f64::from_bits(0x0370_0000_0000_0000)
+            || magnitude >= f64::from_bits(0x7830_0000_0000_0000)
         {
             let sign = if x.is_sign_negative() && is_odd_exponent(y.to_bits() & i64::MAX as u64) {
                 -1.0
