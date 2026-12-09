@@ -201,6 +201,7 @@ fn exp10_gen<B: ExpfBackend>(x: f64, backend: B) -> f64 {
         // x <= -307.653: exp10(x) < 2^-1022
         ix = 1u64.wrapping_sub(ie as u64).wrapping_shl(52);
         tz = DoubleDouble::from_exact_add(f64::from_bits(ix), fh);
+        fh = tz.hi;
         fl += tz.lo;
 
         let ub = fh + (fl + EPS);
@@ -267,5 +268,18 @@ mod tests {
         assert_eq!(f_exp10(f64::INFINITY), f64::INFINITY);
         assert_eq!(f_exp10(f64::NEG_INFINITY), 0.);
         assert!(f_exp10(f64::NAN).is_nan());
+        for (x, expected) in [
+            (f64::from_bits(0xc073_3a71_46f7_2a42), 0x000f_ffff_ffff_ffe3),
+            (-308.0, 0x0007_30d6_7819_e8d2),
+            (-310.0, 0x0000_1268_8b70_e62b),
+            (-315.0, 0x0000_0000_0c10_69cd),
+            (-320.0, 0x0000_0000_0000_07e8),
+            (-323.0, 0x0000_0000_0000_0002),
+            (f64::from_bits(0xc074_39b7_46e3_6b52), 0x0000_0000_0000_0001),
+            (-324.0, 0x0000_0000_0000_0000),
+        ] {
+            assert_eq!(f_exp10(x).to_bits(), expected);
+            assert_eq!(exp10_gen(x, GenericExpfBackend {}).to_bits(), expected);
+        }
     }
 }

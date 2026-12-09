@@ -106,10 +106,12 @@ fn f_powi(x: f64, y: f64) -> f64 {
 
     let dz = if POWI_HAS_RECIP && y.is_sign_negative() {
         // Below 2^-968, the products forming the accumulator can lose low bits
-        // to underflow before we take the reciprocal. A product at or above
-        // 2^-968 has operand exponents summing to at least -969, so its exact
-        // 106-bit significand fits down to the subnormal grid (2^-1074).
-        if acc.hi.abs() < f64::from_bits(0x0370_0000_0000_0000) {
+        // to underflow before we take the reciprocal. Above 2^915, the
+        // double-double or triple-double reciprocal can lose low bits to
+        // subnormal underflow.
+        if !(f64::from_bits(0x0370_0000_0000_0000)..=f64::from_bits(0x7920_0000_0000_0000))
+            .contains(&acc.hi.abs())
+        {
             let sign = if x.is_sign_negative() && is_odd_exponent(y.to_bits() & i64::MAX as u64) {
                 -1.0
             } else {
@@ -301,7 +303,15 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     let mut x = x;
 
     if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+        let x_is_snan = x_a > 0x7ff0_0000_0000_0000 && x_a < 0x7ff8_0000_0000_0000;
+        let y_is_snan = y_a > 0x7ff0_0000_0000_0000 && y_a < 0x7ff8_0000_0000_0000;
+        if y_a == 0 && !x_is_snan {
+            return 1.0;
+        }
+        if x_u == 0x3ff0_0000_0000_0000 && !y_is_snan {
+            return 1.0;
+        }
+        return x + y;
     }
 
     let mut s = 1.0;
@@ -717,6 +727,20 @@ mod tests {
         assert_eq!(f_pow(x, 5.0).to_bits(), 0);
         let below_one = f64::from_bits(1.0f64.to_bits() - 1);
         assert_eq!(f_pow(f64::from_bits(1), below_one).to_bits(), 1);
+        assert_eq!(f_pow(1.0, f64::NAN), 1.0);
+        assert_eq!(f_pow(1.0, -f64::NAN), 1.0);
+        assert_eq!(f_pow(f64::NAN, 0.0), 1.0);
+        assert_eq!(f_pow(f64::NAN, -0.0), 1.0);
+        assert!(f_pow(-1.0, f64::NAN).is_nan());
+        let snan = f64::from_bits(0x7ff0_0000_0000_0001);
+        assert!(f_pow(1.0, snan).is_nan());
+        assert!(f_pow(snan, 0.0).is_nan());
+        assert!(f_pow(snan, -0.0).is_nan());
+        assert_eq!(f_pow(10.0, -308.0).to_bits(), 0x0007_30d6_7819_e8d2);
+        assert_eq!(
+            f_pow(10.0, f64::from_bits(0xc073_3a71_46f7_2a42)).to_bits(),
+            0x000f_ffff_ffff_ffe3
+        );
     }
 
     #[test]
@@ -738,5 +762,14 @@ mod tests {
         assert_eq!(f_pow(above_half, 25.).to_bits(), 1);
         assert_eq!(f_pow(-above_half, 25.).to_bits(), (1 << 63) | 1);
         assert_eq!(f_pow(0.000000000000011074474670636028, -22.), 10589880229528372000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.);
+        for (x_bits, y, expected) in [
+            (0x408f_ffff_ffff_fffd, -99.0, 0x0210_0000_0000_0095),
+            (0xc08f_ffff_ffff_fffd, -99.0, 0x8210_0000_0000_0095),
+            (0x408f_ffff_ffff_ffff, -101.0, 0x00d0_0000_0000_0033),
+            (0xc08f_ffff_ffff_ffff, -101.0, 0x80d0_0000_0000_0033),
+            (0xc08f_fd94_b875_2705, -102.0, 0x0030_7d44_8457_4011),
+        ] {
+            assert_eq!(f_pow(f64::from_bits(x_bits), y).to_bits(), expected);
+        }
     }
 }
