@@ -685,7 +685,6 @@ pub(crate) fn atan2_hard(y: f64, x: f64) -> DyadicFloat128 {
 
 static IS_NEG: [f64; 2] = [1.0, -1.0];
 const ZERO: DoubleDouble = DoubleDouble::new(0.0, 0.0);
-const MZERO: DoubleDouble = DoubleDouble::new(-0.0, -0.0);
 const PI: DoubleDouble = DoubleDouble::new(
     f64::from_bits(0x3ca1a62633145c07),
     f64::from_bits(0x400921fb54442d18),
@@ -714,9 +713,39 @@ const THREE_PI_OVER_4: DoubleDouble = DoubleDouble::new(
 // Adjustment for constant term:
 //   CONST_ADJ[x_sign][y_sign][recip]
 static CONST_ADJ: [[[DoubleDouble; 2]; 2]; 2] = [
-    [[ZERO, MPI_OVER_2], [MZERO, MPI_OVER_2]],
+    [[ZERO, MPI_OVER_2], [ZERO, MPI_OVER_2]],
     [[MPI, PI_OVER_2], [MPI, PI_OVER_2]],
 ];
+
+/// Handles atan2(y, x) for x > 0 and |y/x| <= 2^-1022, where the angle is
+/// t - t^3/3 + ..., t = |y/x|. The quotient `num / den` is correctly rounded
+/// except when t is exactly a midpoint of the subnormal grid: then the true
+/// angle is slightly below t and has to round toward zero, not to even.
+#[cold]
+#[inline(never)]
+fn atan2_tiny_quotient(num: f64, den: f64, q: f64) -> f64 {
+    const MANT_MASK: u64 = (1u64 << 52) - 1;
+    let nb = num.to_bits();
+    let db = den.to_bits();
+    // num and den are normal here.
+    let mn = ((nb & MANT_MASK) | (1u64 << 52)) as u128;
+    let md = ((db & MANT_MASK) | (1u64 << 52)) as u128;
+    // t * 2^1075 = mn * 2^s / md
+    let s = 1075i64 + (nb >> 52) as i64 - (db >> 52) as i64;
+    if !(0..=64).contains(&s) {
+        return q;
+    }
+    let a = mn << s;
+    if a % md != 0 {
+        return q;
+    }
+    let v = a / md;
+    if v & 1 == 0 {
+        return q;
+    }
+    // t is the midpoint (v * 2^-1075), so truncate to the lower neighbor.
+    f64::from_bits((v >> 1) as u64)
+}
 
 // Exceptional cases:
 //   EXCEPT[y_except][x_except][x_is_neg]
@@ -806,11 +835,11 @@ fn atan2_gen_fma(y: f64, x: f64) -> f64 {
     // We have the following bound for normalized n and d:
     //   2^(-exp_diff - 1) < n/d < 2^(-exp_diff + 1).
     if exp_diff > 54 {
-        return f_fmla(
-            final_sign,
-            const_term.hi,
-            final_sign * (const_term.lo + num / den),
-        );
+        let mut q = num / den;
+        if const_term.hi == 0. && q <= f64::MIN_POSITIVE {
+            q = atan2_tiny_quotient(num, den, q);
+        }
+        return f_fmla(final_sign, const_term.hi, final_sign * (const_term.lo + q));
     }
 
     let mut k = (64.0 * num / den).cpu_round();
@@ -930,11 +959,11 @@ unsafe fn atan2_fma_impl(y: f64, x: f64) -> f64 {
     // We have the following bound for normalized n and d:
     //   2^(-exp_diff - 1) < n/d < 2^(-exp_diff + 1).
     if exp_diff > 54 {
-        return f64::mul_add(
-            final_sign,
-            const_term.hi,
-            final_sign * (const_term.lo + num / den),
-        );
+        let mut q = num / den;
+        if const_term.hi == 0. && q <= f64::MIN_POSITIVE {
+            q = atan2_tiny_quotient(num, den, q);
+        }
+        return f64::mul_add(final_sign, const_term.hi, final_sign * (const_term.lo + q));
     }
 
     let mut k = (64.0 * num / den).round();
@@ -1024,6 +1053,30 @@ mod tests {
         assert_eq!(
             f_atan2(1.220342145227879E-321, 6.9806238698201653E-309),
             0.00000000000017481849301519772
+        );
+    }
+
+    #[test]
+    fn test_atan2_tiny_angle() {
+        // An underflowed angle keeps the sign of y.
+        assert_eq!(f_atan2(-1e-300, 1e300).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2(-1e-200, 1e200).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2(-1e-30, 1e300).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2(-5e-324, 2.0).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(f_atan2(1e-300, 1e300).to_bits(), 0);
+        // y / x exactly halfway between two subnormals rounds toward zero.
+        let y = f64::from_bits(0x0000_1268_8b70_e62b);
+        assert_eq!(f_atan2(y, 2.0).to_bits(), 0x0000_0934_45b8_7315);
+        assert_eq!(f_atan2(-y, 2.0).to_bits(), 0x8000_0934_45b8_7315);
+        assert_eq!(f_atan2(f64::from_bits(3), 2.0).to_bits(), 1);
+        assert_eq!(f_atan2(f64::from_bits(1), 2.0).to_bits(), 0);
+        let y = f64::from_bits(0x001f_ffff_ffff_ffff);
+        assert_eq!(f_atan2(y, 2.0).to_bits(), 0x000f_ffff_ffff_ffff);
+        // Exact quotients that are not midpoints are unchanged.
+        assert_eq!(f_atan2(f64::from_bits(4), 2.0).to_bits(), 2);
+        assert_eq!(
+            f_atan2(f64::from_bits(0x0020_0000_0000_0000), 2.0).to_bits(),
+            0x0010_0000_0000_0000
         );
     }
 }
