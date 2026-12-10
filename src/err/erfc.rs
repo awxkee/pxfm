@@ -595,16 +595,10 @@ fn exp_accurate(x_dd: DoubleDouble) -> Exp {
     Exp { e: k, result: v }
 }
 
+/// erfc(x) as 2^e * (v.hi + v.lo), for 0x1.b59ffb450828cp+0 < x < 0x1.b39dc41e48bfdp+4.
+/// Returns (v, e).
 #[cold]
-fn erfc_asympt_accurate(x: f64) -> f64 {
-    /* subnormal exceptions */
-    if x == f64::from_bits(0x403a8f7bfbd15495) {
-        return dd_fmla(
-            f64::from_bits(0x0000000000000001),
-            -0.25,
-            f64::from_bits(0x000667bd620fd95b),
-        );
-    }
+pub(crate) fn erfc_asympt_accurate_dd(x: f64) -> (DoubleDouble, i32) {
     let u_dd = DoubleDouble::from_exact_mult(x, x);
     let exp_result = exp_accurate(DoubleDouble::new(-u_dd.lo, -u_dd.hi));
 
@@ -653,17 +647,32 @@ fn erfc_asympt_accurate(x: f64) -> f64 {
     /* now multiply (uh+ul)*(eh+el), after normalizing uh+ul to reduce the
     number of exceptional cases */
     u_dd = DoubleDouble::from_exact_add(u_dd.hi, u_dd.lo);
-    let v = DoubleDouble::quick_mult(u_dd, exp_result.result);
+    (
+        DoubleDouble::quick_mult(u_dd, exp_result.result),
+        exp_result.e,
+    )
+}
+
+#[cold]
+fn erfc_asympt_accurate(x: f64) -> f64 {
+    /* subnormal exceptions */
+    if x == f64::from_bits(0x403a8f7bfbd15495) {
+        return dd_fmla(
+            f64::from_bits(0x0000000000000001),
+            -0.25,
+            f64::from_bits(0x000667bd620fd95b),
+        );
+    }
+    let (v, e) = erfc_asympt_accurate_dd(x);
     /* multiply by 2^e */
-    /* multiply by 2^e */
-    let mut res = ldexp(v.to_f64(), exp_result.e);
+    let mut res = ldexp(v.to_f64(), e);
     if res < f64::from_bits(0x0010000000000000) {
         /* for erfc(x) in the subnormal range, we have to perform a special
         rounding */
-        let mut corr = v.hi - ldexp(res, -exp_result.e);
+        let mut corr = v.hi - ldexp(res, -e);
         corr += v.lo;
         /* add corr*2^e */
-        res += ldexp(corr, exp_result.e);
+        res += ldexp(corr, e);
     }
     res
 }
