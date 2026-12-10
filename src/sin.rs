@@ -231,16 +231,7 @@ pub(crate) fn sin_accurate_near_zero(x: f64) -> f64 {
         (0x3a6333ef7a00ce40, 0x3de6120ca00ce3a2),
     ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
-    let mut p = DoubleDouble::quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[6]),
-        DoubleDouble::from_bit_pair(C[5]),
-    );
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[4]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::quick_mul_add_f64(x2, p, f64::from_bits(0x3ff0000000000000));
+    let [mut p] = DoubleDouble::horner_pairs_quick(x2, [&C]);
     p = DoubleDouble::quick_mult_f64(p, x);
     p.to_f64()
 }
@@ -380,15 +371,7 @@ pub(crate) fn cos_accurate_near_zero(x: f64) -> f64 {
         (0x3b307fd5e1b021b3, 0xbe927e0d57d894f8),
     ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
-    let mut p = DoubleDouble::quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[5]),
-        DoubleDouble::from_bit_pair(C[4]),
-    );
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[0]));
+    let [p] = DoubleDouble::horner_pairs_quick(x2, [&C]);
     p.to_f64()
 }
 

@@ -26,7 +26,9 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+#[cfg(feature = "gamma")]
 use crate::common::f_fmla;
+#[cfg(feature = "gamma")]
 use crate::rounding::CpuRound;
 
 #[derive(Debug, Copy, Clone)]
@@ -39,8 +41,26 @@ impl ArgumentReducerPi {
     // k = round(x * 32 / pi) and y = (x * 32 / pi) - k.
     #[inline(always)]
     pub(crate) fn reduce(self) -> (f64, i64) {
-        let kd = (self.x * 32.).cpu_round();
-        let y = f_fmla(self.x, 32.0, -kd);
+        // x * 32 is exact, hence y = x * 32 - kd is exact as well.
+        let prod = self.x * 32.;
+        #[cfg(any(
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                target_feature = "sse4.1"
+            ),
+            target_arch = "aarch64"
+        ))]
+        let kd = prod.round_ties_even();
+        #[cfg(not(any(
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                target_feature = "sse4.1"
+            ),
+            target_arch = "aarch64"
+        )))]
+        // Callers guarantee |x| <= 2^24, so |prod| <= 2^29
+        let kd = crate::sin_cosf::argument_reduction::round_small(prod);
+        let y = prod - kd;
         (y, unsafe {
             kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
         })
@@ -51,8 +71,10 @@ impl ArgumentReducerPi {
     #[inline(always)]
     #[allow(unused)]
     pub(crate) fn reduce_fma(self) -> (f64, i64) {
-        let kd = (self.x * 32.).round();
-        let y = f64::mul_add(self.x, 32.0, -kd);
+        // x * 32 is exact, hence y = x * 32 - kd is exact as well.
+        let prod = self.x * 32.;
+        let kd = prod.round_ties_even();
+        let y = prod - kd;
         (y, unsafe {
             kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
         })
@@ -60,22 +82,11 @@ impl ArgumentReducerPi {
 
     // Return k and y, where
     // k = round(x * 2 / pi) and y = (x * 2 / pi) - k.
+    #[cfg(feature = "gamma")]
     #[inline(always)]
     pub(crate) fn reduce_0p25(self) -> (f64, i64) {
         let kd = (self.x + self.x).cpu_round();
         let y = f_fmla(kd, -0.5, self.x);
-        (y, unsafe {
-            kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
-        })
-    }
-
-    // Return k and y, where
-    // k = round(x * 2 / pi) and y = (x * 2 / pi) - k.
-    #[inline(always)]
-    #[allow(unused)]
-    pub(crate) fn reduce_0p25_fma(self) -> (f64, i64) {
-        let kd = (self.x + self.x).round();
-        let y = f64::mul_add(kd, -0.5, self.x);
         (y, unsafe {
             kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
         })

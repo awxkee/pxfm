@@ -52,16 +52,7 @@ fn tiny_hard(x: f64) -> f64 {
         (0x3c3b271ceb5c60a0, 0x3fbc71ca10b30518),
     ];
 
-    let mut r = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(C[6]),
-        x,
-        DoubleDouble::from_bit_pair(C[5]),
-    );
-    r = DoubleDouble::mul_f64_add(r, x, DoubleDouble::from_bit_pair(C[4]));
-    r = DoubleDouble::mul_f64_add(r, x, DoubleDouble::from_bit_pair(C[3]));
-    r = DoubleDouble::mul_f64_add(r, x, DoubleDouble::from_bit_pair(C[2]));
-    r = DoubleDouble::mul_f64_add(r, x, DoubleDouble::from_bit_pair(C[1]));
-    r = DoubleDouble::mul_f64_add(r, x, DoubleDouble::from_bit_pair(C[0]));
+    let [mut r] = DoubleDouble::horner_pairs_f64(x, [&C[0..=6]]);
     r = DoubleDouble::mul_f64_add_f64(r, x, f64::from_bits(0xbfe0000000000000));
     r = DoubleDouble::quick_mult(r, x2);
     r.to_f64()

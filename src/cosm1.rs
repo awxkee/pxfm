@@ -70,12 +70,7 @@ fn cosm1_tiny_hard(x: f64) -> f64 {
         (0x3b918f45acdd1fb2, 0x3efa019ddf5a583a),
     ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
-    let mut p = DoubleDouble::mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[2]),
-        DoubleDouble::from_bit_pair(C[1]),
-    );
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[0]));
+    let [mut p] = DoubleDouble::horner_pairs(x2, [&C]);
     p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(0xbfe0000000000000));
     p = DoubleDouble::quick_mult(p, x2);
     p.to_f64()

@@ -27,6 +27,7 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::bessel::j0f::j1f_rsqrt;
+use crate::common::f_fmla;
 use crate::exponents::core_expf;
 use crate::polyeval::{f_estrin_polyeval8, f_estrin_polyeval9};
 
@@ -58,9 +59,12 @@ pub fn f_i2f(x: f32) -> f32 {
         // |x| <= 7.75
         if xb <= 0x34000000u32 {
             // |x| <= f32::EPSILON
+            // x^2/8 is exact in f64; I2(x) > x^2/8 by a relative 2^-49 at most,
+            // less than the distance from x^2/8 to any f32 rounding boundary
+            // other than an exact tie, which the 2^-50 nudge breaks upward.
             let dx = x as f64;
-            const R: f64 = 1. / 8.;
-            return (dx * dx * R) as f32;
+            let v = dx * dx * 0.125;
+            return f_fmla(v, f64::from_bits(0x3cd0000000000000), v) as f32;
         }
         return i2f_small(f32::from_bits(xb));
     }

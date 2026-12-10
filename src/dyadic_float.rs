@@ -637,6 +637,26 @@ impl DyadicFloat128 {
     }
 }
 
+impl DyadicFloat128 {
+    /// Evaluates `c[0] + c[1] x + ... + c[n-1] x^(n-1)` by Horner's scheme,
+    /// exactly as the loop `p = c[n-1]; for i in (0..n-1).rev() { p = p * x + c[i] }`.
+    ///
+    /// Kept out of line on purpose: the 128-bit multiply and add are large, and
+    /// every caller is a slow fallback path, so one shared copy beats inlining
+    /// the loop at each call site.
+    #[inline(never)]
+    pub(crate) fn horner(x: DyadicFloat128, c: &[DyadicFloat128]) -> DyadicFloat128 {
+        let Some((last, rest)) = c.split_last() else {
+            return DyadicFloat128::zero();
+        };
+        let mut p = *last;
+        for ci in rest.iter().rev() {
+            p = p.quick_mul(&x).quick_add(ci);
+        }
+        p
+    }
+}
+
 impl Sub<DyadicFloat128> for DyadicFloat128 {
     type Output = DyadicFloat128;
     #[inline]

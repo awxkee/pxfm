@@ -65,41 +65,6 @@ fn inverf_0p06_to_0p75(x: f64) -> f64 {
     let x2 = DoubleDouble::from_exact_mult(x, x);
     let vz = DoubleDouble::full_add_f64(x2, -0.5625);
 
-    let vx2 = vz * vz;
-    let vx4 = vx2 * vx2;
-    let vx8 = vx4 * vx4;
-
-    let p0 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(P[1]),
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let p1 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(P[3]),
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let p2 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(P[5]),
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let p3 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(P[7]),
-        DoubleDouble::from_bit_pair(P[6]),
-    );
-    let p4 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(P[9]),
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-
-    let q0 = DoubleDouble::mul_add(vx2, p1, p0);
-    let q1 = DoubleDouble::mul_add(vx2, p3, p2);
-
-    let r0 = DoubleDouble::mul_add(vx4, q1, q0);
-    let num = DoubleDouble::mul_add(vx8, p4, r0);
     // Generated in Wolfram Mathematica:
     // <<FunctionApproximations`
     // ClearAll["Global`*"]
@@ -127,37 +92,7 @@ fn inverf_0p06_to_0p75(x: f64) -> f64 {
         (0xbbcaa226fb7b30a8, 0xbf41be65038ccfe6),
     ];
 
-    let p0 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(Q[1]),
-        DoubleDouble::from_bit_pair(Q[0]),
-    );
-    let p1 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(Q[3]),
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let p2 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(Q[5]),
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let p3 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(Q[7]),
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    let p4 = DoubleDouble::mul_add(
-        vz,
-        DoubleDouble::from_bit_pair(Q[9]),
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-
-    let q0 = DoubleDouble::mul_add(vx2, p1, p0);
-    let q1 = DoubleDouble::mul_add(vx2, p3, p2);
-
-    let r0 = DoubleDouble::mul_add(vx4, q1, q0);
-    let den = DoubleDouble::mul_add(vx8, p4, r0);
+    let [num, den] = DoubleDouble::estrin_pairs(vz, [&P, &Q]);
 
     let r = DoubleDouble::div(num, den);
     let k = DoubleDouble::quick_mult_f64(r, x);
@@ -190,43 +125,6 @@ fn inverf_asympt_small(z: DoubleDouble, zeta_sqrt: DoubleDouble, x: f64) -> f64 
         (0xbbfcbff4a9737936, 0x3f8936117ccbff83),
     ];
 
-    let z2 = DoubleDouble::quick_mult(z, z);
-    let z4 = DoubleDouble::quick_mult(z2, z2);
-    let z8 = DoubleDouble::quick_mult(z4, z4);
-
-    let q0 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(P[1]),
-        z,
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let q1 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(P[3]),
-        z,
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let q2 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(P[5]),
-        z,
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let q3 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(P[7]),
-        z,
-        DoubleDouble::from_bit_pair(P[6]),
-    );
-    let q4 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(P[9]),
-        z,
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-
-    let r0 = DoubleDouble::mul_add(z2, q1, q0);
-    let r1 = DoubleDouble::mul_add(z2, q3, q2);
-
-    let s0 = DoubleDouble::mul_add(z4, r1, r0);
-    let s1 = DoubleDouble::mul_add(z2, DoubleDouble::from_bit_pair(P[10]), q4);
-    let num = DoubleDouble::mul_add(z8, s1, s0);
-
     // See numerator generation above:
     // poly=den;
     // coeffs=CoefficientList[poly,z];
@@ -245,38 +143,7 @@ fn inverf_asympt_small(z: DoubleDouble, zeta_sqrt: DoubleDouble, x: f64) -> f64 
         (0x3d2a988eb552ef44, 0x40815a46f12bafe3),
     ];
 
-    let q0 = DoubleDouble::mul_add_f64(
-        DoubleDouble::from_bit_pair(Q[1]),
-        z,
-        f64::from_bits(0x3ff0000000000000),
-    );
-    let q1 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(Q[3]),
-        z,
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let q2 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(Q[5]),
-        z,
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let q3 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(Q[7]),
-        z,
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    let q4 = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(Q[9]),
-        z,
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-
-    let r0 = DoubleDouble::mul_add(z2, q1, q0);
-    let r1 = DoubleDouble::mul_add(z2, q3, q2);
-
-    let s0 = DoubleDouble::mul_add(z4, r1, r0);
-    let s1 = DoubleDouble::mul_add(z2, DoubleDouble::from_bit_pair(Q[10]), q4);
-    let den = DoubleDouble::mul_add(z8, s1, s0);
+    let [num, den] = DoubleDouble::estrin_pairs_cx(z, [&P, &Q]);
     let r = DoubleDouble::div(num, den);
     let k = DoubleDouble::quick_mult(r, zeta_sqrt);
     f64::copysign(k.to_f64(), x)
@@ -314,55 +181,6 @@ fn inverf_asympt_long(z: DoubleDouble, zeta_sqrt: DoubleDouble, x: f64) -> f64 {
         (0x3c326105c49e5a1a, 0xbfab44bd8b4e3138),
     ];
 
-    let z2 = z * z;
-    let z4 = z2 * z2;
-    let z8 = z4 * z4;
-
-    let g0 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[1]),
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let g1 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[3]),
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let g2 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[5]),
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let g3 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[7]),
-        DoubleDouble::from_bit_pair(P[6]),
-    );
-    let g4 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[9]),
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-    let g5 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[11]),
-        DoubleDouble::from_bit_pair(P[10]),
-    );
-    let g6 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(P[13]),
-        DoubleDouble::from_bit_pair(P[12]),
-    );
-
-    let h0 = DoubleDouble::mul_add(z2, g1, g0);
-    let h1 = DoubleDouble::mul_add(z2, g3, g2);
-    let h2 = DoubleDouble::mul_add(z2, g5, g4);
-
-    let q0 = DoubleDouble::mul_add(z4, h1, h0);
-    let q1 = DoubleDouble::mul_add(z4, g6, h2);
-
-    let num = DoubleDouble::mul_add(z8, q1, q0);
-
     // See numerator generation above:
     // poly=den;
     // coeffs=CoefficientList[poly,z];
@@ -384,50 +202,7 @@ fn inverf_asympt_long(z: DoubleDouble, zeta_sqrt: DoubleDouble, x: f64) -> f64 {
         (0x3d6938ea702c0328, 0x40c923ee1ab270c4),
     ];
 
-    let g0 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[1]),
-        DoubleDouble::from_bit_pair(Q[0]),
-    );
-    let g1 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[3]),
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let g2 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[5]),
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let g3 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[7]),
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    let g4 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[9]),
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-    let g5 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[11]),
-        DoubleDouble::from_bit_pair(Q[10]),
-    );
-    let g6 = DoubleDouble::mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[13]),
-        DoubleDouble::from_bit_pair(Q[12]),
-    );
-
-    let h0 = DoubleDouble::mul_add(z2, g1, g0);
-    let h1 = DoubleDouble::mul_add(z2, g3, g2);
-    let h2 = DoubleDouble::mul_add(z2, g5, g4);
-
-    let q0 = DoubleDouble::mul_add(z4, h1, h0);
-    let q1 = DoubleDouble::mul_add(z4, g6, h2);
-
-    let den = DoubleDouble::mul_add(z8, q1, q0);
+    let [num, den] = DoubleDouble::estrin_pairs(z, [&P, &Q]);
     let r = DoubleDouble::div(num, den);
 
     let k = DoubleDouble::quick_mult(r, zeta_sqrt);
@@ -586,11 +361,6 @@ pub fn f_erfinv(x: f64) -> f64 {
             f64::from_bits(0x3f7a98a2980282bb),
             f64::from_bits(0xbf142a246fd2c07c),
         );
-        let mut num = DoubleDouble::mul_f64_add(vz, ps_num, DoubleDouble::from_bit_pair(P[4]));
-        num = DoubleDouble::mul_add(vz, num, DoubleDouble::from_bit_pair(P[3]));
-        num = DoubleDouble::mul_add(vz, num, DoubleDouble::from_bit_pair(P[2]));
-        num = DoubleDouble::mul_add(vz, num, DoubleDouble::from_bit_pair(P[1]));
-        num = DoubleDouble::mul_add(vz, num, DoubleDouble::from_bit_pair(P[0]));
 
         // Generated in Wolfram Mathematica:
         // <<FunctionApproximations`
@@ -623,11 +393,7 @@ pub fn f_erfinv(x: f64) -> f64 {
             f64::from_bits(0xbf41be65038ccfe6),
         );
 
-        let mut den = DoubleDouble::mul_f64_add(vz, ps_den, DoubleDouble::from_bit_pair(Q[4]));
-        den = DoubleDouble::mul_add(vz, den, DoubleDouble::from_bit_pair(Q[3]));
-        den = DoubleDouble::mul_add(vz, den, DoubleDouble::from_bit_pair(Q[2]));
-        den = DoubleDouble::mul_add(vz, den, DoubleDouble::from_bit_pair(Q[1]));
-        den = DoubleDouble::mul_add(vz, den, DoubleDouble::from_bit_pair(Q[0]));
+        let [num, den] = DoubleDouble::horner_pairs_from(vz, [ps_num, ps_den], [&P, &Q]);
         let r = DoubleDouble::div(num, den);
         let k = DoubleDouble::quick_mult_f64(r, z);
         let err = f_fmla(

@@ -26,186 +26,139 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, is_integer};
-use crate::f_exp;
-use crate::logs::simple_fast_log;
-use crate::polyeval::{f_polyeval5, f_polyeval18};
+use crate::gamma::lgamma_rf::{lgamma_polyf, lgamma_stirlingf};
+use crate::gamma::tgamma::tgamma_core;
+use crate::gamma::tgamma_tables::{TGAMMA_POLY, TGAMMA_SINC};
+use crate::pow_exec::exp_d_fast;
 use crate::rounding::CpuFloor;
-use crate::sin_cosf::fast_sinpif;
+
+/// Computes gamma(x) in double precision and its relative error bound
+///
+/// x is finite, not zero, not negative integer, -42 < x < 35.05
+#[inline(always)]
+fn tgammaf_fast(x: f32) -> (f64, f64) {
+    // errors of table polynomials are below 2^-50, Stirling series with exponent below 2^-44
+    const ERR_POLY: f64 = f64::from_bits(0x3d00000000000000); // 2^-47
+    const ERR_EXP: f64 = f64::from_bits(0x3d50000000000000); // 2^-42
+    let dx = x as f64;
+    if x > 0. {
+        if x >= 12. {
+            return (exp_d_fast(lgamma_stirlingf(dx, -0.5)), ERR_EXP);
+        }
+        if x >= 1. {
+            let i = (dx * 16. - 15.5) as usize;
+            let t = dx - (1. + i as f64 * 0.0625);
+            return (lgamma_polyf(t, &TGAMMA_POLY[i]), ERR_POLY);
+        }
+        // gamma(x) = gamma(1 + x) / x
+        let i = (dx * 16. + 0.5) as usize;
+        let t = dx - i as f64 * 0.0625;
+        return (lgamma_polyf(t, &TGAMMA_POLY[i]) / dx, ERR_POLY);
+    }
+    let ax = -dx;
+    if ax < 1. {
+        // gamma(x) = gamma(2 + x) / (x * (1 + x))
+        let i = ((2. + dx) * 16. - 15.5) as usize;
+        let t = dx + (16 - i as i64) as f64 * 0.0625;
+        let p = lgamma_polyf(t, &TGAMMA_POLY[i]);
+        return (p / (dx * (1. + dx)), ERR_POLY);
+    }
+    // reflection: |gamma(-a)| = 1 / (a * f * sinc(f) * gamma(a))
+    let fl = ax.cpu_floor();
+    let f0 = ax - fl;
+    let f = if f0 > 0.5 { (fl + 1.) - ax } else { f0 };
+    let j = (f * 32. + 0.5) as usize;
+    let hs = lgamma_polyf(f - j as f64 * 0.03125, &TGAMMA_SINC[j]);
+    // gamma(x) is negative on (-n-1, -n) for even n
+    let sign = if (fl as i64 & 1) == 0 { -1. } else { 1. };
+    if ax < 12. {
+        let i = (ax * 16. - 15.5) as usize;
+        let t = ax - (1. + i as f64 * 0.0625);
+        let g = lgamma_polyf(t, &TGAMMA_POLY[i]);
+        return (sign / ((ax * f) * (hs * g)), ERR_POLY);
+    }
+    // a * gamma(a) = exp((a + 1/2) * log(a) - a + log(sqrt(2*pi)) + stirling series)
+    let e = exp_d_fast(-lgamma_stirlingf(ax, 0.5));
+    ((sign * e) / (f * hs), ERR_EXP)
+}
+
+/// Rounds to f32 a correctly rounded binary64 value `v` of some exact result, where
+/// `rem` has the sign of (exact - v), without double rounding.
+#[inline]
+pub(crate) fn round_f64_to_f32(v: f64, rem: f64) -> f32 {
+    let r = v as f32;
+    if !r.is_finite() {
+        return r;
+    }
+    let d = v - r as f64;
+    if d == 0. || rem == 0. {
+        return r;
+    }
+    // v is exactly in the middle of two floats when the next one is at the same distance
+    let n = if (d > 0.) == r.is_sign_positive() {
+        f32::from_bits(r.to_bits() + 1)
+    } else {
+        f32::from_bits(r.to_bits() - 1)
+    };
+    if n as f64 - v == d && (rem > 0.) == (d > 0.) {
+        return n;
+    }
+    r
+}
+
+#[cold]
+#[inline(never)]
+fn tgammaf_accurate(x: f32) -> f32 {
+    let (v, rem) = tgamma_core(x as f64);
+    round_f64_to_f32(v, rem)
+}
 
 /// True gamma function
 ///
 /// ulp 0.5
 pub fn f_tgammaf(x: f32) -> f32 {
     let xb = x.to_bits();
+    let ax = xb & 0x7fff_ffff;
     // filter out exceptional cases
-    if xb >= 0xffu32 << 23 || xb == 0 {
-        if xb.wrapping_shl(1) == 0 {
-            return f32::INFINITY;
+    if x.is_sign_positive() {
+        // zero, x >= 35.0401, inf, NaN
+        if xb.wrapping_sub(1) >= 0x420c2910u32 - 1 {
+            return if xb > 0x7f80_0000 {
+                x + x
+            } else {
+                f32::INFINITY
+            };
         }
-
-        if x.is_nan() {
-            return x + x;
-        }
-
-        if x.is_infinite() {
-            if x.is_sign_negative() {
+    } else {
+        // zero, x <= -42, -inf, NaN
+        if ax.wrapping_sub(1) >= 0x42280000u32 - 1 {
+            if ax == 0 {
+                return f32::NEG_INFINITY;
+            }
+            if ax > 0x7f80_0000 {
+                return x + x;
+            }
+            let fl = x.cpu_floor();
+            if fl == x {
+                // negative integer or -inf
                 return f32::NAN;
             }
-            return x;
+            // |gamma(x)| < 2^-150, negative when floor(x) is odd
+            return if (fl as i64 & 1) == 0 { 0. } else { -0. };
         }
-    }
-
-    let x_a = f32::from_bits(x.to_bits() & 0x7fff_ffff);
-    if x.is_sign_positive() && x_a.to_bits() >= 0x420c2910u32 {
-        // x >= 35.0401
-        return f32::INFINITY;
-    } else if x.is_sign_negative() && x_a.to_bits() >= 0x421a67dau32 {
-        // x <= -38.601418
-        if x == x.cpu_floor() {
+        if x.cpu_floor() == x {
             // integer where x < 0
             return f32::NAN;
         }
-        return -0.0;
     }
-
-    if x_a < 2e-8 {
-        // x is tiny then Gamma(x) = 1/x - euler
-        const EULER: f64 = f64::from_bits(0x3fe2788cfc6fb619);
-        let dx = x as f64;
-        let p = 1. / dx - EULER;
-        return p as f32;
-    } else if x_a < 2e-6 {
-        // x is small then Gamma(x) = 1/x - euler + a2*x
-        // a2 = 1/12 * (6 * euler^2 + pi^2)
-        const EULER: f64 = f64::from_bits(0x3fe2788cfc6fb619);
-        const A2: f64 = f64::from_bits(0x3fefa658c23b1578);
-        let dx = x as f64;
-        let p = 1. / dx + f_fmla(dx, A2, -EULER);
-        return p as f32;
+    let (r, err) = tgammaf_fast(x);
+    let e = r * err;
+    let lb = (r - e) as f32;
+    let ub = (r + e) as f32;
+    if lb == ub {
+        return lb;
     }
-
-    let mut fact = 1.0f64;
-    let mut parity = 1.0;
-    const PI: f64 = f64::from_bits(0x400921fb54442d18);
-    let mut dy = x as f64;
-    let mut result;
-
-    // reflection
-    if dy < 0. {
-        if is_integer(dy) {
-            return f32::NAN;
-        }
-        dy = f64::from_bits(dy.to_bits() & 0x7fff_ffff_ffff_ffff);
-        // x < ulp(x)
-        if x_a < f32::EPSILON {
-            return (1. / x as f64) as f32;
-        }
-        let y1 = x_a.cpu_floor();
-        let fraction = x_a - y1;
-        if fraction != 0.0
-        // is it an integer?
-        {
-            // is it odd or even?
-            if y1 != (y1 * 0.5).cpu_floor() * 2.0 {
-                parity = -1.0;
-            }
-            fact = -PI / fast_sinpif(fraction);
-            dy += 1.0;
-        }
-    }
-
-    if dy < 12.0 {
-        let y1 = dy;
-        let z;
-        let mut n = 0;
-        // x is in (eps, 1.0).
-        if dy < 1.0 {
-            z = dy;
-            dy += 1.0;
-        } else
-        // x is in [1.0, max].
-        {
-            n = dy as i32 - 1;
-            dy -= n as f64;
-            z = dy - 1.0;
-        }
-
-        // Gamma(x+1) on [1;2] generated by Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=Gamma[x+1]
-        // {err0, approx}=MiniMaxApproximation[f[z],{z,{0,1},17,0},WorkingPrecision->90]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]], {50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        result = f_polyeval18(
-            z,
-            f64::from_bits(0x3fefffffffffff19),
-            f64::from_bits(0xbfe2788cfc6d59a6),
-            f64::from_bits(0x3fefa658c133abd2),
-            f64::from_bits(0xbfed0a116184e1d0),
-            f64::from_bits(0x3fef6a4cd2befb54),
-            f64::from_bits(0xbfef6c4479fe9aca),
-            f64::from_bits(0x3fefc59bfa97e9bf),
-            f64::from_bits(0xbfefcfde03bfb0d9),
-            f64::from_bits(0x3fefa3ee5eab6681),
-            f64::from_bits(0xbfeed8130a67dd46),
-            f64::from_bits(0x3fecb6e603fdb5ed),
-            f64::from_bits(0xbfe8801e901b4c10),
-            f64::from_bits(0x3fe2356219082d3e),
-            f64::from_bits(0xbfd64ad556b6062a),
-            f64::from_bits(0x3fc5219e235288f4),
-            f64::from_bits(0xbfacad444cb0f4ec),
-            f64::from_bits(0x3f888ea3bfa9155a),
-            f64::from_bits(0xbf53d1776abc9eaa),
-        );
-        if y1 < dy {
-            result /= y1;
-        } else if y1 > dy {
-            for _ in 0..n {
-                result *= dy;
-                dy += 1.0;
-            }
-        }
-    } else {
-        // Stirling's approximation of Log(Gamma) and then Exp[Log[Gamma]]
-        let y_recip = 1. / dy;
-        let y_sqr = y_recip * y_recip;
-        // Bernoulli coefficients generated by SageMath:
-        // var('x')
-        // def bernoulli_terms(x, N):
-        //     S = 0
-        //     for k in range(1, N+1):
-        //         B = bernoulli(2*k)
-        //         term = (B / (2*k*(2*k-1))) * x**((2*k-1))
-        //         S += term
-        //     return S
-        //
-        // terms = bernoulli_terms(x, 5)
-        let bernoulli_poly = f_polyeval5(
-            y_sqr,
-            f64::from_bits(0x3fb5555555555555),
-            f64::from_bits(0xbf66c16c16c16c17),
-            f64::from_bits(0x3f4a01a01a01a01a),
-            f64::from_bits(0xbf43813813813814),
-            f64::from_bits(0x3f4b951e2b18ff23),
-        );
-        // Log[Gamma(x)] = x*log(x) - x + 1/2*Log(2*PI/x) + bernoulli_terms
-        const LOG2_PI_OVER_2: f64 = f64::from_bits(0x3fed67f1c864beb5);
-        let mut log_gamma = f_fmla(bernoulli_poly, y_recip, -dy) + LOG2_PI_OVER_2;
-        log_gamma = f_fmla(simple_fast_log(dy), dy - 0.5, log_gamma);
-        result = f_exp(log_gamma);
-    }
-
-    result *= parity;
-    if fact != 1.0 {
-        result = fact / result;
-    }
-
-    result as f32
+    tgammaf_accurate(x)
 }
 
 #[cfg(test)]
@@ -225,9 +178,17 @@ mod tests {
         assert_eq!(f_tgammaf(-1.3559477), 2.892815);
         assert_eq!(f_tgammaf(-2.3559477), -1.2278775);
         assert_eq!(f_tgammaf(0.0), f32::INFINITY);
-        assert_eq!(f_tgammaf(-0.0), f32::INFINITY);
+        assert_eq!(f_tgammaf(-0.0), f32::NEG_INFINITY);
         assert_eq!(f_tgammaf(f32::INFINITY), f32::INFINITY);
         assert!(f_tgammaf(f32::NEG_INFINITY).is_nan());
         assert!(f_tgammaf(f32::NAN).is_nan());
+        // previously misrounded
+        assert_eq!(f_tgammaf(6.1763377e-15), 1.6190824e14);
+        // subnormal results
+        assert_eq!(f_tgammaf(-3.8899155e1), -1e-45);
+        assert_eq!(f_tgammaf(-3.9002632e1), 1.8e-44);
+        assert_eq!(f_tgammaf(-4.1000008e1), 4e-45);
+        assert!(f_tgammaf(-42.5).is_sign_negative());
+        assert!(f_tgammaf(-43.5).is_sign_positive());
     }
 }

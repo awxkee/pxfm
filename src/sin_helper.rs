@@ -43,15 +43,7 @@ fn sin_eval_dd(z: DoubleDouble) -> DoubleDouble {
         (0xbb6c154f8ddc6c00, 0x3ec71de3a556c734),
     ];
     let x2 = DoubleDouble::quick_mult(z, z);
-    let mut p = DoubleDouble::mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(SIN_C[4]),
-        DoubleDouble::from_bit_pair(SIN_C[3]),
-    );
-
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(SIN_C[2]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(SIN_C[1]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(SIN_C[0]));
+    let [p] = DoubleDouble::horner_pairs(x2, [&SIN_C]);
     DoubleDouble::quick_mult(p, z)
 }
 
@@ -124,15 +116,7 @@ fn cos_eval_dd(z: DoubleDouble) -> DoubleDouble {
         (0x3b3a01a01a01a01a, 0x3efa01a01a01a01a),
     ];
 
-    let mut p = DoubleDouble::mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(COS_C[4]),
-        DoubleDouble::from_bit_pair(COS_C[3]),
-    );
-
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(COS_C[2]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(COS_C[1]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(COS_C[0]));
+    let [p] = DoubleDouble::horner_pairs(x2, [&COS_C]);
 
     p
 }
@@ -230,15 +214,7 @@ pub(crate) fn sincos_eval_dd(u: DoubleDouble) -> SinCos {
         (0xbb6c154f8ddc6c00, 0x3ec71de3a556c734),
     ];
     let x2 = DoubleDouble::quick_mult(u, u);
-    let mut p = DoubleDouble::quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(SIN_C[4]),
-        DoubleDouble::from_bit_pair(SIN_C[3]),
-    );
-
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(SIN_C[2]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(SIN_C[1]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(SIN_C[0]));
+    let [p] = DoubleDouble::horner_pairs_quick(x2, [&SIN_C]);
     let sin_u = DoubleDouble::quick_mult(p, u);
 
     const COS_C: [(u64, u64); 5] = [
@@ -249,15 +225,7 @@ pub(crate) fn sincos_eval_dd(u: DoubleDouble) -> SinCos {
         (0x3b3a01a01a01a01a, 0x3efa01a01a01a01a),
     ];
 
-    let mut p = DoubleDouble::quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(COS_C[4]),
-        DoubleDouble::from_bit_pair(COS_C[3]),
-    );
-
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(COS_C[2]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(COS_C[1]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(COS_C[0]));
+    let [p] = DoubleDouble::horner_pairs_quick(x2, [&COS_C]);
 
     let cos_u = p;
     SinCos {

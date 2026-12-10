@@ -26,9 +26,9 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::bessel::i0_exp;
 use crate::common::f_fmla;
 use crate::double_double::DoubleDouble;
+use crate::exponents::i0_exp;
 use crate::gamma::lnbeta::lnbeta_core;
 use crate::logs::{fast_log_dd, log1p_fast_dd};
 use crate::{f_exp, f_log, f_pow};

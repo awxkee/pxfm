@@ -45,16 +45,7 @@ pub(crate) fn log1p_tiny(z: f64) -> DoubleDouble {
         (0x0000000000000000, 0xbfc0000000000000),
         (0x3c5c71c71c71c71c, 0x3fbc71c71c71c71c),
     ];
-    let mut r = DoubleDouble::quick_mul_f64_add_f64(
-        DoubleDouble::from_bit_pair(Q_1[6]),
-        z,
-        f64::from_bits(0xbfc0000000000000),
-    );
-    r = DoubleDouble::quick_mul_f64_add(r, z, DoubleDouble::from_bit_pair(Q_1[4]));
-    r = DoubleDouble::quick_mul_f64_add(r, z, DoubleDouble::from_bit_pair(Q_1[3]));
-    r = DoubleDouble::quick_mul_f64_add(r, z, DoubleDouble::from_bit_pair(Q_1[2]));
-    r = DoubleDouble::quick_mul_f64_add_f64(r, z, f64::from_bits(0xbfd0000000000000));
-    r = DoubleDouble::quick_mul_f64_add(r, z, DoubleDouble::from_bit_pair(Q_1[0]));
+    let [mut r] = DoubleDouble::horner_pairs_quick_f64(z, [&Q_1]);
     r = DoubleDouble::quick_mul_f64_add_f64(r, z, f64::from_bits(0xbfe0000000000000));
     r = DoubleDouble::quick_mul_f64_add_f64(r, z, f64::from_bits(0x3ff0000000000000));
     DoubleDouble::quick_mult_f64(r, z)

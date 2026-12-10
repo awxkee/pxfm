@@ -175,6 +175,12 @@ See notes/bessel_asympt.ipynb for generation
 **/
 #[inline]
 pub(crate) fn j1f_asympt_alpha(x: f64) -> f64 {
+    j1f_asympt_alpha_recip(1. / x)
+}
+
+/// Same as [j1f_asympt_alpha] for an already computed reciprocal of the argument.
+#[inline(always)]
+pub(crate) fn j1f_asympt_alpha_recip(recip: f64) -> f64 {
     const C: [u64; 12] = [
         0xbfd8000000000000,
         0x3fc5000000000000,
@@ -189,7 +195,6 @@ pub(crate) fn j1f_asympt_alpha(x: f64) -> f64 {
         0xc2572e6809ed618b,
         0x42c4c5b6057839f9,
     ];
-    let recip = 1. / x;
     let x2 = recip * recip;
     let p = f_polyeval12(
         x2,
@@ -256,6 +261,12 @@ See notes/bessel_asympt.ipynb for generation
 **/
 #[inline]
 pub(crate) fn j1f_asympt_beta(x: f64) -> f64 {
+    j1f_asympt_beta_recip(1. / x)
+}
+
+/// Same as [j1f_asympt_beta] for an already computed reciprocal of the argument.
+#[inline(always)]
+pub(crate) fn j1f_asympt_beta_recip(recip: f64) -> f64 {
     const C: [u64; 10] = [
         0x3ff0000000000000,
         0x3fc8000000000000,
@@ -268,7 +279,6 @@ pub(crate) fn j1f_asympt_beta(x: f64) -> f64 {
         0xc15ab70164c8be6e,
         0x41bc1055e24f297f,
     ];
-    let recip = 1. / x;
     let x2 = recip * recip;
     f_polyeval10(
         x2,

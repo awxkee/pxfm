@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-pxfm = {path = "../", features = []}
+pxfm = {path = "../", features = ["gamma", "bessel", "erf"]}
 rayon = "1.10.0"
 rug = "1.27.0"
 zbessel-rs = "0.1"

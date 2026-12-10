@@ -69,15 +69,7 @@ fn tanpi_hard<B: SinCosPiBackend>(x: f64, tan_k: DoubleDouble, backend: &B) -> D
         (0xbd3589489ad24fc4, 0x40a4630551cd123d),
     ];
     let x2 = backend.exact_mult(x, x);
-    let mut tan_y = backend.quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[5]),
-        DoubleDouble::from_bit_pair(C[4]),
-    );
-    tan_y = backend.quick_mul_add(x2, tan_y, DoubleDouble::from_bit_pair(C[3]));
-    tan_y = backend.quick_mul_add(x2, tan_y, DoubleDouble::from_bit_pair(C[2]));
-    tan_y = backend.quick_mul_add(x2, tan_y, DoubleDouble::from_bit_pair(C[1]));
-    tan_y = backend.quick_mul_add(x2, tan_y, DoubleDouble::from_bit_pair(C[0]));
+    let mut tan_y = backend.horner_quick(x2, &C[0..=5]);
     tan_y = backend.quick_mult_f64(tan_y, x);
 
     // num = tan(y*pi/64) + tan(k*pi/64)

@@ -44,14 +44,7 @@ fn exp10_poly_dd(z: DoubleDouble) -> DoubleDouble {
         (0xbc605e703d496537, 0x3fca7ed7086882b4),
     ];
 
-    let mut r = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[5]),
-        z,
-        DoubleDouble::from_bit_pair(C[4]),
-    );
-    r = DoubleDouble::quick_mul_add(r, z, DoubleDouble::from_bit_pair(C[3]));
-    r = DoubleDouble::quick_mul_add(r, z, DoubleDouble::from_bit_pair(C[2]));
-    r = DoubleDouble::quick_mul_add(r, z, DoubleDouble::from_bit_pair(C[1]));
+    let [r] = DoubleDouble::horner_pairs_quick_px(z, [&C[1..]]);
     DoubleDouble::quick_mul_add(r, z, DoubleDouble::from_bit_pair(C[0]))
 }
 

@@ -58,49 +58,6 @@ fn core_erfcx(x: f64) -> DoubleDouble {
             (0xb89093cc981c934c, 0xbc43c18bc6385c74),
         ];
 
-        let x2 = DoubleDouble::from_exact_mult(x, x);
-        let x4 = x2 * x2;
-        let x8 = x4 * x4;
-
-        let e0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[1]),
-            x,
-            DoubleDouble::from_bit_pair(P[0]),
-        );
-        let e1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[3]),
-            x,
-            DoubleDouble::from_bit_pair(P[2]),
-        );
-        let e2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[5]),
-            x,
-            DoubleDouble::from_bit_pair(P[4]),
-        );
-        let e3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[7]),
-            x,
-            DoubleDouble::from_bit_pair(P[6]),
-        );
-        let e4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[9]),
-            x,
-            DoubleDouble::from_bit_pair(P[8]),
-        );
-        let e5 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[11]),
-            x,
-            DoubleDouble::from_bit_pair(P[10]),
-        );
-
-        let f0 = DoubleDouble::mul_add(x2, e1, e0);
-        let f1 = DoubleDouble::mul_add(x2, e3, e2);
-        let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-        let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-        let p_num = DoubleDouble::mul_add(x8, f2, g0);
-
         const Q: [(u64, u64); 12] = [
             (0x0000000000000000, 0x3ff0000000000000),
             (0xbc95d65be031374e, 0x400bd10c4fb1dbe5),
@@ -116,44 +73,7 @@ fn core_erfcx(x: f64) -> DoubleDouble {
             (0xbb658d84fc735e67, 0x3eff794442532b51),
         ];
 
-        let e0 = DoubleDouble::mul_f64_add_f64(
-            DoubleDouble::from_bit_pair(Q[1]),
-            x,
-            f64::from_bits(0x3ff0000000000000),
-        );
-        let e1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[3]),
-            x,
-            DoubleDouble::from_bit_pair(Q[2]),
-        );
-        let e2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[5]),
-            x,
-            DoubleDouble::from_bit_pair(Q[4]),
-        );
-        let e3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[7]),
-            x,
-            DoubleDouble::from_bit_pair(Q[6]),
-        );
-        let e4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[9]),
-            x,
-            DoubleDouble::from_bit_pair(Q[8]),
-        );
-        let e5 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[11]),
-            x,
-            DoubleDouble::from_bit_pair(Q[10]),
-        );
-
-        let f0 = DoubleDouble::mul_add(x2, e1, e0);
-        let f1 = DoubleDouble::mul_add(x2, e3, e2);
-        let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-        let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-        let p_den = DoubleDouble::mul_add(x8, f2, g0);
+        let [p_num, p_den] = DoubleDouble::estrin_pairs_f64(x, [&P, &Q]);
         return DoubleDouble::div(p_num, p_den);
     }
 
@@ -194,31 +114,8 @@ fn core_erfcx(x: f64) -> DoubleDouble {
         (0x3ce174ebe3e52c8e, 0x4040f49acfe692e1),
         (0xbcda0e267ce6e2e6, 0x40351a07878bfbd3),
     ];
-    let mut p_num = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(P[8]),
-        r,
-        DoubleDouble::from_bit_pair(P[7]),
-    );
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[6]));
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[5]));
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[4]));
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[3]));
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_add(p_num, r, DoubleDouble::from_bit_pair(P[0]));
 
-    let mut p_den = DoubleDouble::mul_add(
-        DoubleDouble::from_bit_pair(Q[8]),
-        r,
-        DoubleDouble::from_bit_pair(Q[7]),
-    );
-    p_den = DoubleDouble::mul_add(p_den, r, DoubleDouble::from_bit_pair(Q[6]));
-    p_den = DoubleDouble::mul_add(p_den, r, DoubleDouble::from_bit_pair(Q[5]));
-    p_den = DoubleDouble::mul_add(p_den, r, DoubleDouble::from_bit_pair(Q[4]));
-    p_den = DoubleDouble::mul_add(p_den, r, DoubleDouble::from_bit_pair(Q[3]));
-    p_den = DoubleDouble::mul_add(p_den, r, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_add(p_den, r, DoubleDouble::from_bit_pair(Q[1]));
-    p_den = DoubleDouble::mul_add_f64(p_den, r, f64::from_bits(0x3ff0000000000000));
+    let [p_num, p_den] = DoubleDouble::horner_pairs_px(r, [&P, &Q]);
 
     let v0 = DoubleDouble::quick_mult(ONE_OVER_SQRT_PI, r);
     let v1 = DoubleDouble::div(p_num, p_den);
@@ -295,43 +192,6 @@ pub fn f_erfcx(x: f64) -> f64 {
             (0x3a41c4edd175d2af, 0x3dbc0dccea7fc8ed),
         ];
 
-        let x2 = DoubleDouble::from_exact_mult(x, x);
-        let x4 = x2 * x2;
-        let x8 = x4 * x4;
-
-        let q0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[1]),
-            x,
-            DoubleDouble::from_bit_pair(P[0]),
-        );
-        let q1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[3]),
-            x,
-            DoubleDouble::from_bit_pair(P[2]),
-        );
-        let q2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[5]),
-            x,
-            DoubleDouble::from_bit_pair(P[4]),
-        );
-        let q3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[7]),
-            x,
-            DoubleDouble::from_bit_pair(P[6]),
-        );
-        let q4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[9]),
-            x,
-            DoubleDouble::from_bit_pair(P[8]),
-        );
-
-        let r0 = DoubleDouble::mul_add(x2, q1, q0);
-        let r1 = DoubleDouble::mul_add(x2, q3, q2);
-
-        let s0 = DoubleDouble::mul_add(x4, r1, r0);
-        let s1 = DoubleDouble::mul_add(x2, DoubleDouble::from_bit_pair(P[10]), q4);
-        let p_num = DoubleDouble::mul_add(x8, s1, s0);
-
         const Q: [(u64, u64); 11] = [
             (0x0000000000000000, 0x3ff0000000000000),
             (0xbc7bae414cad99c8, 0x4005e9d57765fdce),
@@ -346,38 +206,7 @@ pub fn f_erfcx(x: f64) -> f64 {
             (0xbb776e5781e3889d, 0x3edb29c49d18cf89),
         ];
 
-        let q0 = DoubleDouble::mul_f64_add_f64(
-            DoubleDouble::from_bit_pair(Q[1]),
-            x,
-            f64::from_bits(0x3ff0000000000000),
-        );
-        let q1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[3]),
-            x,
-            DoubleDouble::from_bit_pair(Q[2]),
-        );
-        let q2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[5]),
-            x,
-            DoubleDouble::from_bit_pair(Q[4]),
-        );
-        let q3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[7]),
-            x,
-            DoubleDouble::from_bit_pair(Q[6]),
-        );
-        let q4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[9]),
-            x,
-            DoubleDouble::from_bit_pair(Q[8]),
-        );
-
-        let r0 = DoubleDouble::mul_add(x2, q1, q0);
-        let r1 = DoubleDouble::mul_add(x2, q3, q2);
-
-        let s0 = DoubleDouble::mul_add(x4, r1, r0);
-        let s1 = DoubleDouble::mul_add(x2, DoubleDouble::from_bit_pair(Q[10]), q4);
-        let p_den = DoubleDouble::mul_add(x8, s1, s0);
+        let [p_num, p_den] = DoubleDouble::estrin_pairs_f64(x, [&P, &Q]);
 
         let v = DoubleDouble::div(p_num, p_den);
         return v.to_f64();

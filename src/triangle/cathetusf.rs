@@ -26,7 +26,7 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::EXP_MASK_F32;
+use crate::common::{EXP_MASK_F32, f_fmla};
 
 /// Computes the missing leg of a right triangle
 ///
@@ -36,74 +36,90 @@ use crate::common::EXP_MASK_F32;
 /// Domain: requires `|x| >= |y|`. Returns NaN if the input
 /// is outside this range.
 pub fn f_cathetusf(x: f32, y: f32) -> f32 {
-    let x_abs = f32::from_bits(x.to_bits() & 0x7fff_ffffu32);
-    let y_abs = f32::from_bits(y.to_bits() & 0x7fff_ffffu32);
+    let x_bits = x.to_bits() & 0x7fff_ffff;
+    let y_bits = y.to_bits() & 0x7fff_ffff;
 
-    let x_bits = x_abs.to_bits();
-    let y_bits = y_abs.to_bits();
-
-    let a_u = x_bits.max(y_bits);
-
-    if a_u >= EXP_MASK_F32 {
-        // x or y is inf or nan
-        if f32::from_bits(x_bits).is_nan() || f32::from_bits(y_bits).is_nan() {
+    if x_bits >= EXP_MASK_F32 || y_bits >= x_bits {
+        if x_bits < y_bits && y_bits < EXP_MASK_F32 {
+            // |x| < |y| would yield sqrt(negative), undefined
             return f32::NAN;
         }
-        if f32::from_bits(x_bits).is_infinite() || f32::from_bits(y_bits).is_infinite() {
-            if f32::from_bits(x_bits).is_infinite() && f32::from_bits(y_bits).is_infinite() {
-                // ∞² - ∞² is undefined
-                return f32::NAN;
-            }
-            return f32::INFINITY;
-        }
-        return f32::from_bits(x_bits);
-    }
-    if x_abs < y_abs {
-        // Would yield sqrt(negative), undefined
-        return f32::NAN;
-    }
-    if x_abs == y_abs {
-        // sqrt(c² - c²) = 0
-        return 0.0;
+        return cathetusf_special(x_bits, y_bits);
     }
 
     let dx = x as f64;
     let dy = y as f64;
+    // x^2 and y^2 are exact in f64, so h = RN(x^2 - y^2)
+    let h = f_fmla(dx, dx, -(dy * dy));
+    let s = h.sqrt();
+    // |sqrt(x^2 - y^2) - s| < 0.85 ulp(s): 0.5 ulp from the square root and
+    // at most 0.35 ulp from rounding x^2 - y^2. So `s as f32` can only be misrounded
+    // when s is within 1 ulp of an f32 midpoint (its low 29 bits are ~0x1000_0000),
+    // or when the result is subnormal in f32, where the rounding position moves.
+    let sb = s.to_bits();
+    if ((sb.wrapping_sub(0x1000_0000 - 2) & 0x1fff_ffff) <= 4)
+        | (s < f64::from_bits(0x3810_0000_0000_0000))
+    {
+        return cathetusf_rare(dx, dy, s);
+    }
+    s as f32
+}
 
-    #[cfg(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    ))]
-    {
-        use crate::common::f_fmla;
-        // for FMA environment we're using Kahan style summation which is short and reliable.
-        let w = dy * dy; // RN(bc)
-        let e = f_fmla(-dy, dy, w); // RN(w − bc)
-        let f = f_fmla(dx, dx, -w); // RN(ad − w)
-        let r = e + f; // RN(f + e)
-        let cath = r.sqrt(); // sqrt(x^2 - y^2)
-        cath as f32
+#[cold]
+#[inline(never)]
+fn cathetusf_special(x_bits: u32, y_bits: u32) -> f32 {
+    // x is inf or nan, or |y| >= |x|
+    if x_bits > EXP_MASK_F32 || y_bits > EXP_MASK_F32 {
+        return f32::NAN;
     }
-    #[cfg(not(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    )))]
-    {
-        use crate::double_double::DoubleDouble;
-        let dy2 = DoubleDouble::from_exact_mult(dy, dy);
-        let fdx = DoubleDouble::from_exact_mult(dx, dx);
-        // element must follow condition |x| > |y| so it always follows fasttwosum requirements
-        let f = DoubleDouble::add_f64(fdx, -dy2.hi).to_f64();
-        let r = dy2.lo + f;
-        let cath = r.sqrt();
-        cath as f32
+    if x_bits == EXP_MASK_F32 || y_bits == EXP_MASK_F32 {
+        // ∞² - ∞² is undefined
+        return if x_bits == y_bits {
+            f32::NAN
+        } else {
+            f32::INFINITY
+        };
     }
+    // |x| == |y|: sqrt(c² - c²) = 0
+    0.0
+}
+
+#[cold]
+#[inline(never)]
+fn cathetusf_rare(dx: f64, dy: f64, s: f64) -> f32 {
+    let sb = s.to_bits();
+    if s < f64::from_bits(0x3810_0000_0000_0000) {
+        // subnormal f32 result: the rounding position is 2^-149, sh = 30..52 bits are dropped
+        let sh = 29 + (0x381 - (sb >> 52)) as u32;
+        let half = 1u64 << (sh - 1);
+        let mask = (1u64 << sh) - 1;
+        if (sb.wrapping_sub(half - 2) & mask) > 4 {
+            return s as f32;
+        }
+    }
+    let f = s as f32;
+    let fd = f as f64;
+    if s == fd {
+        // s is an f32 number, and the result is within 0.85 ulp(s) of it
+        return f;
+    }
+    let x2 = dx * dx;
+    let y2 = dy * dy;
+    let h = x2 - y2;
+    let hl = (x2 - h) - y2; // x^2 - y^2 = h + hl exactly (Fast2Sum, x2 > y2)
+    // the f32 neighbor of f on the side of s, and the midpoint between them (25 bits)
+    let nb = if s > fd {
+        f32::from_bits(f.to_bits() + 1)
+    } else {
+        f32::from_bits(f.to_bits() - 1)
+    };
+    let m = 0.5 * (fd + nb as f64);
+    let m2 = m * m; // exact, m has 25 bits and m >= 2^-150
+    // sign of x^2 - y^2 - m^2. It is never zero: m^2 + y^2 = x^2 has no solution with
+    // x, y of 24 bits and m of 25 bits, so there are no exact midpoint cases.
+    let above = (h - m2) > -hl;
+    let (lo, hi) = if s > fd { (f, nb) } else { (nb, f) };
+    if above { hi } else { lo }
 }
 
 #[cfg(test)]
@@ -111,6 +127,16 @@ mod tests {
     use super::*;
     #[test]
     fn test_cathetusf_edge() {
+        // s = sqrt(RN(x^2 - y^2)) lands 2^-53 above an f32 midpoint, the exact value is below it
+        assert_eq!(
+            f_cathetusf(f32::from_bits(0x5804749e), f32::from_bits(0x56b6e727)).to_bits(),
+            0x580277ab
+        );
+        assert_eq!(
+            f_cathetusf(f32::from_bits(4), f32::from_bits(1)).to_bits(),
+            4
+        );
+        assert_eq!(f_cathetusf(1e30, 0.0), 1e30);
         assert_eq!(f_cathetusf(5., 3.), 4.);
         assert_eq!(f_cathetusf(5., 4.), 3.);
         assert_eq!(f_cathetusf(13., 12.), 5.);

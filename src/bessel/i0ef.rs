@@ -26,6 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bessel::f32_rounding::round_f32_or;
+use crate::bessel::i0e::f_i0e;
 use crate::bessel::j0f::j1f_rsqrt;
 use crate::common::f_fmla;
 use crate::exponents::core_expf;
@@ -60,8 +62,9 @@ pub fn f_i0ef(x: f32) -> f32 {
         if xb < 0x3f800000u32 {
             if xb <= 0x34000000u32 {
                 // |x| <= f32::EPSILON
-                // taylor series for I0(x) * exp(-x) ~ 1 - x + O(x^2)
-                return 1. - x;
+                // taylor series for I0(x) * exp(-|x|) ~ 1 - |x| + 3/4 x^2 + O(x^3)
+                let dx = f32::from_bits(xb) as f64;
+                return f_fmla(0.75 * dx, dx, 1. - dx) as f32;
             }
             // |x| < 1
             return i0f_small(f32::from_bits(xb), core_expf);
@@ -114,7 +117,7 @@ pub(crate) fn i0f_small(x: f32, v_exp: f64) -> f32 {
         f64::from_bits(0x3ec0280faf31678c),
         f64::from_bits(0x3e664fd494223545),
     );
-    (f_fmla(p, eval_x, 1.) * v_exp) as f32
+    round_f32_or(f_fmla(p, eval_x, 1.) * v_exp, x, i0ef_exact)
 }
 
 /**
@@ -163,7 +166,7 @@ fn i0ef_1_to_3p5(x: f32, v_exp: f64) -> f32 {
         f64::from_bits(0x3e735d0c1eb6ed7d),
     );
 
-    (f_fmla(p_num / p_den, eval_x, 1.) * v_exp) as f32
+    round_f32_or(f_fmla(p_num / p_den, eval_x, 1.) * v_exp, x, i0ef_exact)
 }
 
 // Valid only on interval [6;7]
@@ -207,7 +210,7 @@ fn i0f_6_to_7p5(x: f32, v_exp: f64) -> f32 {
         f64::from_bits(0x3d64a21a2ea78ef6),
     );
 
-    (f_fmla(p_num / p_den, eval_x, 1.) * v_exp) as f32
+    round_f32_or(f_fmla(p_num / p_den, eval_x, 1.) * v_exp, x, i0ef_exact)
 }
 
 // Valid only on interval [3.5;6]
@@ -248,7 +251,7 @@ fn i0f_3p5_to_6(x: f32, v_exp: f64) -> f32 {
         f64::from_bits(0xbe09acbb64533c3e),
     );
 
-    (f_fmla(p_num / p_den, eval_x, 1.) * v_exp) as f32
+    round_f32_or(f_fmla(p_num / p_den, eval_x, 1.) * v_exp, x, i0ef_exact)
 }
 
 /**
@@ -308,7 +311,13 @@ fn i0ef_asympt(x: f32) -> f32 {
     );
     let z = p_num / p_den;
     let r_sqrt = j1f_rsqrt(dx);
-    (z * r_sqrt) as f32
+    round_f32_or(z * r_sqrt, x, i0ef_exact)
+}
+
+#[cold]
+#[inline(never)]
+fn i0ef_exact(x: f32) -> f32 {
+    f_i0e(x as f64) as f32
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@
  */
 #![deny(unreachable_pub)]
 mod auxiliary;
+mod bessel_exp;
 mod exp;
 mod exp10;
 mod exp10f;
@@ -45,6 +46,7 @@ mod logistic;
 mod logisticf;
 
 pub(crate) use auxiliary::{fast_ldexp, ldexp};
+pub(crate) use bessel_exp::{i0_exp, i0_exp_accurate, i0_exp_mid};
 pub(crate) use exp::{EXP_REDUCE_T0, EXP_REDUCE_T1};
 pub use exp::{exp, f_exp};
 pub(crate) use exp_f128::rational128_exp;
@@ -58,8 +60,13 @@ pub use exp10::f_exp10;
 pub use exp10f::f_exp10f;
 pub use exp10m1::f_exp10m1;
 pub use exp10m1f::f_exp10m1f;
-pub(crate) use expf::GenericExpfBackend;
-pub(crate) use expf::{core_expdf, core_expf};
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+pub(crate) use expf::FmaBackend;
+pub(crate) use expf::{ExpfBackend, GenericExpfBackend};
+pub(crate) use expf::{core_expdf, core_expf, core_expf_gen};
 pub use expf::{expf, f_expf};
 pub use expm1::f_expm1;
 pub(crate) use expm1::{EXPM1_T0, EXPM1_T1};

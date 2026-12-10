@@ -26,36 +26,20 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::is_integerf;
-use crate::gamma::lgamma_rf::lgamma_coref;
+use crate::gamma::lgamma_rf::lgammaf_impl;
 
 /// Computes log(gamma(x))
 ///
 /// ulp 0.5
 pub fn f_lgammaf(x: f32) -> f32 {
-    let xb = x.to_bits();
-    if xb >= 0xffu32 << 23 || xb == 0 {
-        if x.is_infinite() {
-            return f32::INFINITY;
-        }
+    let xb = x.to_bits().wrapping_shl(1);
+    if xb >= 0xffu32 << 24 || xb == 0 {
         if x.is_nan() {
             return f32::NAN;
         }
-        if xb.wrapping_shl(1) == 0 {
-            return f32::INFINITY;
-        }
+        return f32::INFINITY;
     }
-
-    if is_integerf(x) {
-        if x == 2. || x == 1. {
-            return 0.;
-        }
-        if x.is_sign_negative() {
-            return f32::INFINITY;
-        }
-    }
-
-    lgamma_coref(x).0 as f32
+    lgammaf_impl(x).0
 }
 
 #[cfg(test)]
@@ -86,5 +70,13 @@ mod tests {
         assert_eq!(f_lgammaf(-11.77), -17.850103);
         assert_eq!(f_lgammaf(-22.77), -49.323418);
         assert_eq!(f_lgammaf(f32::NEG_INFINITY), f32::INFINITY);
+        assert_eq!(f_lgammaf(f32::INFINITY), f32::INFINITY);
+        assert!(f_lgammaf(f32::NAN).is_nan());
+        assert_eq!(f_lgammaf(-0.0), f32::INFINITY);
+        assert_eq!(f_lgammaf(6.990848e33), 5.3780532e35);
+        assert_eq!(f_lgammaf(-2.7939603e-2), 3.5944881);
+        assert_eq!(f_lgammaf(-150.5), -606.3832);
+        assert_eq!(f_lgammaf(f32::MAX), f32::INFINITY);
+        assert_eq!(f_lgammaf(-16777216.), f32::INFINITY);
     }
 }

@@ -1,5 +1,5 @@
 /*
- * // Copyright (c) Radzivon Bartoshyk 9/2025. All rights reserved.
+ * // Copyright (c) Radzivon Bartoshyk 12/2026. All rights reserved.
  * //
  * // Redistribution and use in source and binary forms, with or without modification,
  * // are permitted provided that the following conditions are met:
@@ -29,6 +29,7 @@
 use crate::common::{dd_fmla, f_fmla};
 use crate::double_double::DoubleDouble;
 use crate::exponents::{EXP_REDUCE_T0, EXP_REDUCE_T1};
+use crate::polyeval::f_polyeval4;
 use crate::rounding::CpuRound;
 
 #[inline(always)]
@@ -51,7 +52,6 @@ fn exp_poly(z: f64) -> DoubleDouble {
     DoubleDouble::f64_add(f64::from_bits(Q_1[0]), v1)
 }
 
-#[inline]
 pub(crate) fn i0_exp(r: f64) -> DoubleDouble {
     const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
 
@@ -99,16 +99,55 @@ fn exp_poly_dd(z: DoubleDouble) -> DoubleDouble {
         (0x3c3648eca89bc6ac, 0x3f8111111144fbee),
         (0xbbd53d924ae90c8c, 0x3f56c16c16ffeecc),
     ];
-    let mut p = DoubleDouble::quick_mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q_1[6]),
-        DoubleDouble::from_bit_pair(Q_1[5]),
-    );
-    p = DoubleDouble::quick_mul_add(z, p, DoubleDouble::from_bit_pair(Q_1[4]));
-    p = DoubleDouble::quick_mul_add(z, p, DoubleDouble::from_bit_pair(Q_1[3]));
-    p = DoubleDouble::quick_mul_add(z, p, DoubleDouble::from_bit_pair(Q_1[2]));
-    p = DoubleDouble::quick_mul_add(z, p, DoubleDouble::from_bit_pair(Q_1[1]));
+    let [p] = DoubleDouble::horner_pairs_quick(z, [&Q_1[1..]]);
     DoubleDouble::quick_mul_add_f64(z, p, f64::from_bits(0x3ff0000000000000))
+}
+
+/// exp(r) as a double-double with relative error below 2^-77, for |r| < 709.
+///
+/// Same reduction as [i0_exp_accurate], keeping the reduced argument as a
+/// double-double, but exp(z) for |z| < 2^-12.9 is 1 + z (double-double) plus
+/// z^2 (1/2 + z/6 + z^2/24 + z^3/120) in plain f64 (magnitude below 2^-26.8).
+pub(crate) fn i0_exp_mid(r: f64) -> DoubleDouble {
+    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+
+    let k = (r * INVLOG2).cpu_round();
+
+    const L2: DoubleDouble = DoubleDouble::new(
+        f64::from_bits(0x3d0718432a1b0e26),
+        f64::from_bits(0x3f262e42ff000000),
+    );
+    const L2LL: f64 = f64::from_bits(0x3999ff0342542fc3);
+    // L2.hi has 24 trailing zero bits, so -L2.hi * k is exact even unfused
+    let dx = f_fmla(-L2.hi, k, r);
+    let dx_dd = DoubleDouble::quick_mult_f64(DoubleDouble::new(L2LL, L2.lo), k);
+    let dz = DoubleDouble::full_add_f64(dx_dd, dx);
+
+    let bk = k as i64;
+    let mk = (bk >> 12) + 0x3ff;
+    let i2 = (bk >> 6) & 0x3f;
+    let i1 = bk & 0x3f;
+
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let de = DoubleDouble::quick_mult(t1, t0);
+
+    let z = dz.hi;
+    let q = (z * z)
+        * f_polyeval4(
+            z,
+            0.5,
+            f64::from_bits(0x3fc5555555555555), // 1/6
+            f64::from_bits(0x3fa5555555555555), // 1/24
+            f64::from_bits(0x3f81111111111111), // 1/120
+        );
+    let s = DoubleDouble::from_exact_add(1., z);
+    // dz.lo * z, below 2^-78, is dropped
+    let p = DoubleDouble::from_exact_add(s.hi, s.lo + (dz.lo + q));
+    let de = DoubleDouble::quick_mult(de, p);
+
+    let du = (mk as u64).wrapping_shl(52);
+    DoubleDouble::quick_mult_f64(de, f64::from_bits(du))
 }
 
 #[cold]

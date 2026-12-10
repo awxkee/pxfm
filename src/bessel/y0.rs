@@ -156,10 +156,6 @@ fn y0_near_zero_fast(x: f64) -> f64 {
         f64::from_bits(W[14].1),
     );
 
-    let mut w = DoubleDouble::mul_f64_add(x2, w0, DoubleDouble::from_bit_pair(W[2]));
-    w = DoubleDouble::mul_add(x2, w, DoubleDouble::from_bit_pair(W[1]));
-    w = DoubleDouble::mul_add(x2, w, DoubleDouble::from_bit_pair(W[0]));
-
     const Z: [(u64, u64); 15] = [
         (0xbc5ddfd831a70821, 0x3fb2e4d699cbd01f),
         (0xbc6d93e63489aea6, 0xbfc6bbcb41034286),
@@ -193,13 +189,11 @@ fn y0_near_zero_fast(x: f64) -> f64 {
         f64::from_bits(Z[14].1),
     );
 
-    let mut z = DoubleDouble::mul_f64_add(x2, z0, DoubleDouble::from_bit_pair(Z[2]));
-    z = DoubleDouble::mul_add(x2, z, DoubleDouble::from_bit_pair(Z[1]));
-    z = DoubleDouble::mul_add(x2, z, DoubleDouble::from_bit_pair(Z[0]));
+    let [w, z] = DoubleDouble::horner_pairs_from(x2, [w0, z0], [&W[..=2], &Z[..=2]]);
     let w_log = log_dd_fast(x);
     let p = DoubleDouble::mul_add(w, w_log, -z);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c50000000000000), // 2^-58
         f64::from_bits(0x3c30000000000000), // 2^-60
     );
@@ -403,13 +397,10 @@ pub(crate) fn y0_transient_area_fast(x: f64) -> f64 {
         f64::from_bits(C[27].1),
     );
 
-    let mut p = DoubleDouble::mul_f64_add(r, p0, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::mul_add(p, r, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::mul_add(p, r, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::mul_add(p, r, DoubleDouble::from_bit_pair(C[0]));
+    let [p] = DoubleDouble::horner_pairs_px_from(r, [p0], [&C[..=3]]);
 
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c50000000000000), // 2^-58
         f64::from_bits(0x3b10000000000000), // 2^-78
     );
@@ -491,25 +482,11 @@ fn y0_transient_area_moderate(x: f64) -> f64 {
         f64::from_bits(C[27].1),
     );
 
-    let mut p_e = DoubleDouble::mul_f64_add(r, p0, DoubleDouble::from_bit_pair(C[14]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[13]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[12]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[11]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[10]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[9]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[8]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[7]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[6]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[5]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[4]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[3]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[2]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[1]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[0]));
+    let [p_e] = DoubleDouble::horner_pairs_px_from(r, [p0], [&C[..=14]]);
 
     let p = DoubleDouble::from_exact_add(p_e.hi, p_e.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c10000000000000), // 2^-62
         f64::from_bits(0x3a30000000000000), // 2^-91
     );
@@ -684,10 +661,7 @@ fn y0_transient_area_hard(x: f64) -> f64 {
             mantissa: 0xf1810c5e_0ff717a2_e1b71dfc_26babb9f_u128,
         },
     ];
-    let mut z = C[27];
-    for i in (0..27).rev() {
-        z = r * z + C[i];
-    }
+    let z = DyadicFloat128::horner(r, &C[..28]);
     z.fast_as_f64()
 }
 
@@ -768,17 +742,14 @@ pub(crate) fn y0_small_argument_fast(x: f64) -> f64 {
         f64::from_bits(c[27].1),
     );
 
-    let mut z = DoubleDouble::mul_f64_add(r, p, DoubleDouble::from_bit_pair(c[5]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[4]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[3]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[2]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[1]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[0]));
+    let [z] = DoubleDouble::horner_pairs_px_from(r, [p], [&c[..=5]]);
     let p = z;
+    // Measured against MPFR: 2^-60.6 relative, and 2^-102 absolute next to
+    // zeros.
     let err = f_fmla(
-        p.hi,
-        f64::from_bits(0x3c60000000000000), // 2^-57
-        f64::from_bits(0x3c20000000000000), // 2^-61
+        p.hi.abs(),
+        f64::from_bits(0x3c40000000000000), // 2^-59
+        f64::from_bits(0x3b50000000000000), // 2^-74
     );
     let ub = p.hi + (p.lo + err);
     let lb = p.hi + (p.lo - err);
@@ -828,7 +799,7 @@ fn y0_small_argument_moderate(r: DoubleDouble, c: &[(u64, u64); 28]) -> f64 {
 
     let p = DoubleDouble::from_exact_add(p_e.hi, p_e.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c30000000000000), // 2^-60
         f64::from_bits(0x3a30000000000000), // 2^-91
     );
@@ -887,10 +858,13 @@ pub(crate) fn y0_asympt_fast(x: f64) -> f64 {
     let scale = DoubleDouble::quick_mult(SQRT_2_OVER_PI, r_sqrt);
     let r = DoubleDouble::quick_mult(scale, z0);
     let p = DoubleDouble::from_exact_add(r.hi, r.lo);
+    // Measured against MPFR from the smallest arguments of this expansion up
+    // to 2^1000: below 2^-67 relative, and next to zeros below 2^-76 of the
+    // amplitude sqrt(2/(pi x)), which `scale` holds.
     let err = f_fmla(
-        p.hi,
-        f64::from_bits(0x3c40000000000000), // 2^-59
-        f64::from_bits(0x3c10000000000000), // 2^-62
+        p.hi.abs(),
+        f64::from_bits(0x3be0000000000000),            // 2^-65
+        scale.hi * f64::from_bits(0x3b70000000000000), // 2^-72
     );
     let ub = p.hi + (p.lo + err);
     let lb = p.hi + (p.lo - err);
@@ -928,7 +902,7 @@ fn y0_asympt(x: f64, recip: DoubleDouble, r_sqrt: DoubleDouble, angle: DoubleDou
     let r = DoubleDouble::quick_mult(scale, z0);
     let p = DoubleDouble::from_exact_add(r.hi, r.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c30000000000000), // 2^-60
         f64::from_bits(0x3a20000000000000), // 2^-93
     );
@@ -986,6 +960,15 @@ mod tests {
 
     #[test]
     fn test_y0() {
+        // Negative results where the error bound cancelled
+        assert_eq!(
+            f_y0(f64::from_bits(0x3fe4bc5736c0b4de)),
+            f64::from_bits(0xbfcfffdee7fc8cc0)
+        );
+        assert_eq!(
+            f_y0(f64::from_bits(0x40514c53e946b951)),
+            f64::from_bits(0xbfafff6ee97c88e8)
+        );
         //ULP should be less than 0.5, but it was 1017.1969361449036, on 3 result 0.37685001001284685, using f_y0 and MPFR 0.3768500100127904
         assert_eq!(f_y0(3.), 0.3768500100127904);
         assert_eq!(f_y0(0.906009703874588), 0.01085796448629276);

@@ -56,4 +56,5 @@ pub use sincpif::f_sincpif;
 pub use sinf::f_sinf;
 pub use sinmxf::f_sinmxf;
 pub use sinpif::f_sinpif;
+#[cfg(feature = "gamma")]
 pub(crate) use sinpif::fast_sinpif;

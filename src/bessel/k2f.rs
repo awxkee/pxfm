@@ -26,7 +26,11 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bessel::f32_rounding::{f32_exception, round_f32_or, round_f32_or_sub};
+use crate::bessel::k0::f_k0;
+use crate::bessel::k1::f_k1;
 use crate::common::f_fmla;
+use crate::double_double::DoubleDouble;
 use crate::exponents::core_expf;
 use crate::logs::fast_logf;
 use crate::polyeval::{f_estrin_polyeval5, f_estrin_polyeval8, f_polyeval4, f_polyeval11};
@@ -63,7 +67,7 @@ pub fn f_k2f(x: f32) -> f32 {
                 // x <= f32::EPSILON
                 let dx = x as f64;
                 let r = 2. / (dx * dx);
-                return r as f32;
+                return round_f32_or(r, x, k2f_exact);
             }
             return k2f_tiny(x);
         }
@@ -88,7 +92,7 @@ fn k2f_tiny(x: f32) -> f32 {
     let two_over_dx = 2. / dx_sqr;
     let p = f_polyeval4(dx_sqr, a0, a1, a2, a3);
     let r = f_fmla(p, dx_sqr, two_over_dx) - 0.5;
-    r as f32
+    round_f32_or(r, x, k2f_exact)
 }
 
 /**
@@ -195,7 +199,7 @@ fn k2f_small(x: f32) -> f32 {
     let v_i = i2f_small(x);
     let z = f_fmla(lg, v_i, two_over_dx_sqr);
     let z0 = f_fmla(p, f_fmla(dx, dx, 1.), z);
-    z0 as f32
+    round_f32_or(z0, x, k2f_exact)
 }
 
 /**
@@ -244,7 +248,23 @@ fn k2f_asympt(x: f32) -> f32 {
     );
     let v = p_num / p_den;
     let pp = v / (e * r_sqrt);
-    pp as f32
+    round_f32_or_sub(pp, x, k2f_exact)
+}
+
+/// K2(x) = K0(x) + 2/x K1(x), from the correctly rounded f64 K0 and K1.
+///
+/// All terms are positive, so the f64 result is within 2^-51 relative; that
+/// decides the f32 rounding except for inputs listed in `EXCEPTIONS`.
+#[cold]
+#[inline(never)]
+fn k2f_exact(x: f32) -> f32 {
+    const EXCEPTIONS: [(u32, u32); 0] = [];
+    if let Some(r) = f32_exception(x, &EXCEPTIONS) {
+        return r;
+    }
+    let dx = x as f64;
+    let k1_2 = DoubleDouble::from_exact_div(2. * f_k1(dx), dx);
+    DoubleDouble::full_add_f64(k1_2, f_k0(dx)).to_f64() as f32
 }
 
 #[cfg(test)]

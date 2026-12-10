@@ -745,12 +745,13 @@ pub fn f_expf(x: f32) -> f32 {
     }
 }
 
-#[inline]
-pub(crate) fn core_expf(x: f32) -> f64 {
+/// exp(x) for |x| < 104, accurate to about 2^-60
+#[inline(always)]
+pub(crate) fn core_expf_gen<B: ExpfBackend>(x: f32, backend: &B) -> f64 {
     // x_hi = (hi + mid) * 2^7 = round(x * 2^7).
-    let kf = (x * 128.).cpu_round();
+    let kf = backend.roundf(x * 128.);
     // Subtract (hi + mid) from x to get lo.
-    let xd = f_fmlaf(kf, -0.0078125 /* - 1/128 */, x) as f64;
+    let xd = backend.fmaf(kf, -0.0078125 /* - 1/128 */, x) as f64;
     let mut x_hi = unsafe { kf.to_int_unchecked::<i32>() }; // it's already not indeterminate.
     x_hi += 104 << 7;
     // hi = x_hi >> 7
@@ -762,8 +763,7 @@ pub(crate) fn core_expf(x: f32) -> f64 {
     // d = [-2^-8, 2^-8];
     // f_exp = expm1(x)/x;
     // Q = fpminimax(f_exp, 3, [|D...|], [-2^-8, 2^-8]);
-    use crate::polyeval::f_polyeval5;
-    let p = f_polyeval5(
+    let p = backend.polyeval5(
         xd,
         1.,
         f64::from_bits(0x3feffffffffff777),
@@ -772,6 +772,11 @@ pub(crate) fn core_expf(x: f32) -> f64 {
         f64::from_bits(0x3fa55555555ef243),
     );
     p * exp_hi * exp_mid
+}
+
+#[inline]
+pub(crate) fn core_expf(x: f32) -> f64 {
+    core_expf_gen(x, &GenericExpfBackend {})
 }
 
 #[inline]

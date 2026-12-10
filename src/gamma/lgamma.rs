@@ -26,102 +26,19 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, is_integer, is_odd_integer};
+use crate::common::{dd_fmla, f_fmla, is_odd_integer};
 use crate::double_double::DoubleDouble;
-use crate::f_log;
-use crate::logs::{fast_log_d_to_dd, fast_log_dd, log_dd};
-use crate::polyeval::{f_polyeval4, f_polyeval5, f_polyeval6, f_polyeval10};
+use crate::gamma::lgamma_tables::{
+    LGAMMA_COSPI_TAYLOR, LGAMMA_LOG_SINC, LGAMMA_NEG_ZEROS, LGAMMA_POLY, LGAMMA_SINPI_TAYLOR,
+    LGAMMA_STIRLING, LGAMMA_TAYLOR_AT_2,
+};
+use crate::logs::{fast_log_d_to_dd, fast_log_dd, log_dd, log1p_dd};
+use crate::polyeval::{f_polyeval4, f_polyeval8};
 use crate::rounding::CpuFloor;
-use crate::sincospi::f_fast_sinpi_dd;
-
-#[inline]
-fn apply_sign_and_sum(z: DoubleDouble, parity: f64, s: DoubleDouble) -> DoubleDouble {
-    if parity >= 0. {
-        z
-    } else {
-        DoubleDouble::full_dd_sub(s, z)
-    }
-}
-
-#[inline]
-fn apply_sign_and_sum_quick(z: DoubleDouble, parity: f64, s: DoubleDouble) -> DoubleDouble {
-    if parity >= 0. {
-        z
-    } else {
-        DoubleDouble::quick_dd_sub(s, z)
-    }
-}
+use crate::sincospi_tables::SINPI_K_PI_OVER_64;
 
 #[cold]
-fn lgamma_0p5(dx: f64, v_log: DoubleDouble, f_res: DoubleDouble, sum_parity: f64) -> DoubleDouble {
-    // Log[Gamma[x+1]]
-    // <<FunctionApproximations`
-    // ClearAll["Global`*"]
-    // f[x_]:=LogGamma[x+1]
-    // {err0,approx}=MiniMaxApproximation[f[z],{z,{0.0000000000000001,0.5},8,7},WorkingPrecision->90]
-    // num=Numerator[approx][[1]];
-    // den=Denominator[approx][[1]];
-    // poly=den;
-    // coeffs=CoefficientList[poly,z];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    const P: [(u64, u64); 9] = [
-        (0x349d90fba23c9118, 0xb7f552eee31fa8d2),
-        (0x3c56cb95ec26b8b0, 0xbfe2788cfc6fb619),
-        (0xbc98554b6e8ebe5c, 0xbff15a4f25fcc40b),
-        (0x3c51b37126e8f9ee, 0xbfc2d93ef9720645),
-        (0xbc85a532dd358f5d, 0x3fec506397ef590a),
-        (0x3c7dc535e77ac796, 0x3fe674f6812154ca),
-        (0x3c4ff02dbae30f4d, 0x3fc9aacc2b0173a0),
-        (0xbc3aa29e4d4e6c9d, 0x3f95d8cbe81572b6),
-        (0x3bed03960179ad28, 0x3f429e0ecfd47eb2),
-    ];
-
-    let mut p_num = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[8]),
-        dx,
-        DoubleDouble::from_bit_pair(P[7]),
-    );
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[6]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[5]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[4]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[3]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[0]));
-
-    const Q: [(u64, u64); 8] = [
-        (0x0000000000000000, 0x3ff0000000000000),
-        (0xbc93d5d3e154eb7a, 0x400a6e37d475364e),
-        (0xbcb465441d96e6c2, 0x401112f3f3b083a7),
-        (0x3ca1b893e8188325, 0x4005cbfc6085847f),
-        (0xbc8608a5840fb86b, 0x3fec920358d35f3a),
-        (0x3c5dc5b89a3624bd, 0x3fc21011cbbc6923),
-        (0x3bfbe999bea0b965, 0x3f822ae49ffa14ce),
-        (0x3b90cb3bd523bf32, 0x3f20d6565fe86116),
-    ];
-
-    let mut p_den = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[7]),
-        dx,
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[5]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[4]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[3]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[1]));
-    p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-    let v0 = DoubleDouble::full_dd_sub(DoubleDouble::div(p_num, p_den), v_log);
-    apply_sign_and_sum(v0, sum_parity, f_res)
-}
-
-#[cold]
-fn lgamma_0p5_to_1(
-    dx: f64,
-    v_log: DoubleDouble,
-    f_res: DoubleDouble,
-    sum_parity: f64,
-) -> DoubleDouble {
+fn lgamma_0p5_to_1(dx: f64, v_log: DoubleDouble) -> DoubleDouble {
     // Log[Gamma[x+1]]
     // <<FunctionApproximations`
     // ClearAll["Global`*"]
@@ -145,19 +62,7 @@ fn lgamma_0p5_to_1(
         (0x3babcb1e8a573475, 0x3f1d74e78621d316),
     ];
 
-    let mut p_num = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[9]),
-        dx,
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[7]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[6]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[5]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[4]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[3]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[0]));
+    let [p_num] = DoubleDouble::horner_pairs_f64(dx, [&P[0..=9]]);
 
     const Q: [(u64, u64); 10] = [
         (0x0000000000000000, 0x3ff0000000000000),
@@ -172,30 +77,13 @@ fn lgamma_0p5_to_1(
         (0xbaf7a3a7d5321f53, 0xbe665e3fadf143a6),
     ];
 
-    let mut p_den = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[9]),
-        dx,
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[7]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[6]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[5]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[4]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[3]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[1]));
+    let [mut p_den] = DoubleDouble::horner_pairs_f64(dx, [&Q[1..=9]]);
     p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-    let v0 = DoubleDouble::full_dd_sub(DoubleDouble::div(p_num, p_den), v_log);
-    apply_sign_and_sum(v0, sum_parity, f_res)
+    DoubleDouble::full_dd_sub(DoubleDouble::div(p_num, p_den), v_log)
 }
 
 #[cold]
-fn lgamma_1_to_4(
-    dx: f64,
-    v_log: DoubleDouble,
-    f_res: DoubleDouble,
-    sum_parity: f64,
-) -> DoubleDouble {
+fn lgamma_1_to_4(dx: f64, v_log: DoubleDouble) -> DoubleDouble {
     // Log[Gamma[x+1]]
     // <<FunctionApproximations`
     // ClearAll["Global`*"]
@@ -223,23 +111,7 @@ fn lgamma_1_to_4(
         (0xbac575d303dd9b93, 0x3e3205d52df415e6),
     ];
 
-    let mut p_num = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[13]),
-        dx,
-        DoubleDouble::from_bit_pair(P[12]),
-    );
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[11]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[10]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[9]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[8]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[7]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[6]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[5]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[4]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[3]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[0]));
+    let [p_num] = DoubleDouble::horner_pairs_f64(dx, [&P[0..=13]]);
 
     const Q: [(u64, u64); 14] = [
         (0x0000000000000000, 0x3ff0000000000000),
@@ -258,759 +130,280 @@ fn lgamma_1_to_4(
         (0x3992e1e6b163e1f7, 0xbd50eee2d9d4e7b9),
     ];
 
-    let mut p_den = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[13]),
-        dx,
-        DoubleDouble::from_bit_pair(Q[12]),
-    );
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[11]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[10]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[9]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[8]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[7]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[6]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[5]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[4]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[3]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[1]));
+    let [mut p_den] = DoubleDouble::horner_pairs_f64(dx, [&Q[1..=13]]);
     p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
     let mut k = DoubleDouble::div(p_num, p_den);
     k = DoubleDouble::from_exact_add(k.hi, k.lo);
-    let v0 = DoubleDouble::full_dd_sub(k, v_log);
-    apply_sign_and_sum(v0, sum_parity, f_res)
+    DoubleDouble::full_dd_sub(k, v_log)
 }
 
-#[cold]
-fn lgamma_4_to_12(dx: f64, f_res: DoubleDouble, sum_parity: f64) -> DoubleDouble {
-    // Log[Gamma[x+1]]
-    // <<FunctionApproximations`
-    // ClearAll["Global`*"]
-    // f[x_]:=LogGamma[x]
-    // {err0,approx}=MiniMaxApproximation[f[z],{z,{4,12},10,10},WorkingPrecision->90]
-    // num=Numerator[approx][[1]];
-    // den=Denominator[approx][[1]];
-    // poly=num;
-    // coeffs=CoefficientList[poly,z];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    const P: [(u64, u64); 11] = [
-        (0x3c9a767426b2d1e8, 0x400e45c3573057bb),
-        (0xbcccc22bbae40ac4, 0x403247d3a1b9b0e9),
-        (0xbc82c1d4989e7813, 0x3ffe955db10dd744),
-        (0x3cb4669cf9238f48, 0xc036a67a52498757),
-        (0x3cb4c4039d4da434, 0xc01a8d26ec4b2f7b),
-        (0x3ca43834ea54b437, 0x400c92b79f85b787),
-        (0x3c930746944a1bc1, 0x3ff8b3afe3e0525c),
-        (0xbc68499f7a8b0f87, 0x3fc8059ff9cb3e10),
-        (0x3c0e16d9f08b7e18, 0x3f81c282c77a3862),
-        (0xbbcec78600b42cd0, 0x3f22fe2577cf1017),
-        (0x3b1c222faf24d4a1, 0x3ea5511d126ad883),
-    ];
-
-    let mut p_num = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[10]),
-        dx,
-        DoubleDouble::from_bit_pair(P[9]),
-    );
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[8]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[7]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[6]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[5]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[4]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[3]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_f64_add(p_num, dx, DoubleDouble::from_bit_pair(P[0]));
-
-    const Q: [(u64, u64); 11] = [
-        (0x0000000000000000, 0x3ff0000000000000),
-        (0x3ccaa60b201a29f2, 0x40288b76f18d51d8),
-        (0xbcd831f5042551f9, 0x403d383173e1839d),
-        (0x3cb2b77730673e36, 0x4037e8a6dda469df),
-        (0x3cb8c229012ae276, 0x40207ddd53aa3098),
-        (0xbc8aba961299355d, 0x3ff4c90761849336),
-        (0xbc3e844b2b1f0edb, 0x3fb832c6fba5ff26),
-        (0xbbc70261cd94cb90, 0x3f68b185e16f05c1),
-        (0xbb6c1c2dfe90e592, 0x3f0303509bbb9cf8),
-        (0xbb0f160d6b147ae5, 0x3e7d1bd86b15f52e),
-        (0x3a5714448b9c17d2, 0xbdba82d4d2ccf533),
-    ];
-
-    let mut p_den = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[10]),
-        dx,
-        DoubleDouble::from_bit_pair(Q[9]),
-    );
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[8]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[7]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[6]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[5]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[4]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[3]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_f64_add(p_den, dx, DoubleDouble::from_bit_pair(Q[1]));
-    p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-    apply_sign_and_sum(DoubleDouble::div(p_num, p_den), sum_parity, f_res)
+/// Evaluates lgamma(c + t) = c0 + t * (c1 + t * (c2 + t * (c3 + ...)))
+/// where c0, c1, c2 are double-double, and the tail is evaluated in double.
+///
+/// Relative error is below 2^-63.
+#[inline(always)]
+pub(crate) fn lgamma_poly(t: f64, c: &[u64; 15]) -> DoubleDouble {
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let p0 = f_fmla(t, f64::from_bits(c[7]), f64::from_bits(c[6]));
+    let p1 = f_fmla(t, f64::from_bits(c[9]), f64::from_bits(c[8]));
+    let p2 = f_fmla(t, f64::from_bits(c[11]), f64::from_bits(c[10]));
+    let p3 = f_fmla(t, f64::from_bits(c[13]), f64::from_bits(c[12]));
+    let q0 = f_fmla(t2, p1, p0);
+    let q1 = f_fmla(t2, p3, p2);
+    let q2 = f_fmla(t4, f64::from_bits(c[14]), q1);
+    let r = f_fmla(t4, q2, q0);
+    // s2 = c2 + t * r
+    let s2h = f64::from_bits(c[4]);
+    let s2l = f_fmla(t, r, f64::from_bits(c[5]));
+    // s1 = c1 + t * s2
+    let ph = t * s2h;
+    let pl = f_fmla(t, s2l, dd_fmla(t, s2h, -ph));
+    let s1 = DoubleDouble::from_full_exact_add(f64::from_bits(c[2]), ph);
+    let s1l = s1.lo + (f64::from_bits(c[3]) + pl);
+    // s0 = c0 + t * s1
+    let ph = t * s1.hi;
+    let pl = f_fmla(t, s1l, dd_fmla(t, s1.hi, -ph));
+    let s0 = DoubleDouble::from_full_exact_add(f64::from_bits(c[0]), ph);
+    let s0l = s0.lo + (f64::from_bits(c[1]) + pl);
+    DoubleDouble::from_exact_add(s0.hi, s0l)
 }
 
+/// Absolute error bound of [lgamma_poly].
+///
+/// Error is dominated by rounding of the tail that starts at c3*t^3.
+#[inline(always)]
+fn lgamma_poly_err(t: f64, c: &[u64; 15], r: DoubleDouble) -> f64 {
+    let c3 = f64::from_bits(c[6] & 0x7fff_ffff_ffff_ffff);
+    let t3 = (t * t) * f64::from_bits(t.to_bits() & 0x7fff_ffff_ffff_ffff);
+    f_fmla(
+        t3 * c3,
+        f64::from_bits(0x3ce0000000000000),              // 2^-49
+        r.hi.abs() * f64::from_bits(0x3bc0000000000000), // 2^-67
+    )
+}
+
+/// sin(pi*x) for 0 < x <= 0.5 with relative error around 2^-100
+#[inline]
+fn sinpi_accurate(x: f64) -> DoubleDouble {
+    let k = (x * 64. + 0.5) as usize;
+    let y = f_fmla(k as f64, -1. / 64., x); // exact
+    let y2 = DoubleDouble::from_exact_mult(y, y);
+
+    let mut s = DoubleDouble::from_bit_pair(LGAMMA_SINPI_TAYLOR[7]);
+    let mut c = DoubleDouble::from_bit_pair(LGAMMA_COSPI_TAYLOR[7]);
+    for i in (0..7).rev() {
+        s = DoubleDouble::mul_add(s, y2, DoubleDouble::from_bit_pair(LGAMMA_SINPI_TAYLOR[i]));
+        c = DoubleDouble::mul_add(c, y2, DoubleDouble::from_bit_pair(LGAMMA_COSPI_TAYLOR[i]));
+    }
+    s = DoubleDouble::mult_f64(s, y);
+    if k == 0 {
+        return s;
+    }
+    let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64[k]);
+    let cos_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64[k + 32]);
+    let a = DoubleDouble::mult(sin_k, c);
+    let b = DoubleDouble::mult(cos_k, s);
+    DoubleDouble::full_dd_add(a, b)
+}
+
+/// Computes log(pi / (x * |sin(pi*x)|)), x > 0 and x is not an integer
+#[inline]
+fn reflection_accurate(ax: f64) -> DoubleDouble {
+    let y1 = ax.cpu_floor();
+    let mut fraction = ax - y1;
+    if fraction > 0.5 {
+        fraction = 1. - fraction; // exact
+    }
+    let a = sinpi_accurate(fraction);
+    let den = DoubleDouble::mult_f64(a, ax);
+    let den = DoubleDouble::from_exact_add(den.hi, den.lo);
+    let mut l = log_dd(den.hi);
+    // log(hi + lo) = log(hi) + log(1 + lo/hi)
+    l = DoubleDouble::full_add_f64(l, den.lo / den.hi);
+    const LOG_PI: DoubleDouble =
+        DoubleDouble::from_bit_pair((0x3c67abf2ad8d5088, 0x3ff250d048e7a1bd));
+    DoubleDouble::full_dd_sub(LOG_PI, l)
+}
+
+/// lgamma(x) around its zeros at negative x.
+///
+/// lgamma(x0 + t) = a1*t + a2*t^2 + ...
+/// `x0` is stored as triple-double, so `t` keeps full double-double precision
+/// even if `x` is the closest floating point number to the root.
 #[cold]
-fn stirling_accurate(dx: f64, parity: f64, f_res: DoubleDouble) -> DoubleDouble {
-    let y_recip = DoubleDouble::from_quick_recip(dx);
+#[inline(never)]
+fn lgamma_near_negative_zero(x: f64, ax: f64) -> DoubleDouble {
+    let n = ax.cpu_floor();
+    let fraction = ax - n;
+    let n = n as usize;
+    let split = if n == 2 { 0.6 } else { 0.5 };
+    let idx = 2 * (n - 2) + (fraction > split) as usize;
+    let z = &LGAMMA_NEG_ZEROS[idx];
+    // x - x0.hi is exact since x is very close to x0
+    let d = x - f64::from_bits(z[0]);
+    let mut t = DoubleDouble::from_full_exact_add(d, -f64::from_bits(z[1]));
+    t.lo -= f64::from_bits(z[2]);
+    let t = DoubleDouble::from_exact_add(t.hi, t.lo);
+
+    let p = f_polyeval4(
+        t.hi,
+        f64::from_bits(z[11]),
+        f64::from_bits(z[12]),
+        f64::from_bits(z[13]),
+        f64::from_bits(z[14]),
+    );
+    let mut r = DoubleDouble::f64_mul_f64_add(
+        p,
+        t.hi,
+        DoubleDouble::new(f64::from_bits(z[10]), f64::from_bits(z[9])),
+    );
+    r = DoubleDouble::mul_add(
+        r,
+        t,
+        DoubleDouble::new(f64::from_bits(z[8]), f64::from_bits(z[7])),
+    );
+    r = DoubleDouble::mul_add(
+        r,
+        t,
+        DoubleDouble::new(f64::from_bits(z[6]), f64::from_bits(z[5])),
+    );
+    r = DoubleDouble::mul_add(
+        r,
+        t,
+        DoubleDouble::new(f64::from_bits(z[4]), f64::from_bits(z[3])),
+    );
+    let r = DoubleDouble::mult(r, t);
+    DoubleDouble::from_exact_add(r.hi, r.lo)
+}
+
+/// lgamma(2 + u) for |u| <= 0.05 by Taylor series, keeps full relative accuracy around zero
+#[inline]
+fn lgamma_taylor_at_2(u: f64) -> DoubleDouble {
+    let mut p = DoubleDouble::from_bit_pair(LGAMMA_TAYLOR_AT_2[21]);
+    for i in (0..21).rev() {
+        p = DoubleDouble::mul_f64_add(p, u, DoubleDouble::from_bit_pair(LGAMMA_TAYLOR_AT_2[i]));
+    }
+    let p = DoubleDouble::from_exact_add(p.hi, p.lo);
+    DoubleDouble::mult_f64(p, u)
+}
+
+/// Stirling series for y >= 12
+///
+/// lgamma(y) = (y - 1/2) * log(y) - y + log(2*pi)/2 + sum(B(2k)/(2k*(2k-1)*y^(2k-1)))
+#[inline]
+fn stirling_accurate(y: DoubleDouble) -> DoubleDouble {
+    let y_recip = y.recip();
     let y_sqr = DoubleDouble::mult(y_recip, y_recip);
-    // Bernoulli coefficients generated by SageMath:
-    // var('x')
-    // def bernoulli_terms(x, N):
-    //     S = 0
-    //     for k in range(1, N+1):
-    //         B = bernoulli(2*k)
-    //         term = (B / (2*k*(2*k-1))) * x**((2*k-1))
-    //         S += term
-    //     return S
-    //
-    // terms = bernoulli_terms(x, 10)
-    const BERNOULLI_C: [(u64, u64); 10] = [
-        (0x3c55555555555555, 0x3fb5555555555555),
-        (0x3bff49f49f49f49f, 0xbf66c16c16c16c17),
-        (0x3b8a01a01a01a01a, 0x3f4a01a01a01a01a),
-        (0x3befb1fb1fb1fb20, 0xbf43813813813814),
-        (0x3be5c3a9ce01b952, 0x3f4b951e2b18ff23),
-        (0x3bff82553c999b0e, 0xbf5f6ab0d9993c7d),
-        (0x3c10690690690690, 0x3f7a41a41a41a41a),
-        (0x3c21efcdab896745, 0xbf9e4286cb0f5398),
-        (0xbc279e2405a71f88, 0x3fc6fe96381e0680),
-        (0x3c724246319da678, 0xbff6476701181f3a),
-    ];
-    let bernoulli_poly = f_polyeval10(
-        y_sqr,
-        DoubleDouble::from_bit_pair(BERNOULLI_C[0]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[1]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[2]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[3]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[4]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[5]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[6]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[7]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[8]),
-        DoubleDouble::from_bit_pair(BERNOULLI_C[9]),
-    );
+    let mut p = DoubleDouble::from_bit_pair(LGAMMA_STIRLING[19]);
+    for i in (0..19).rev() {
+        p = DoubleDouble::mul_add(p, y_sqr, DoubleDouble::from_bit_pair(LGAMMA_STIRLING[i]));
+    }
+    let p = DoubleDouble::mult(p, y_recip);
 
-    // Log[Gamma(x)] = x*log(x) - x + 1/2*Log(2*PI/x) + bernoulli_terms
     const LOG2_PI_OVER_2: DoubleDouble =
         DoubleDouble::from_bit_pair((0xbc865b5a1b7ff5df, 0x3fed67f1c864beb5));
-    let mut log_gamma = DoubleDouble::add(
-        DoubleDouble::mul_add_f64(bernoulli_poly, y_recip, -dx),
-        LOG2_PI_OVER_2,
-    );
-    let dy_log = log_dd(dx);
-    log_gamma = DoubleDouble::mul_add(
-        DoubleDouble::from_exact_add(dy_log.hi, dy_log.lo),
-        DoubleDouble::from_full_exact_add(dx, -0.5),
-        log_gamma,
-    );
-    apply_sign_and_sum(log_gamma, parity, f_res)
+
+    // log(hi + lo) = log(hi) + log(1 + lo/hi)
+    let y_log = DoubleDouble::full_add_f64(log_dd(y.hi), y.lo / y.hi);
+    // y - 1/2
+    let mut ym = DoubleDouble::from_full_exact_add(y.hi, -0.5);
+    ym.lo += y.lo;
+    let ym = DoubleDouble::from_exact_add(ym.hi, ym.lo);
+
+    let mut r = DoubleDouble::mult(ym, y_log);
+    r = DoubleDouble::full_dd_sub(r, y);
+    r = DoubleDouble::full_dd_add(r, LOG2_PI_OVER_2);
+    DoubleDouble::full_dd_add(r, p)
 }
 
-/// due to log(x) leading terms cancellation happens around 2,
-/// hence we're using different approximation around LogGamma(2).
-/// Coefficients are ill-conditioned here so Minimal Newton form is used
+/// lgamma(x) for 0 < x < 12 by the recurrence
+///
+/// lgamma(x) = lgamma(x + k) - log(x * (x + 1) * ... * (x + k - 1))
+#[inline]
+fn lgamma_shifted(ax: f64) -> DoubleDouble {
+    let k = (12. - ax).ceil() as usize;
+    let mut prod = DoubleDouble::new(0., ax);
+    for j in 1..k {
+        prod = DoubleDouble::mult(prod, DoubleDouble::from_full_exact_add(ax, j as f64));
+        prod = DoubleDouble::from_exact_add(prod.hi, prod.lo);
+    }
+    let y = DoubleDouble::from_full_exact_add(ax, k as f64);
+    let s = stirling_accurate(y);
+    let p_log = DoubleDouble::full_add_f64(log_dd(prod.hi), prod.lo / prod.hi);
+    DoubleDouble::full_dd_sub(s, p_log)
+}
+
+/// Slow path when fast one cannot decide rounding.
 #[cold]
-fn lgamma_around_2(x: f64, parity: f64, f_res: DoubleDouble) -> DoubleDouble {
-    let dx = DoubleDouble::from_full_exact_sub(x, 2.);
-
-    // Generated by Wolfram Mathematica:
-    // <<FunctionApproximations`
-    // ClearAll["Global`*"]
-    // f[x_]:=LogGamma[x]
-    // {err0,approx,err1}=MiniMaxApproximation[f[x],{x,{1.95,2.05},11,11},WorkingPrecision->90]
-    // num=Numerator[approx];
-    // den=Denominator[approx];
-    // poly=num;
-    // x0=SetPrecision[2,90];
-    // NumberForm[Series[num,{x,x0,9}],ExponentFunction->(Null&)]
-    // coeffs=Table[SeriesCoefficient[num,{x,x0,k}],{k,0,10}];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    // poly=den;
-    // coeffs=Table[SeriesCoefficient[den,{x,x0,k}],{k,0,10}];
-    // NumberForm[Series[den,{x,x0,9}],ExponentFunction->(Null&)]
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    const P: [(u64, u64); 10] = [
-        (0xbd8ef0f02676337a, 0x41000f48befb1b70),
-        (0x3dae9e186ab39649, 0x411aeb5de0ba157d),
-        (0xbdcfe4bca8f58298, 0x4122d673e1f69e2c),
-        (0x3db1e3de8e53cfce, 0x411d0fdd168e56a8),
-        (0x3d9114d199dacd01, 0x410b4a1ce996f910),
-        (0x3d9172663132c0b6, 0x40f02d95ceca2c8a),
-        (0x3d52988b7d30cfd3, 0x40c83a4c6e145abc),
-        (0xbd14327346a3db7b, 0x409632fe8dc80419),
-        (0x3cfe9f975e5e9984, 0x4057219509ba1d62),
-        (0xbca0fdd3506bf429, 0x4007988259d795c4),
-    ];
-
-    let dx2 = dx * dx;
-    let dx4 = dx2 * dx2;
-    let dx8 = dx4 * dx4;
-
-    let p0 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(P[1]),
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let p1 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(P[3]),
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let p2 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(P[5]),
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let p3 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(P[7]),
-        DoubleDouble::from_bit_pair(P[6]),
-    );
-    let p4 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(P[9]),
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-
-    let q0 = DoubleDouble::quick_mul_add(dx2, p1, p0);
-    let q1 = DoubleDouble::quick_mul_add(dx2, p3, p2);
-
-    let r0 = DoubleDouble::quick_mul_add(dx4, q1, q0);
-    let mut p_num = DoubleDouble::quick_mul_add(dx8, p4, r0);
-    p_num = DoubleDouble::quick_mult(p_num, dx);
-
-    const Q: [(u64, u64); 11] = [
-        (0x3da0f8e36723f959, 0x4112fe27249fc6f1),
-        (0xbdc289e4a571ddb8, 0x412897be1a39b97b),
-        (0xbdb8d18ab489860f, 0x412b4fcbc6d9cb44),
-        (0x3da0550c9f65a5ef, 0x4120fe765c0f6a79),
-        (0xbd90a121e792bf7f, 0x4109fa9eaa0f816a),
-        (0xbd7168de8e78812e, 0x40e9269d002372a5),
-        (0x3d4e4d052cd6982a, 0x40beab7f948d82f0),
-        (0xbd0cebe53b7e81bf, 0x4086a91c01d7241f),
-        (0xbcd2edf097020841, 0x4042a780e9d1b74b),
-        (0xbc73d1a40910845f, 0x3fecd007ff47224f),
-        (0xbc06e4de631047f3, 0x3f7ad97267872491),
-    ];
-
-    let q0 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(Q[1]),
-        DoubleDouble::from_bit_pair(Q[0]),
-    );
-    let q1 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(Q[3]),
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let q2 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(Q[5]),
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let q3 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(Q[7]),
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    let q4 = DoubleDouble::quick_mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(Q[9]),
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-
-    let r0 = DoubleDouble::quick_mul_add(dx2, q1, q0);
-    let r1 = DoubleDouble::quick_mul_add(dx2, q3, q2);
-
-    let s0 = DoubleDouble::quick_mul_add(dx4, r1, r0);
-    let s1 = DoubleDouble::quick_mul_add(dx2, DoubleDouble::from_bit_pair(Q[10]), q4);
-    let p_den = DoubleDouble::quick_mul_add(dx8, s1, s0);
-    apply_sign_and_sum_quick(DoubleDouble::div(p_num, p_den), parity, f_res)
+#[inline(never)]
+fn lgamma_accurate(ax: f64, is_positive: bool) -> DoubleDouble {
+    if ax < 0.05 {
+        // lgamma(x) = lgamma(1 + x) - log(|x|) = lgamma(2 + x) - log(1 + x) - log(|x|)
+        let x = if is_positive { ax } else { -ax };
+        let v = DoubleDouble::full_dd_sub(lgamma_taylor_at_2(x), log1p_dd(x));
+        return DoubleDouble::full_dd_sub(v, log_dd(ax));
+    }
+    let r = if ax <= 0.5 {
+        lgamma_shifted(ax)
+    } else if ax < 0.95 {
+        lgamma_0p5_to_1(ax, log_dd(ax))
+    } else if ax < 1.05 {
+        // lgamma(x) = lgamma(x + 1) - log(x), where both terms have high relative
+        // accuracy around 1
+        let dx = ax - 1.; // exact
+        DoubleDouble::full_dd_sub(lgamma_taylor_at_2(dx), log1p_dd(dx))
+    } else if (ax - 2.).abs() < 0.05 {
+        lgamma_taylor_at_2(ax - 2.)
+    } else if ax <= 4. {
+        lgamma_1_to_4(ax, log_dd(ax))
+    } else if ax < 12. {
+        lgamma_shifted(ax)
+    } else {
+        stirling_accurate(DoubleDouble::new(0., ax))
+    };
+    if is_positive {
+        r
+    } else {
+        DoubleDouble::full_dd_sub(reflection_accurate(ax), r)
+    }
 }
 
 #[inline]
 pub(crate) fn lgamma_core(x: f64) -> (DoubleDouble, i32) {
+    let (r, err, signgam) = lgamma_fast(x);
+    let ub = r.hi + (r.lo + err);
+    let lb = r.hi + (r.lo - err);
+    if ub == lb {
+        return (r, signgam);
+    }
     let ax = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
-    let dx = ax;
+    (lgamma_accurate(ax, x.is_sign_positive()), signgam)
+}
 
-    let is_positive = x.is_sign_positive();
-    let mut sum_parity = 1f64;
+/// Stirling's approximation for x >= 12, returns approximation and its absolute error bound
+///
+/// lgamma(x) = (x - 1/2) * log(x) - x + log(2*pi)/2 + 1/(12*x) - 1/(360*x^3) + ...
+///
+/// With `half = 0.5` computes lgamma(x) + log(x) instead.
+#[inline(always)]
+pub(crate) fn lgamma_stirling_parts(ax: f64, half: f64) -> (DoubleDouble, f64) {
+    let d_log = fast_log_d_to_dd(ax);
+    // (x - 1/2) * log(x), x - 1/2 is exact for x < 2^52
+    let xm = DoubleDouble::from_exact_add(ax, half);
+    let ph = xm.hi * d_log.hi;
+    let pl = f_fmla(
+        xm.lo,
+        d_log.hi,
+        f_fmla(xm.hi, d_log.lo, dd_fmla(xm.hi, d_log.hi, -ph)),
+    );
+    // log(x) > 2.48, so |ph| > |x|
+    let s0 = DoubleDouble::from_exact_sub(ph, ax);
 
-    let mut signgam = 1i32;
-
-    if ax < f64::EPSILON {
-        if !is_positive {
-            signgam = -1i32;
-        }
-        return (DoubleDouble::new(0., -f_log(dx)), signgam);
-    }
-
-    let mut f_res = DoubleDouble::default();
-    // For negative x, since (G is gamma function)
-    // -x*G(-x)*G(x) = pi/sin(pi*x),
-    // we have
-    // G(x) = pi/(sin(pi*x)*(-x)*G(-x))
-    // since G(-x) is positive, sign(G(x)) = sign(sin(pi*x)) for x<0
-    // Hence, for x<0, signgam = sign(sin(pi*x)) and
-    // lgamma(x) = log(|Gamma(x)|) = log(pi/(|x*sin(pi*x)|)) - lgamma(-x);
-    if !is_positive {
-        let y1 = ax.cpu_floor();
-        let fraction = ax - y1; // excess over the boundary
-
-        let a = f_fast_sinpi_dd(fraction);
-
-        sum_parity = -1.;
-        const LOG_PI: DoubleDouble =
-            DoubleDouble::from_bit_pair((0x3c67abf2ad8d5088, 0x3ff250d048e7a1bd));
-        let mut den = DoubleDouble::quick_mult_f64(a, dx);
-        den = DoubleDouble::from_exact_add(den.hi, den.lo);
-        f_res = fast_log_dd(den);
-        f_res = DoubleDouble::from_exact_add(f_res.hi, f_res.lo);
-        f_res = DoubleDouble::quick_dd_sub(LOG_PI, f_res);
-
-        // gamma(x) is negative in (-2n-1,-2n), thus when fx is odd
-        let is_odd = (!is_odd_integer(y1)) as i32;
-        signgam = 1 - (is_odd << 1);
-    }
-
-    if ax <= 0.5 {
-        // Log[Gamma[x + 1]] poly generated by Wolfram
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=LogGamma[x+1]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{0.0000000000000001,0.5},7,7},WorkingPrecision->90]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let ps_num = f_polyeval4(
-            dx,
-            f64::from_bits(0x3fea8287cc94dc31),
-            f64::from_bits(0x3fe000cbc75a2ab7),
-            f64::from_bits(0x3fba69bac2495765),
-            f64::from_bits(0x3f78eb3984eb55ee),
-        );
-        let ps_den = f_polyeval5(
-            dx,
-            f64::from_bits(0x3ffee073402b349e),
-            f64::from_bits(0x3fe04c62232d12ec),
-            f64::from_bits(0x3fad09ff23ffb930),
-            f64::from_bits(0x3f5c253f6e8af7d2),
-            f64::from_bits(0xbee18a68b4ed9516),
-        );
-        let mut p_num = DoubleDouble::f64_mul_f64_add(
-            ps_num,
-            dx,
-            DoubleDouble::from_bit_pair((0x3c4d671927a50f5b, 0x3fb184cdffda39b0)),
-        );
-        p_num = DoubleDouble::mul_f64_add(
-            p_num,
-            dx,
-            DoubleDouble::from_bit_pair((0xbc8055e20f9945f5, 0xbfedba6e22cced8a)),
-        );
-        p_num = DoubleDouble::mul_f64_add(
-            p_num,
-            dx,
-            DoubleDouble::from_bit_pair((0x3c56cc8e006896be, 0xbfe2788cfc6fb619)),
-        );
-        p_num = DoubleDouble::mul_f64_add(
-            p_num,
-            dx,
-            DoubleDouble::from_bit_pair((0x34c1e175ecd02e7e, 0xb84ed528d8df1c88)),
-        );
-        let mut p_den = DoubleDouble::f64_mul_f64_add(
-            ps_den,
-            dx,
-            DoubleDouble::from_bit_pair((0xbc70ab0b3b299408, 0x400c16483bffaf57)),
-        );
-        p_den = DoubleDouble::mul_f64_add(
-            p_den,
-            dx,
-            DoubleDouble::from_bit_pair((0xbcac74fbe90fa7cb, 0x400846598b0e4750)),
-        );
-        p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-        let d_log = fast_log_d_to_dd(dx);
-        let v0 = DoubleDouble::sub(DoubleDouble::div(p_num, p_den), d_log);
-        let l_res = f_res;
-        f_res = apply_sign_and_sum_quick(v0, sum_parity, f_res);
-        let err = f_fmla(
-            f_res.hi.abs(),
-            f64::from_bits(0x3c56a09e667f3bcd), // 2^-57.5
-            f64::from_bits(0x3c20000000000000), // 2^-61
-        );
-        let ub = f_res.hi + (f_res.lo + err);
-        let lb = f_res.hi + (f_res.lo - err);
-        if ub == lb {
-            return (f_res, signgam);
-        }
-        return (lgamma_0p5(dx, d_log, l_res, sum_parity), signgam);
-    } else if ax <= 1. {
-        let distance_to_2 = ax - 2.;
-        if distance_to_2.abs() < 0.05 {
-            return (lgamma_around_2(ax, sum_parity, f_res), signgam);
-        }
-
-        // Log[Gamma[x+1]]
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=LogGamma[x+1]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{0.0000000000000001,0.5},9,9},WorkingPrecision->90]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-
-        const P: [(u64, u64); 10] = [
-            (0xb967217bfcc647c2, 0xbcc9b2c47481ff4f),
-            (0xbc7eff78623354d7, 0xbfe2788cfc6fb552),
-            (0xbc9886c6f42886e0, 0xbff3c6a7f676cf4c),
-            (0x3c77ed956ff8e661, 0xbfdaf57ee2a64253),
-            (0x3c8723f3a5de4fd5, 0x3feb961a3d8bbe89),
-            (0x3c8848ddf2e2726f, 0x3fedc9f11015d4ca),
-            (0xbc799f3b76da571b, 0x3fd7ac6e82c07787),
-            (0xbc5cb131b054a5f5, 0x3fb103e7e288f4da),
-            (0x3bfe93ab961d39a4, 0x3f74789410ab2cf5),
-            (0x3babcb1e8a573475, 0x3f1d74e78621d316),
-        ];
-
-        let ps_den = f_polyeval4(
-            dx,
-            f64::from_bits(0x3fa42e466fd1464e),
-            f64::from_bits(0x3f5f9cd4c60c4e7d),
-            f64::from_bits(0x3efb2d3ed43aab6f),
-            f64::from_bits(0xbe665e3fadf143a6),
-        );
-
-        let dx2 = DoubleDouble::from_exact_mult(dx, dx);
-        let dx4 = DoubleDouble::quick_mult(dx2, dx2);
-        let dx8 = DoubleDouble::quick_mult(dx4, dx4);
-
-        let p0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[1]),
-            dx,
-            DoubleDouble::from_bit_pair(P[0]),
-        );
-        let p1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[3]),
-            dx,
-            DoubleDouble::from_bit_pair(P[2]),
-        );
-        let p2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[5]),
-            dx,
-            DoubleDouble::from_bit_pair(P[4]),
-        );
-        let p3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[7]),
-            dx,
-            DoubleDouble::from_bit_pair(P[6]),
-        );
-        let p4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[9]),
-            dx,
-            DoubleDouble::from_bit_pair(P[8]),
-        );
-
-        let q0 = DoubleDouble::mul_add(dx2, p1, p0);
-        let q1 = DoubleDouble::mul_add(dx2, p3, p2);
-
-        let r0 = DoubleDouble::mul_add(dx4, q1, q0);
-        let p_num = DoubleDouble::mul_add(dx8, p4, r0);
-
-        let mut p_den = DoubleDouble::f64_mul_f64_add(
-            ps_den,
-            dx,
-            DoubleDouble::from_bit_pair((0x3c78af0564323160, 0x3fd629441413e902)),
-        );
-        p_den = DoubleDouble::mul_f64_add(
-            p_den,
-            dx,
-            DoubleDouble::from_bit_pair((0xbc901825b170e576, 0x3ff8c99df9c66865)),
-        );
-        p_den = DoubleDouble::mul_f64_add(
-            p_den,
-            dx,
-            DoubleDouble::from_bit_pair((0xbcaf0f1758e16cb3, 0x400e53c84c87f686)),
-        );
-        p_den = DoubleDouble::mul_f64_add(
-            p_den,
-            dx,
-            DoubleDouble::from_bit_pair((0xbc8292764aa01c02, 0x401477d734273be4)),
-        );
-        p_den = DoubleDouble::mul_f64_add(
-            p_den,
-            dx,
-            DoubleDouble::from_bit_pair((0xbca99871cf68ff41, 0x400c87945e972c56)),
-        );
-        p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-        let d_log = fast_log_d_to_dd(dx);
-        let v0 = DoubleDouble::sub(DoubleDouble::div(p_num, p_den), d_log);
-        let l_res = f_res;
-        f_res = apply_sign_and_sum_quick(v0, sum_parity, f_res);
-        let err = f_fmla(
-            f_res.hi.abs(),
-            f64::from_bits(0x3c40000000000000), // 2^-59
-            f64::from_bits(0x3c20000000000000), // 2^-61
-        );
-        let ub = f_res.hi + (f_res.lo + err);
-        let lb = f_res.hi + (f_res.lo - err);
-        if ub == lb {
-            return (f_res, signgam);
-        }
-        return (lgamma_0p5_to_1(dx, d_log, l_res, sum_parity), signgam);
-    } else if ax <= 4. {
-        let distance_to_2 = ax - 2.;
-        if distance_to_2.abs() < 0.05 {
-            return (lgamma_around_2(ax, sum_parity, f_res), signgam);
-        }
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=LogGamma[x+1]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{1.0000000000000000001,4},9,9},WorkingPrecision->90]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-
-        let x2 = DoubleDouble::from_exact_mult(x, x);
-        let x4 = DoubleDouble::quick_mult(x2, x2);
-        let x8 = DoubleDouble::quick_mult(x4, x4);
-
-        const P: [(u64, u64); 10] = [
-            (0x3a8ea8c71173ba1f, 0xbde8c6619bc06d43),
-            (0x3c8f2502d288b7e1, 0xbfe2788cfb0f13f7),
-            (0xbc873b33ddea3333, 0xbfebd290912f0200),
-            (0x3c223d47fd7b2e30, 0x3fb52786e934492b),
-            (0xbc8f4e91d7f48aa5, 0x3fe8204c68bc38f4),
-            (0x3c5356ff82d857c6, 0x3fde676d587374a4),
-            (0x3c5d8deef0e6c21f, 0x3fbef2e284faabe5),
-            (0xbc24ea363b4779fb, 0x3f8bb45183525b51),
-            (0xbbec808b7b332822, 0x3f43b11bd314773b),
-            (0xbb777d551025e6da, 0x3edf7931f7cb9cd1),
-        ];
-
-        let p0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[1]),
-            dx,
-            DoubleDouble::from_bit_pair(P[0]),
-        );
-        let p1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[3]),
-            dx,
-            DoubleDouble::from_bit_pair(P[2]),
-        );
-        let p2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[5]),
-            dx,
-            DoubleDouble::from_bit_pair(P[4]),
-        );
-        let p3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[7]),
-            dx,
-            DoubleDouble::from_bit_pair(P[6]),
-        );
-        let p4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[9]),
-            dx,
-            DoubleDouble::from_bit_pair(P[8]),
-        );
-
-        let q0 = DoubleDouble::mul_add(x2, p1, p0);
-        let q1 = DoubleDouble::mul_add(x2, p3, p2);
-
-        let r0 = DoubleDouble::mul_add(x4, q1, q0);
-        let p_num = DoubleDouble::mul_add(x8, p4, r0);
-
-        const Q: [(u64, u64); 10] = [
-            (0x0000000000000000, 0x3ff0000000000000),
-            (0xbc9ad7b53d7da072, 0x4007730c69fb4a20),
-            (0xbc93d2a47740a995, 0x400ab6d03e2d6528),
-            (0x3c9cd643c37f1205, 0x3ffe2cccacb6740b),
-            (0xbc7b616646543538, 0x3fe1f36f793ad9c6),
-            (0xbc483b2cb83a34ba, 0x3fb630083527c66f),
-            (0x3c1089007cac404c, 0x3f7a6b85d9c297ea),
-            (0xbbcfc269fc4a2c55, 0x3f298d01a660c3d9),
-            (0xbb43342127aafe5a, 0x3eb9c8ba657b4b0a),
-            (0xbaac5e3aa213d878, 0xbe14186c41f01fd1),
-        ];
-
-        let p0 = DoubleDouble::mul_f64_add_f64(
-            DoubleDouble::from_bit_pair(Q[1]),
-            dx,
-            f64::from_bits(0x3ff0000000000000),
-        );
-        let p1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[3]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[2]),
-        );
-        let p2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[5]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[4]),
-        );
-        let p3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[7]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[6]),
-        );
-        let p4 = DoubleDouble::f64_mul_f64_add(
-            f64::from_bits(0xbe14186c41f01fd1), // Q[9].hi
-            dx,
-            DoubleDouble::from_bit_pair(Q[8]),
-        );
-
-        let q0 = DoubleDouble::mul_add(x2, p1, p0);
-        let q1 = DoubleDouble::mul_add(x2, p3, p2);
-
-        let r0 = DoubleDouble::mul_add(x4, q1, q0);
-        let p_den = DoubleDouble::mul_add(x8, p4, r0);
-
-        let d_log = fast_log_d_to_dd(dx);
-        let prod = DoubleDouble::div(p_num, p_den);
-        let v0 = DoubleDouble::sub(prod, d_log);
-        let l_res = f_res;
-        f_res = apply_sign_and_sum_quick(v0, sum_parity, f_res);
-        let err = f_fmla(
-            f_res.hi.abs(),
-            f64::from_bits(0x3c40000000000000), // 2^-59
-            f64::from_bits(0x3c00000000000000), // 2^-63
-        );
-        let ub = f_res.hi + (f_res.lo + err);
-        let lb = f_res.hi + (f_res.lo - err);
-        if ub == lb {
-            return (f_res, signgam);
-        }
-        return (lgamma_1_to_4(dx, d_log, l_res, sum_parity), signgam);
-    } else if ax <= 12. {
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=LogGamma[x]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{4,12},9,9},WorkingPrecision->90]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-
-        let x2 = DoubleDouble::from_exact_mult(x, x);
-        let x4 = DoubleDouble::quick_mult(x2, x2);
-        let x8 = DoubleDouble::quick_mult(x4, x4);
-
-        const P: [(u64, u64); 10] = [
-            (0x3ca9a6c909e67304, 0x400c83f8e5e68934),
-            (0xbcc3a71a296d1f00, 0x40278d8a2abd6aec),
-            (0xbca623fa8857b35a, 0xc0144dd0190486d6),
-            (0x3cc1845532bca122, 0xc02920aaae63c5a7),
-            (0x3c57111721fd9df2, 0xbfc9a27952cac38f),
-            (0xbca78a77f8acae38, 0x400043078ac20503),
-            (0xbc721a88d770af7e, 0x3fdbeba4a1a95bfd),
-            (0xbc09c9e5917a665e, 0x3f9e18ff2504fd11),
-            (0xbbeb6e5c1cdf8c87, 0x3f45b0595f7eb903),
-            (0xbaf149d407d419d3, 0x3ecf5336ddb96b5f),
-        ];
-
-        let p0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[1]),
-            dx,
-            DoubleDouble::from_bit_pair(P[0]),
-        );
-        let p1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[3]),
-            dx,
-            DoubleDouble::from_bit_pair(P[2]),
-        );
-        let p2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[5]),
-            dx,
-            DoubleDouble::from_bit_pair(P[4]),
-        );
-        let p3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[7]),
-            dx,
-            DoubleDouble::from_bit_pair(P[6]),
-        );
-        let p4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(P[9]),
-            dx,
-            DoubleDouble::from_bit_pair(P[8]),
-        );
-
-        let q0 = DoubleDouble::mul_add(x2, p1, p0);
-        let q1 = DoubleDouble::mul_add(x2, p3, p2);
-
-        let r0 = DoubleDouble::mul_add(x4, q1, q0);
-        let p_num = DoubleDouble::mul_add(x8, p4, r0);
-
-        const Q: [(u64, u64); 10] = [
-            (0x0000000000000000, 0x3ff0000000000000),
-            (0x3cc5e0cfc2a3ed2f, 0x4023561fd4efbbb2),
-            (0x3c829f67da778215, 0x403167ff0d04f99a),
-            (0x3ca3c8e7b81b165f, 0x4024f2d3c7d9439f),
-            (0xbca90199265d1bfc, 0x40045530db97bad5),
-            (0xbc3e89169d10977f, 0x3fd0d9f46084a388),
-            (0x3c1c2b7582566435, 0x3f872f7f248227bd),
-            (0x3ba8f3f0294e144f, 0x3f271e198971c58e),
-            (0x3b4d13ceca0a9bf7, 0x3ea62e85cd267c65),
-            (0xba896f9fc0c4f644, 0xbde99e5ee24ff6ba),
-        ];
-
-        let p0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[1]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[0]),
-        );
-        let p1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[3]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[2]),
-        );
-        let p2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[5]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[4]),
-        );
-        let p3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(Q[7]),
-            dx,
-            DoubleDouble::from_bit_pair(Q[6]),
-        );
-        let p4 = DoubleDouble::f64_mul_f64_add(
-            f64::from_bits(0xbde99e5ee24ff6ba), //Q[9].hi
-            dx,
-            DoubleDouble::from_bit_pair(Q[8]),
-        );
-
-        let q0 = DoubleDouble::mul_add(x2, p1, p0);
-        let q1 = DoubleDouble::mul_add(x2, p3, p2);
-
-        let r0 = DoubleDouble::mul_add(x4, q1, q0);
-        let p_den = DoubleDouble::mul_add(x8, p4, r0);
-
-        let l_res = f_res;
-        f_res = apply_sign_and_sum_quick(DoubleDouble::div(p_num, p_den), sum_parity, f_res);
-        let err = f_fmla(
-            f_res.hi.abs(),
-            f64::from_bits(0x3c50000000000000), // 2^-58
-            f64::from_bits(0x3bd0000000000000), // 2^-66
-        );
-        let ub = f_res.hi + (f_res.lo + err);
-        let lb = f_res.hi + (f_res.lo - err);
-        if ub == lb {
-            return (f_res, signgam);
-        }
-        return (lgamma_4_to_12(dx, l_res, sum_parity), signgam);
-    }
-    // Stirling's approximation of Log(Gamma) and then Exp[Log[Gamma]]
-    let y_recip = DoubleDouble::from_quick_recip(dx);
-    let y_sqr = DoubleDouble::mult(y_recip, y_recip);
+    // y = 1/x in double-double
+    let yh = 1. / ax;
+    let yl = dd_fmla(-ax, yh, 1.) * yh;
+    let y2 = yh * yh;
     // Bernoulli coefficients generated by SageMath:
     // var('x')
     // def bernoulli_terms(x, N):
@@ -1021,72 +414,255 @@ pub(crate) fn lgamma_core(x: f64) -> (DoubleDouble, i32) {
     //         S += term
     //     return S
     //
-    // terms = bernoulli_terms(x, 7)
-    let bernoulli_poly_s = f_polyeval6(
-        y_sqr.hi,
+    // terms = bernoulli_terms(x, 9)
+    let tail = f_polyeval8(
+        y2,
         f64::from_bits(0xbf66c16c16c16c17),
         f64::from_bits(0x3f4a01a01a01a01a),
         f64::from_bits(0xbf43813813813814),
         f64::from_bits(0x3f4b951e2b18ff23),
         f64::from_bits(0xbf5f6ab0d9993c7d),
         f64::from_bits(0x3f7a41a41a41a41a),
-    );
-    let bernoulli_poly = DoubleDouble::mul_f64_add(
-        y_sqr,
-        bernoulli_poly_s,
-        DoubleDouble::from_bit_pair((0x3c55555555555555, 0x3fb5555555555555)),
-    );
-    // Log[Gamma(x)] = x*log(x) - x + 1/2*Log(2*PI/x) + bernoulli_terms
-    const LOG2_PI_OVER_2: DoubleDouble =
-        DoubleDouble::from_bit_pair((0xbc865b5a1b7ff5df, 0x3fed67f1c864beb5));
-    let mut log_gamma = DoubleDouble::add(
-        DoubleDouble::mul_add_f64(bernoulli_poly, y_recip, -dx),
-        LOG2_PI_OVER_2,
-    );
-    let dy_log = fast_log_d_to_dd(dx);
-    log_gamma = DoubleDouble::mul_add(
-        DoubleDouble::from_exact_add(dy_log.hi, dy_log.lo),
-        DoubleDouble::from_full_exact_add(dx, -0.5),
-        log_gamma,
-    );
-    let l_res = f_res;
-    f_res = apply_sign_and_sum_quick(log_gamma, sum_parity, f_res);
+        f64::from_bits(0xbf9e4286cb0f5398),
+        f64::from_bits(0x3fc6fe96381e0680),
+    ) * (y2 * yh);
+    // y / 12
+    const C12_HI: f64 = f64::from_bits(0x3fb5555555555555);
+    const C12_LO: f64 = f64::from_bits(0x3c55555555555555);
+    let ch = yh * C12_HI;
+    let cl = f_fmla(yl, C12_HI, f_fmla(yh, C12_LO, dd_fmla(yh, C12_HI, -ch))) + tail;
+
+    // log(2*pi)/2
+    const LOG2_PI_OVER_2_HI: f64 = f64::from_bits(0x3fed67f1c864beb5);
+    const LOG2_PI_OVER_2_LO: f64 = f64::from_bits(0xbc865b5a1b7ff5df);
+    let s1 = DoubleDouble::from_exact_add(s0.hi, LOG2_PI_OVER_2_HI);
+    let s2 = DoubleDouble::from_exact_add(s1.hi, ch);
+    let lo = ((s0.lo + pl) + (s1.lo + s2.lo)) + (LOG2_PI_OVER_2_LO + cl);
+    // not normalized: lo holds the tail of the series, |lo| < 2^-19
+    let r = DoubleDouble::new(lo, s2.hi);
+
+    // truncation error is bounded by the first omitted term B(20)/(20*19*x^19) < 1.4/x^19,
+    // fast_log_d_to_dd relative error is 2^-73.5
+    let y4 = y2 * y2;
+    let y8 = y4 * y4;
+    let y19 = (y8 * y8) * (y2 * yh);
+    (r, y19 * 1.5)
+}
+
+/// Stirling series for x >= 12 with absolute error bound, see [lgamma_stirling_parts]
+#[inline(always)]
+fn lgamma_stirling_fast(ax: f64, half: f64) -> (DoubleDouble, f64) {
+    let (r, trunc) = lgamma_stirling_parts(ax, half);
+    let r = DoubleDouble::from_exact_add(r.hi, r.lo);
     let err = f_fmla(
-        f_res.hi.abs(),
-        f64::from_bits(0x3c30000000000000), // 2^-60
-        f64::from_bits(0x3bc0000000000000), // 2^-67
+        r.hi.abs(),
+        f64::from_bits(0x3b70000000000000), // 2^-72
+        trunc,
     );
-    let ub = f_res.hi + (f_res.lo + err);
-    let lb = f_res.hi + (f_res.lo - err);
-    if ub == lb {
-        return (f_res, signgam);
+    (r, err)
+}
+
+/// Fast path, returns approximation, its absolute error bound and sign of gamma(x)
+#[inline(always)]
+fn lgamma_fast(x: f64) -> (DoubleDouble, f64, i32) {
+    let ax = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
+
+    if x.is_sign_positive() {
+        if ax >= 12. {
+            if ax >= f64::from_bits(0x7f5754d9278b51a6) {
+                // x >= 0x1.006df1bfac84ep+1015, overflow
+                return (DoubleDouble::new(0., f64::INFINITY), 0., 1);
+            }
+            let (r, err) = lgamma_stirling_fast(ax, -0.5);
+            return (r, err, 1);
+        }
+        // lgamma(x) is approximated by polynomials around c = 1/2 + i/32 on [1/2; 1 - 1/32),
+        // around c = 1 + i/16 on [1 - 1/32; 4), and around c = 4 + i/4 on [4, 12).
+        // see notes/lgamma_tables.py
+        if ax >= 0.5 {
+            let (c, t) = if ax < 0.96875 {
+                let i = (ax * 32. - 15.5) as usize;
+                let t = f_fmla(i as f64, -0.03125, ax - 0.5); // exact
+                (&LGAMMA_POLY[82 + i], t)
+            } else if ax < 4. {
+                let i = (ax * 16. - 15.5) as usize;
+                let t = f_fmla(i as f64, -0.0625, ax - 1.); // exact
+                (&LGAMMA_POLY[i], t)
+            } else {
+                let i = (ax * 4. - 15.5) as usize;
+                let t = f_fmla(i as f64, -0.25, ax - 4.); // exact
+                (&LGAMMA_POLY[49 + i], t)
+            };
+            let r = lgamma_poly(t, c);
+            return (r, lgamma_poly_err(t, c, r), 1);
+        }
+        if ax == 0. {
+            return (DoubleDouble::new(0., f64::INFINITY), 0., 1);
+        }
+        // lgamma(x) = lgamma(x + 1) - log(x)
+        let i = (ax * 16. + 0.5) as usize;
+        let t = f_fmla(i as f64, -0.0625, ax); // exact
+        let c = &LGAMMA_POLY[i];
+        let p = lgamma_poly(t, c);
+        let d_log = fast_log_d_to_dd(ax);
+        // fast_log_d_to_dd relative error is 2^-73.5 when x < 1/sqrt(2)
+        let err = f_fmla(
+            d_log.hi.abs(),
+            f64::from_bits(0x3b60000000000000), // 2^-73
+            lgamma_poly_err(t, c, p),
+        );
+        return (DoubleDouble::full_dd_sub(p, d_log), err, 1);
     }
-    (stirling_accurate(dx, sum_parity, l_res), signgam)
+
+    if ax < 1. {
+        if ax == 0. {
+            return (DoubleDouble::new(0., f64::INFINITY), 0., -1);
+        }
+        // lgamma(-x) = lgamma(2 - x) - log(x * (1 - x)), 0 < x < 1
+        let u = DoubleDouble::from_full_exact_sub(1., ax);
+        let i = (u.hi * 16. + 0.5) as usize;
+        let t = f_fmla(i as f64, -0.0625, u.hi) + u.lo;
+        let c = &LGAMMA_POLY[i];
+        let p = lgamma_poly(t, c);
+        let den = DoubleDouble::quick_mult_f64(u, ax);
+        let den = DoubleDouble::from_exact_add(den.hi, den.lo);
+        let d_log = fast_log_dd(den);
+        // x * (1 - x) <= 0.25, hence fast_log_dd relative error is 2^-73.5
+        let err = f_fmla(
+            d_log.hi.abs(),
+            f64::from_bits(0x3b60000000000000), // 2^-73
+            lgamma_poly_err(t, c, p),
+        );
+        return (DoubleDouble::full_dd_sub(p, d_log), err, -1);
+    }
+
+    let y1 = ax.cpu_floor();
+    if y1 == ax {
+        // pole
+        let is_odd = (!is_odd_integer(x)) as i32;
+        return (DoubleDouble::new(0., f64::INFINITY), 0., 1 - (is_odd << 1));
+    }
+    // gamma(x) is negative in (-2n-1,-2n), thus when fx is odd
+    let is_odd = (!is_odd_integer(y1)) as i32;
+    let signgam = 1 - (is_odd << 1);
+
+    let r;
+    let err;
+    if ax < 4. {
+        // lgamma(x) = lgamma(x + k) - log(|x * (x + 1) * ... * (x + k - 1)|)
+        // where 1 < x + k < 2.
+        // All x + j are exact here, hence product keeps its relative accuracy near the poles.
+        let k = y1 as usize + 2;
+        let mut acc = [
+            DoubleDouble::from_exact_mult(x, x + 1.),
+            DoubleDouble::new(0., x + 2.),
+        ];
+        let mut j = 3usize;
+        let mut w = 1usize;
+        while j + 1 < k {
+            let q = DoubleDouble::from_exact_mult(x + j as f64, x + (j + 1) as f64);
+            acc[w] = DoubleDouble::quick_mult(acc[w], q);
+            w ^= 1;
+            j += 2;
+        }
+        if j < k {
+            acc[w] = DoubleDouble::quick_mult_f64(acc[w], x + j as f64);
+        }
+        let prod = DoubleDouble::quick_mult(acc[0], acc[1]);
+        let sgn = if prod.hi < 0. { -1. } else { 1. };
+        let prod = DoubleDouble::from_exact_add(prod.hi * sgn, prod.lo * sgn);
+        let d_log = fast_log_dd(prod);
+
+        let z = x + k as f64; // exact
+        let i = (z * 16. - 15.5) as usize;
+        let t = f_fmla(i as f64, -0.0625, z - 1.); // exact
+        let c = &LGAMMA_POLY[i];
+        let p = lgamma_poly(t, c);
+        // fast_log_dd relative error is 2^-73.5, 2^-67 if argument is around 1
+        err = f_fmla(
+            d_log.hi.abs(),
+            f64::from_bits(0x3b60000000000000), // 2^-73
+            lgamma_poly_err(t, c, p) + f64::from_bits(0x3bb0000000000000), // 2^-68
+        );
+        r = DoubleDouble::full_dd_sub(p, d_log);
+    } else if ax < 12. {
+        // Reflection formula, see below:
+        // lgamma(x) = -log(f * |x|) - log(sinc(f)) - lgamma(|x|)
+        let mut fraction = ax - y1; // excess over the boundary
+        if fraction > 0.5 {
+            fraction = 1. - fraction; // exact
+        }
+        let i = (fraction * 32. + 0.5) as usize;
+        let t = f_fmla(i as f64, -0.03125, fraction); // exact
+        let c = &LGAMMA_LOG_SINC[i];
+        let p = lgamma_poly(t, c);
+
+        let j = (ax * 4. - 15.5) as usize;
+        let u = f_fmla(j as f64, -0.25, ax - 4.); // exact
+        let cg = &LGAMMA_POLY[49 + j];
+        let g = lgamma_poly(u, cg);
+
+        let d_log = fast_log_dd(DoubleDouble::from_exact_mult(fraction, ax));
+        // fast_log_dd relative error is 2^-73.5, 2^-67 if argument is around 1
+        err = f_fmla(
+            d_log.hi.abs(),
+            f64::from_bits(0x3b60000000000000), // 2^-73
+            (lgamma_poly_err(t, c, p) + lgamma_poly_err(u, cg, g))
+                + f64::from_bits(0x3bb0000000000000), // 2^-68
+        );
+        let v = DoubleDouble::full_dd_add(DoubleDouble::full_dd_add(p, d_log), g);
+        r = DoubleDouble::new(-v.lo, -v.hi);
+    } else {
+        // For negative x, since (G is gamma function)
+        // -x*G(-x)*G(x) = pi/sin(pi*x),
+        // we have
+        // G(x) = pi/(sin(pi*x)*(-x)*G(-x))
+        // since G(-x) is positive, sign(G(x)) = sign(sin(pi*x)) for x<0
+        // Hence, for x<0, signgam = sign(sin(pi*x)) and
+        // lgamma(x) = log(|Gamma(x)|) = log(pi/(|x*sin(pi*x)|)) - lgamma(-x);
+        //
+        // sin(pi*x) = pi * f * sinc(f), where f is distance to the nearest integer, then
+        // lgamma(x) = -log(f) - log(sinc(f)) - (lgamma(-x) + log(-x))
+        let mut fraction = ax - y1; // excess over the boundary
+        if fraction > 0.5 {
+            fraction = 1. - fraction; // exact
+        }
+        // log(sin(pi*f)/(pi*f)) is approximated by polynomials around c = i/32,
+        // see notes/lgamma_tables.py
+        let i = (fraction * 32. + 0.5) as usize;
+        let t = f_fmla(i as f64, -0.03125, fraction); // exact
+        let c = &LGAMMA_LOG_SINC[i];
+        let p = lgamma_poly(t, c);
+        let d_log = fast_log_d_to_dd(fraction);
+        let (s, s_err) = lgamma_stirling_fast(ax, 0.5);
+        // fast_log_d_to_dd relative error is 2^-73.5 since f <= 0.5
+        err = f_fmla(
+            d_log.hi.abs(),
+            f64::from_bits(0x3b60000000000000), // 2^-73
+            (s_err + lgamma_poly_err(t, c, p)) + f64::from_bits(0x3b90000000000000), // 2^-70
+        );
+        let v = DoubleDouble::full_dd_add(DoubleDouble::full_dd_add(p, d_log), s);
+        r = DoubleDouble::new(-v.lo, -v.hi);
+    }
+    // lgamma(x) has two zeros in each interval (-n-1, -n) for n >= 2, where either
+    // formula cancels out.
+    if r.hi.abs() < f64::from_bits(0x3f10000000000000) && (2. ..15.).contains(&ax) {
+        return (lgamma_near_negative_zero(x, ax), 0., signgam);
+    }
+    (r, err, signgam)
 }
 
 /// Computes log(gamma(x))
 ///
-/// ulp 0.52
+/// ulp 0.5
 pub fn f_lgamma(x: f64) -> f64 {
     let nx = x.to_bits().wrapping_shl(1);
     if nx >= 0xfeaea9b24f16a34cu64 || nx == 0 {
-        // |x| >= 0x1.006df1bfac84ep+1015
-        if x.is_infinite() {
-            return f64::INFINITY;
-        }
+        // |x| >= 0x1.006df1bfac84ep+1015, zero, inf or NaN
         if x.is_nan() {
             return f64::NAN;
         }
         return f64::INFINITY;
-    }
-
-    if is_integer(x) {
-        if x == 2. || x == 1. {
-            return 0.;
-        }
-        if x.is_sign_negative() {
-            return f64::INFINITY;
-        }
     }
 
     lgamma_core(x).0.to_f64()
@@ -1125,5 +701,24 @@ mod tests {
         );
         assert_eq!(f_lgamma(-2.7484742253727745), 0.0015213685011468314);
         assert_eq!(f_lgamma(0.9759521409866919), 0.014362097695996162);
+        assert_eq!(f_lgamma(1.), 0.);
+        assert_eq!(f_lgamma(2.), 0.);
+        assert_eq!(f_lgamma(-3.), f64::INFINITY);
+        assert_eq!(f_lgamma(0.5), 0.5723649429247001);
+        // around 1
+        assert_eq!(f_lgamma(0.9999999999999989), 6.408381213480016e-16);
+        assert_eq!(f_lgamma(0.9521390092413307), 0.029555520555017315);
+        assert_eq!(f_lgamma(1.0312161805831888), -0.017228952849367898);
+        // zeros at negative x
+        assert_eq!(f_lgamma(-2.4570247382208006), 5.619192358950097e-17);
+        assert_eq!(f_lgamma(-12.000000002087905), -0.00010981574949264991);
+        assert_eq!(f_lgamma(-13.000000000160849), -0.0016094694163392275);
+        assert_eq!(f_lgamma(5e-324), 744.4400719213812);
+        assert_eq!(f_lgamma(-1e-300), 690.7755278982137);
+        assert_eq!(f_lgamma(12.000000002087905), 17.50230785097393);
+        assert_eq!(f_lgamma(-100.5), -364.90096830942736);
+        assert_eq!(f_lgamma(1e300), 6.897755278982137e302);
+        assert_eq!(f_lgamma(f64::MAX), f64::INFINITY);
+        assert_eq!(f_lgamma(f64::NEG_INFINITY), f64::INFINITY);
     }
 }

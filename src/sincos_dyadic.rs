@@ -184,16 +184,8 @@ pub(crate) fn sincos_eval_dyadic(u: &DyadicFloat128) -> SinCosDyadic {
         }, // 1/12!
     ];
 
-    let mut sin_u = SIN_COEFFS[6];
-    for i in (0..7).rev() {
-        sin_u = sin_u * u_sq + SIN_COEFFS[i];
-    }
-    sin_u = sin_u * *u;
-
-    let mut cos_u = COS_COEFFS[6];
-    for i in (0..7).rev() {
-        cos_u = cos_u * u_sq + COS_COEFFS[i];
-    }
+    let sin_u = DyadicFloat128::horner(u_sq, &SIN_COEFFS) * *u;
+    let cos_u = DyadicFloat128::horner(u_sq, &COS_COEFFS);
 
     SinCosDyadic {
         v_sin: sin_u,

@@ -26,6 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bessel::f32_rounding::{f32_exception, round_f32_or};
+use crate::bessel::i1e::f_i1e;
 use crate::bessel::j0f::j1f_rsqrt;
 use crate::common::f_fmla;
 use crate::exponents::core_expf;
@@ -42,7 +44,7 @@ pub fn f_i1ef(x: f32) -> f32 {
         // |x| == 0, |x| == inf, x == NaN
         if ux == 0 {
             // |x| == 0
-            return 0.;
+            return x;
         }
         if x.is_infinite() {
             return if x.is_sign_positive() { 0. } else { -0. };
@@ -61,33 +63,19 @@ pub fn f_i1ef(x: f32) -> f32 {
         let core_expf = core_expf(-f32::from_bits(xb));
         if xb <= 0x34000000u32 {
             // |x| <= f32::EPSILON
-            // taylor series for I1(x)/Exp(x) ~ x/2 - x^2/2 + O(x^3)
-            #[cfg(any(
-                all(
-                    any(target_arch = "x86", target_arch = "x86_64"),
-                    target_feature = "fma"
-                ),
-                target_arch = "aarch64"
-            ))]
-            {
-                use crate::common::f_fmlaf;
-                let half_x = 0.5 * x;
-                return f_fmlaf(x, -half_x, half_x);
+            // taylor series for I1(x)/Exp(|x|) ~ x/2 - x*|x|/2 + O(x^3)
+            let dx = x as f64;
+            if xb < 0x0c800000u32 {
+                // |x| < 2^-102: x/2 is exact in f64 and |I1e(x)| < |x|/2 by a
+                // relative |x|, so only an exact f32 tie (subnormal result) is
+                // affected; the 2^-50 nudge toward zero breaks it correctly.
+                let h = dx * 0.5;
+                return f_fmla(h, -f64::from_bits(0x3cd0000000000000), h) as f32;
             }
-            #[cfg(not(any(
-                all(
-                    any(target_arch = "x86", target_arch = "x86_64"),
-                    target_feature = "fma"
-                ),
-                target_arch = "aarch64"
-            )))]
-            {
-                let dx = x as f64;
-                let half_x = 0.5 * dx;
-                return f_fmla(dx, -half_x, half_x) as f32;
-            }
+            return f_fmla(dx, -dx.abs() * 0.5, dx * 0.5) as f32;
         }
-        return i1ef_small(f32::from_bits(xb), sign_scale, core_expf) as f32;
+        let ax = f32::from_bits(xb);
+        return round_f32_or(i1ef_small(ax, sign_scale, core_expf), x, i1ef_exact);
     }
 
     i1ef_asympt(f32::from_bits(xb), sign_scale)
@@ -201,7 +189,23 @@ fn i1ef_asympt(x: f32, sign_scale: f64) -> f32 {
     );
     let z = p_num / p_den;
     let r_sqrt = j1f_rsqrt(dx);
-    (z * r_sqrt * sign_scale) as f32
+    round_f32_or(
+        z * r_sqrt * sign_scale,
+        f32::copysign(x, sign_scale as f32),
+        i1ef_exact,
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn i1ef_exact(x: f32) -> f32 {
+    // I1e(x) lies within 2^-30 ulp of a f32 half-way point
+    const EXCEPTIONS: [(u32, u32); 1] = [(0x36530e01, 0x35d30dd5)];
+    let r = f32_exception(f32::from_bits(x.to_bits() & 0x7fff_ffff), &EXCEPTIONS);
+    match r {
+        Some(r) => f32::copysign(r, x),
+        None => f_i1e(x as f64) as f32,
+    }
 }
 
 #[cfg(test)]

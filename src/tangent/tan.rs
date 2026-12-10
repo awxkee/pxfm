@@ -95,16 +95,7 @@ pub(crate) fn tan_eval_dd(x: DoubleDouble) -> DoubleDouble {
         (0x3bec7b08c90fdfc0, 0x3f6d739baeacd204),
     ];
     let x2 = DoubleDouble::quick_mult(x, x);
-    let mut p = DoubleDouble::quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[6]),
-        DoubleDouble::from_bit_pair(C[5]),
-    );
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[4]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::quick_mul_add_f64(x2, p, f64::from_bits(0x3ff0000000000000));
+    let [p] = DoubleDouble::horner_pairs_quick(x2, [&C]);
     let r = DoubleDouble::quick_mult(p, x);
     DoubleDouble::from_exact_add(r.hi, r.lo)
 }
@@ -140,16 +131,7 @@ fn tan_near_zero_hard(x: f64) -> DoubleDouble {
         (0xbbdf8f911392f348, 0x3f6d7791601277ea),
     ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
-    let mut p = DoubleDouble::quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[6]),
-        DoubleDouble::from_bit_pair(C[5]),
-    );
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[4]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::quick_mul_add_f64(x2, p, f64::from_bits(0x3ff0000000000000));
+    let [p] = DoubleDouble::horner_pairs_quick(x2, [&C]);
     DoubleDouble::quick_mult_f64(p, x)
 }
 

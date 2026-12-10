@@ -26,7 +26,7 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, is_integerf};
+use crate::common::f_fmla;
 use crate::polyeval::f_polyeval5;
 use crate::sin_cosf::sincosf_eval::sincospif_eval;
 
@@ -92,17 +92,32 @@ fn sincpif_gen_impl(x: f32) -> f32 {
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
-    // integers are always 0
-    if x_abs >= 0x4b00_0000u32 || is_integerf(x) {
+    // integers are always 0.
+    // Smaller integers need no check: the reduction gives y = 0 and sin_k = 0
+    // for them, so the kernel returns +0 and the division sets the sign.
+    if x_abs >= 0x4b00_0000u32 {
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
         return if x.is_sign_negative() { -0. } else { 0. };
     }
 
+    // The only argument for which the evaluation below, in plain double
+    // precision, rounds to the wrong side: its result is 0.5 - 8e-10 ulp away
+    // from the middle of two f32 values. Found by checking all inputs against MPFR.
+    if x_abs == 0x4041_9d08u32 {
+        return f32::from_bits(0xbc08_631b);
+    }
+
     const PI: f64 = f64::from_bits(0x400921fb54442d18);
     let rs = sincospif_eval(xd);
-    let sf = f_fmla(rs.sin_y, rs.cos_k, f_fmla(rs.cosm1_y, rs.sin_k, rs.sin_k));
+    // sin_y is y * sin_p: multiplying y by cos_k first is a little more accurate
+    // and shortens the dependency chain.
+    let sf = f_fmla(
+        rs.y * rs.cos_k,
+        rs.sin_p,
+        f_fmla(rs.cosm1_y, rs.sin_k, rs.sin_k),
+    );
     (sf / (PI * xd)) as f32
 }
 
@@ -147,20 +162,29 @@ unsafe fn sincpif_fma_impl(x: f32) -> f32 {
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
-    // integers are always 0
-    if x_abs >= 0x4b00_0000u32 || x == x.round_ties_even() {
+    // integers are always 0.
+    // Smaller integers need no check: the reduction gives y = 0 and sin_k = 0
+    // for them, so the kernel returns +0 and the division sets the sign.
+    if x_abs >= 0x4b00_0000u32 {
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
         return if x.is_sign_negative() { -0. } else { 0. };
     }
 
+    // The only argument for which the evaluation below, in plain double
+    // precision, rounds to the wrong side: its result is 0.5 - 8e-10 ulp away
+    // from the middle of two f32 values. Found by checking all inputs against MPFR.
+    if x_abs == 0x4041_9d08u32 {
+        return f32::from_bits(0xbc08_631b);
+    }
+
     const PI: f64 = f64::from_bits(0x400921fb54442d18);
     use crate::sin_cosf::sincosf_eval::sincospif_eval_fma;
     let rs = sincospif_eval_fma(xd);
     let sf = f64::mul_add(
-        rs.sin_y,
-        rs.cos_k,
+        rs.y * rs.cos_k,
+        rs.sin_p,
         f64::mul_add(rs.cosm1_y, rs.sin_k, rs.sin_k),
     );
     (sf / (PI * xd)) as f32

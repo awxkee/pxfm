@@ -52,19 +52,7 @@ fn rerf_poly_tiny_hard(x: f64, z2: DoubleDouble) -> f64 {
         (0x3b3698f8162c5fac, 0x3eaabb9db9f3b048),
         (0xbb026f5401fce891, 0xbe66cd40349520b6),
     ];
-    let mut p = DoubleDouble::mul_add(
-        z2,
-        DoubleDouble::from_bit_pair(C[9]),
-        DoubleDouble::from_bit_pair(C[8]),
-    );
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[7]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[6]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[5]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[4]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(C[0]));
+    let [mut p] = DoubleDouble::horner_pairs(z2, [&C[0..=9]]);
     p = DoubleDouble::from_exact_add(p.hi, p.lo);
     let z = DoubleDouble::div_dd_f64(p, x);
     z.to_f64()
@@ -123,20 +111,7 @@ fn rerf_poly_tiny(z: f64, x: f64) -> f64 {
 #[inline]
 fn rerf_poly_hard(x: f64, z2: DoubleDouble, idx: usize) -> f64 {
     let c = &RERF_HARD[idx];
-    let mut p = DoubleDouble::mul_add(
-        z2,
-        DoubleDouble::from_bit_pair(c[10]),
-        DoubleDouble::from_bit_pair(c[9]),
-    );
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[8]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[7]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[6]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[5]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[4]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[3]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[2]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[1]));
-    p = DoubleDouble::mul_add(z2, p, DoubleDouble::from_bit_pair(c[0]));
+    let [mut p] = DoubleDouble::horner_pairs(z2, [&c[..=10]]);
     p = DoubleDouble::from_exact_add(p.hi, p.lo);
     let z = DoubleDouble::div_dd_f64(p, x);
     z.to_f64()

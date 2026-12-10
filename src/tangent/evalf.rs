@@ -102,6 +102,33 @@ pub(crate) static TAN_K_PI_OVER32: [u64; 64] = [
     0xbfb936bb8c5b2da2,
 ];
 
+/// Tells if a double precision approximation is too close to the middle of
+/// two consecutive f32 values to be rounded to f32 safely.
+///
+/// A double has 29 more bits of significand than an f32, so the middle is at
+/// 2^28 in the low 29 bits. Anything within 2^13 units of the last place of
+/// the double around it is reported, about 3 arguments out of 100000:
+/// after adding 2^13 those are the values with bits 14..=28 equal to 2^14.
+#[inline(always)]
+pub(crate) fn is_f32_rounding_unsafe(v: f64) -> bool {
+    (v.to_bits().wrapping_add(1 << 13) >> 14) & 0x7fff == 0x4000
+}
+
+/// Looks an argument up in a list of (|x|, result for |x|) of an odd function.
+#[cold]
+#[inline(always)]
+pub(crate) fn odd_exception(x: f32, table: &[(u32, u32)]) -> Option<f32> {
+    let bits = x.to_bits();
+    let mut i = 0;
+    while i < table.len() {
+        if table[i].0 == bits & 0x7fff_ffff {
+            return Some(f32::from_bits(table[i].1 ^ (bits & 0x8000_0000)));
+        }
+        i += 1;
+    }
+    None
+}
+
 pub(crate) struct TanfEval {
     pub(crate) tan_k: f64,
     pub(crate) tan_y: f64,
@@ -159,9 +186,10 @@ pub(crate) fn tanpif_eval_fma(y: f64, k: i64) -> TanfEval {
     TanfEval { tan_y, tan_k }
 }
 
+/// `None` for infinities and NaN.
 #[inline(always)]
-pub(crate) fn tanf_eval(x: f64, x_abs: u32) -> TanfEval {
-    let (y, k) = ArgumentReducer { x, x_abs }.reduce();
+pub(crate) fn tanf_eval(x: f64, x_abs: u32) -> Option<TanfEval> {
+    let (y, k) = ArgumentReducer { x, x_abs }.reduce_checked()?;
     let y_sqr = y * y;
 
     // After range reduction, k = round(x * 32 / pi) and y = (x * 32 / pi) - k.
@@ -182,13 +210,13 @@ pub(crate) fn tanf_eval(x: f64, x_abs: u32) -> TanfEval {
         f64::from_bits(0x3eb466baced705e8),
         f64::from_bits(0x3e346a33cde88184),
     ) * y;
-    TanfEval { tan_y, tan_k }
+    Some(TanfEval { tan_y, tan_k })
 }
 
 #[inline(always)]
 #[allow(unused)]
-pub(crate) fn tanf_eval_fma(x: f64, x_abs: u32) -> TanfEval {
-    let (y, k) = ArgumentReducer { x, x_abs }.reduce_fma();
+pub(crate) fn tanf_eval_fma(x: f64, x_abs: u32) -> Option<TanfEval> {
+    let (y, k) = ArgumentReducer { x, x_abs }.reduce_checked_fma()?;
     let y_sqr = y * y;
 
     // After range reduction, k = round(x * 32 / pi) and y = (x * 32 / pi) - k.
@@ -210,5 +238,5 @@ pub(crate) fn tanf_eval_fma(x: f64, x_abs: u32) -> TanfEval {
         f64::from_bits(0x3eb466baced705e8),
         f64::from_bits(0x3e346a33cde88184),
     ) * y;
-    TanfEval { tan_y, tan_k }
+    Some(TanfEval { tan_y, tan_k })
 }

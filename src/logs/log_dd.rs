@@ -48,18 +48,7 @@ pub(crate) fn log_poly(z: f64) -> DoubleDouble {
         (0x3c5ecb0133e43410, 0x3fb74615b842a94d),
     ];
     let x2 = DoubleDouble::from_exact_mult(z, z);
-    let mut t = DoubleDouble::quick_mul_f64_add(
-        DoubleDouble::from_bit_pair(P[8]),
-        z,
-        DoubleDouble::from_bit_pair(P[7]),
-    );
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[6]));
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[5]));
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[4]));
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[3]));
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[2]));
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[1]));
-    t = DoubleDouble::quick_mul_f64_add(t, z, DoubleDouble::from_bit_pair(P[0]));
+    let [mut t] = DoubleDouble::horner_pairs_quick_f64(z, [&P]);
     t = DoubleDouble::quick_mult(t, x2);
     t = DoubleDouble::quick_mult_f64(t, z);
     DoubleDouble::mul_f64_add(x2, -0.5, t)

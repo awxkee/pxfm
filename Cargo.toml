@@ -2,7 +2,7 @@ workspace = { members = ["app"], exclude = [ "bessel", "fuzz"] }
 
 [package]
 name = "pxfm"
-version = "0.1.30"
+version = "0.2.0"
 edition = "2024"
 documentation = "https://github.com/awxkee/pxfm"
 keywords = ["libm", "math"]
@@ -14,6 +14,15 @@ rust-version = "1.85"
 categories = ["mathematics"]
 description = "Fast and accurate math"
 include = ["/src/", "/README.md", "/LICENSE.md", "/LICENSE-APACHE.md"]
+
+[features]
+default = []
+# Gamma, beta, digamma, trigamma and incomplete gamma/beta functions.
+gamma = []
+# Bessel functions: J, Y, I, K families and jinc.
+bessel = []
+# Error function family: erf, erfc, erfcx, inverse erf/erfc and reciprocal erf.
+erf = []
 
 [profile.dev.package]
 bessel.opt-level = 3

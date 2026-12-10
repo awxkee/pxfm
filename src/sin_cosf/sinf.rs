@@ -99,7 +99,13 @@ fn sinf_gen_impl(x: f32) -> f32 {
     // Sollya respectively.
 
     let rs = sincosf_eval(xd, x_abs);
-    f_fmla(rs.sin_y, rs.cos_k, f_fmla(rs.cosm1_y, rs.sin_k, rs.sin_k)) as f32
+    // sin_y * cos_k is evaluated as (y * cos_k) * sin_p: y is known long before
+    // the polynomial sin_p, so this takes one multiplication off the critical path.
+    f_fmla(
+        rs.y * rs.cos_k,
+        rs.sin_p,
+        f_fmla(rs.cosm1_y, rs.sin_k, rs.sin_k),
+    ) as f32
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -153,9 +159,11 @@ unsafe fn sinf_fma_impl(x: f32) -> f32 {
     // Sollya respectively.
     use crate::sin_cosf::sincosf_eval::sincosf_eval_fma;
     let rs = sincosf_eval_fma(xd, x_abs);
+    // sin_y * cos_k is evaluated as (y * cos_k) * sin_p: y is known long before
+    // the polynomial sin_p, so this takes one multiplication off the critical path.
     f64::mul_add(
-        rs.sin_y,
-        rs.cos_k,
+        rs.y * rs.cos_k,
+        rs.sin_p,
         f64::mul_add(rs.cosm1_y, rs.sin_k, rs.sin_k),
     ) as f32
 }

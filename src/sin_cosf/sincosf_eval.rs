@@ -26,89 +26,98 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::polyeval::{f_estrin_polyeval7, f_polyeval3, f_polyeval4, f_polyeval6};
+#[cfg(feature = "gamma")]
+use crate::polyeval::f_estrin_polyeval7;
+use crate::polyeval::{f_polyeval3, f_polyeval4};
 use crate::sin_cosf::argument_reduction::ArgumentReducer;
 use crate::sin_cosf::argument_reduction_pi::ArgumentReducerPi;
 
 /**
+Pairs `[sin(k*pi/32), cos(k*pi/32)]` for k = 0..63, kept next to each other,
+so one table lookup (and one cache line) serves both values.
+
 Generated in SageMath:
 
 ```text
 print("[")
 for k in range(64):
     k = RealField(150)(k) * RealField(150).pi() / RealField(150)(32)
-    print(double_to_hex(k.sin()) + ",")
+    print("[" + double_to_hex(k.sin()) + ", " + double_to_hex(k.cos()) + "],")
 print("];")
 ```
 **/
-static SIN_K_PI_OVER32: [u64; 64] = [
-    0x0000000000000000,
-    0x3fb917a6bc29b42c,
-    0x3fc8f8b83c69a60b,
-    0x3fd294062ed59f06,
-    0x3fd87de2a6aea963,
-    0x3fde2b5d3806f63b,
-    0x3fe1c73b39ae68c8,
-    0x3fe44cf325091dd6,
-    0x3fe6a09e667f3bcd,
-    0x3fe8bc806b151741,
-    0x3fea9b66290ea1a3,
-    0x3fec38b2f180bdb1,
-    0x3fed906bcf328d46,
-    0x3fee9f4156c62dda,
-    0x3fef6297cff75cb0,
-    0x3fefd88da3d12526,
-    0x3ff0000000000000,
-    0x3fefd88da3d12526,
-    0x3fef6297cff75cb0,
-    0x3fee9f4156c62dda,
-    0x3fed906bcf328d46,
-    0x3fec38b2f180bdb1,
-    0x3fea9b66290ea1a3,
-    0x3fe8bc806b151741,
-    0x3fe6a09e667f3bcd,
-    0x3fe44cf325091dd6,
-    0x3fe1c73b39ae68c8,
-    0x3fde2b5d3806f63b,
-    0x3fd87de2a6aea963,
-    0x3fd294062ed59f06,
-    0x3fc8f8b83c69a60b,
-    0x3fb917a6bc29b42c,
-    0x0000000000000000, // sin(pi) is exactly zero.
-    0xbfb917a6bc29b42c,
-    0xbfc8f8b83c69a60b,
-    0xbfd294062ed59f06,
-    0xbfd87de2a6aea963,
-    0xbfde2b5d3806f63b,
-    0xbfe1c73b39ae68c8,
-    0xbfe44cf325091dd6,
-    0xbfe6a09e667f3bcd,
-    0xbfe8bc806b151741,
-    0xbfea9b66290ea1a3,
-    0xbfec38b2f180bdb1,
-    0xbfed906bcf328d46,
-    0xbfee9f4156c62dda,
-    0xbfef6297cff75cb0,
-    0xbfefd88da3d12526,
-    0xbff0000000000000,
-    0xbfefd88da3d12526,
-    0xbfef6297cff75cb0,
-    0xbfee9f4156c62dda,
-    0xbfed906bcf328d46,
-    0xbfec38b2f180bdb1,
-    0xbfea9b66290ea1a3,
-    0xbfe8bc806b151741,
-    0xbfe6a09e667f3bcd,
-    0xbfe44cf325091dd6,
-    0xbfe1c73b39ae68c8,
-    0xbfde2b5d3806f63b,
-    0xbfd87de2a6aea963,
-    0xbfd294062ed59f06,
-    0xbfc8f8b83c69a60b,
-    0xbfb917a6bc29b42c,
+static SIN_COS_K_PI_OVER32: [[u64; 2]; 64] = [
+    [0x0000000000000000, 0x3ff0000000000000],
+    [0x3fb917a6bc29b42c, 0x3fefd88da3d12526],
+    [0x3fc8f8b83c69a60b, 0x3fef6297cff75cb0],
+    [0x3fd294062ed59f06, 0x3fee9f4156c62dda],
+    [0x3fd87de2a6aea963, 0x3fed906bcf328d46],
+    [0x3fde2b5d3806f63b, 0x3fec38b2f180bdb1],
+    [0x3fe1c73b39ae68c8, 0x3fea9b66290ea1a3],
+    [0x3fe44cf325091dd6, 0x3fe8bc806b151741],
+    [0x3fe6a09e667f3bcd, 0x3fe6a09e667f3bcd],
+    [0x3fe8bc806b151741, 0x3fe44cf325091dd6],
+    [0x3fea9b66290ea1a3, 0x3fe1c73b39ae68c8],
+    [0x3fec38b2f180bdb1, 0x3fde2b5d3806f63b],
+    [0x3fed906bcf328d46, 0x3fd87de2a6aea963],
+    [0x3fee9f4156c62dda, 0x3fd294062ed59f06],
+    [0x3fef6297cff75cb0, 0x3fc8f8b83c69a60b],
+    [0x3fefd88da3d12526, 0x3fb917a6bc29b42c],
+    [0x3ff0000000000000, 0x0000000000000000],
+    [0x3fefd88da3d12526, 0xbfb917a6bc29b42c],
+    [0x3fef6297cff75cb0, 0xbfc8f8b83c69a60b],
+    [0x3fee9f4156c62dda, 0xbfd294062ed59f06],
+    [0x3fed906bcf328d46, 0xbfd87de2a6aea963],
+    [0x3fec38b2f180bdb1, 0xbfde2b5d3806f63b],
+    [0x3fea9b66290ea1a3, 0xbfe1c73b39ae68c8],
+    [0x3fe8bc806b151741, 0xbfe44cf325091dd6],
+    [0x3fe6a09e667f3bcd, 0xbfe6a09e667f3bcd],
+    [0x3fe44cf325091dd6, 0xbfe8bc806b151741],
+    [0x3fe1c73b39ae68c8, 0xbfea9b66290ea1a3],
+    [0x3fde2b5d3806f63b, 0xbfec38b2f180bdb1],
+    [0x3fd87de2a6aea963, 0xbfed906bcf328d46],
+    [0x3fd294062ed59f06, 0xbfee9f4156c62dda],
+    [0x3fc8f8b83c69a60b, 0xbfef6297cff75cb0],
+    [0x3fb917a6bc29b42c, 0xbfefd88da3d12526],
+    [0x0000000000000000, 0xbff0000000000000],
+    [0xbfb917a6bc29b42c, 0xbfefd88da3d12526],
+    [0xbfc8f8b83c69a60b, 0xbfef6297cff75cb0],
+    [0xbfd294062ed59f06, 0xbfee9f4156c62dda],
+    [0xbfd87de2a6aea963, 0xbfed906bcf328d46],
+    [0xbfde2b5d3806f63b, 0xbfec38b2f180bdb1],
+    [0xbfe1c73b39ae68c8, 0xbfea9b66290ea1a3],
+    [0xbfe44cf325091dd6, 0xbfe8bc806b151741],
+    [0xbfe6a09e667f3bcd, 0xbfe6a09e667f3bcd],
+    [0xbfe8bc806b151741, 0xbfe44cf325091dd6],
+    [0xbfea9b66290ea1a3, 0xbfe1c73b39ae68c8],
+    [0xbfec38b2f180bdb1, 0xbfde2b5d3806f63b],
+    [0xbfed906bcf328d46, 0xbfd87de2a6aea963],
+    [0xbfee9f4156c62dda, 0xbfd294062ed59f06],
+    [0xbfef6297cff75cb0, 0xbfc8f8b83c69a60b],
+    [0xbfefd88da3d12526, 0xbfb917a6bc29b42c],
+    [0xbff0000000000000, 0x0000000000000000],
+    [0xbfefd88da3d12526, 0x3fb917a6bc29b42c],
+    [0xbfef6297cff75cb0, 0x3fc8f8b83c69a60b],
+    [0xbfee9f4156c62dda, 0x3fd294062ed59f06],
+    [0xbfed906bcf328d46, 0x3fd87de2a6aea963],
+    [0xbfec38b2f180bdb1, 0x3fde2b5d3806f63b],
+    [0xbfea9b66290ea1a3, 0x3fe1c73b39ae68c8],
+    [0xbfe8bc806b151741, 0x3fe44cf325091dd6],
+    [0xbfe6a09e667f3bcd, 0x3fe6a09e667f3bcd],
+    [0xbfe44cf325091dd6, 0x3fe8bc806b151741],
+    [0xbfe1c73b39ae68c8, 0x3fea9b66290ea1a3],
+    [0xbfde2b5d3806f63b, 0x3fec38b2f180bdb1],
+    [0xbfd87de2a6aea963, 0x3fed906bcf328d46],
+    [0xbfd294062ed59f06, 0x3fee9f4156c62dda],
+    [0xbfc8f8b83c69a60b, 0x3fef6297cff75cb0],
+    [0xbfb917a6bc29b42c, 0x3fefd88da3d12526],
 ];
 
 pub(crate) struct SinCosf {
+    /// Reduced argument, |y| <= 0.5
+    pub(crate) y: f64,
+    /// sin(y*pi/32)/y, so that `sin_y = y * sin_p`
+    pub(crate) sin_p: f64,
     pub(crate) sin_k: f64,
     pub(crate) cos_k: f64,
     pub(crate) sin_y: f64,
@@ -128,23 +137,23 @@ pub(crate) fn sincosf_eval(x: f64, x_abs: u32) -> SinCosf {
     // Then sin(x) = sin((k + y)*pi/32)
     //             = sin(y*pi/32) * cos(k*pi/32) + cos(y*pi/32) * sin(k*pi/32)
 
-    let sin_k = f64::from_bits(SIN_K_PI_OVER32[((k as u64) & 63) as usize]);
-    // cos(k * pi/32) = sin(k * pi/32 + pi/2) = sin((k + 16) * pi/32).
-    // cos_k = cos(k * pi/32)
-    let cos_k = f64::from_bits(SIN_K_PI_OVER32[((k.wrapping_add(16) as u64) & 63) as usize]);
+    let sin_cos_k = &SIN_COS_K_PI_OVER32[((k as u64) & 63) as usize];
+    let sin_k = f64::from_bits(sin_cos_k[0]);
+    let cos_k = f64::from_bits(sin_cos_k[1]);
 
     // Degree-6 minimax even polynomial for sin(y*pi/32)/y generated by Sollya
     // with:
     // > Q = fpminimax(sin(y*pi/32)/y, [|0, 2, 4, 6|], [|D...|], [0, 0.5]);
     //
     // See ./notes/sincosf.sollya
-    let sin_y = y * f_polyeval4(
+    let sin_p = f_polyeval4(
         y_sqr,
         f64::from_bits(0x3fb921fb54442d18),
         f64::from_bits(0xbf24abbce625abb1),
         f64::from_bits(0x3e7466bc624f2776),
         f64::from_bits(0xbdb32c3a619d4a7e),
     );
+    let sin_y = y * sin_p;
     // Degree-6 minimax even polynomial for cos(y*pi/32) generated by Sollya with:
     // > P = fpminimax(cos(x*pi/32), [|0, 2, 4, 6|], [|1, D...|], [0, 0.5]);
     // Note that cosm1_y = cos(y*pi/32) - 1.
@@ -159,6 +168,8 @@ pub(crate) fn sincosf_eval(x: f64, x_abs: u32) -> SinCosf {
         );
 
     SinCosf {
+        y,
+        sin_p,
         sin_k,
         cos_k,
         sin_y,
@@ -180,10 +191,9 @@ pub(crate) fn sincosf_eval_fma(x: f64, x_abs: u32) -> SinCosf {
     // Then sin(x) = sin((k + y)*pi/32)
     //             = sin(y*pi/32) * cos(k*pi/32) + cos(y*pi/32) * sin(k*pi/32)
 
-    let sin_k = f64::from_bits(SIN_K_PI_OVER32[((k as u64) & 63) as usize]);
-    // cos(k * pi/32) = sin(k * pi/32 + pi/2) = sin((k + 16) * pi/32).
-    // cos_k = cos(k * pi/32)
-    let cos_k = f64::from_bits(SIN_K_PI_OVER32[((k.wrapping_add(16) as u64) & 63) as usize]);
+    let sin_cos_k = &SIN_COS_K_PI_OVER32[((k as u64) & 63) as usize];
+    let sin_k = f64::from_bits(sin_cos_k[0]);
+    let cos_k = f64::from_bits(sin_cos_k[1]);
 
     // Degree-6 minimax even polynomial for sin(y*pi/32)/y generated by Sollya
     // with:
@@ -191,13 +201,14 @@ pub(crate) fn sincosf_eval_fma(x: f64, x_abs: u32) -> SinCosf {
     //
     // See ./notes/sincosf.sollya
     use crate::polyeval::d_polyeval4;
-    let sin_y = y * d_polyeval4(
+    let sin_p = d_polyeval4(
         y_sqr,
         f64::from_bits(0x3fb921fb54442d18),
         f64::from_bits(0xbf24abbce625abb1),
         f64::from_bits(0x3e7466bc624f2776),
         f64::from_bits(0xbdb32c3a619d4a7e),
     );
+    let sin_y = y * sin_p;
     // Degree-6 minimax even polynomial for cos(y*pi/32) generated by Sollya with:
     // > P = fpminimax(cos(x*pi/32), [|0, 2, 4, 6|], [|1, D...|], [0, 0.5]);
     // Note that cosm1_y = cos(y*pi/32) - 1.
@@ -213,6 +224,8 @@ pub(crate) fn sincosf_eval_fma(x: f64, x_abs: u32) -> SinCosf {
         );
 
     SinCosf {
+        y,
+        sin_p,
         sin_k,
         cos_k,
         sin_y,
@@ -233,23 +246,23 @@ pub(crate) fn sincospif_eval(x: f64) -> SinCosf {
     // Then sin(x) = sin((k + y)*pi/32)
     //             = sin(y*pi/32) * cos(k*pi/32) + cos(y*pi/32) * sin(k*pi/32)
 
-    let sin_k = f64::from_bits(SIN_K_PI_OVER32[((k as u64) & 63) as usize]);
-    // cos(k * pi/32) = sin(k * pi/32 + pi/2) = sin((k + 16) * pi/32).
-    // cos_k = cos(k * pi/32)
-    let cos_k = f64::from_bits(SIN_K_PI_OVER32[((k.wrapping_add(16) as u64) & 63) as usize]);
+    let sin_cos_k = &SIN_COS_K_PI_OVER32[((k as u64) & 63) as usize];
+    let sin_k = f64::from_bits(sin_cos_k[0]);
+    let cos_k = f64::from_bits(sin_cos_k[1]);
 
     // Degree-6 minimax even polynomial for sin(y*pi/32)/y generated by Sollya
     // with:
     // > Q = fpminimax(sin(y*pi/32)/y, [|0, 2, 4, 6|], [|D...|], [0, 0.5]);
     //
     // See ./notes/sincosf.sollya
-    let sin_y = y * f_polyeval4(
+    let sin_p = f_polyeval4(
         y_sqr,
         f64::from_bits(0x3fb921fb54442d18),
         f64::from_bits(0xbf24abbce625abb1),
         f64::from_bits(0x3e7466bc624f2776),
         f64::from_bits(0xbdb32c3a619d4a7e),
     );
+    let sin_y = y * sin_p;
     // Degree-6 minimax even polynomial for cos(y*pi/32) generated by Sollya with:
     // > P = fpminimax(cos(x*pi/32), [|0, 2, 4, 6|], [|1, D...|], [0, 0.5]);
     // Note that cosm1_y = cos(y*pi/32) - 1.
@@ -264,6 +277,8 @@ pub(crate) fn sincospif_eval(x: f64) -> SinCosf {
         );
 
     SinCosf {
+        y,
+        sin_p,
         sin_k,
         cos_k,
         sin_y,
@@ -285,10 +300,9 @@ pub(crate) fn sincospif_eval_fma(x: f64) -> SinCosf {
     // Then sin(x) = sin((k + y)*pi/32)
     //             = sin(y*pi/32) * cos(k*pi/32) + cos(y*pi/32) * sin(k*pi/32)
 
-    let sin_k = f64::from_bits(SIN_K_PI_OVER32[((k as u64) & 63) as usize]);
-    // cos(k * pi/32) = sin(k * pi/32 + pi/2) = sin((k + 16) * pi/32).
-    // cos_k = cos(k * pi/32)
-    let cos_k = f64::from_bits(SIN_K_PI_OVER32[((k.wrapping_add(16) as u64) & 63) as usize]);
+    let sin_cos_k = &SIN_COS_K_PI_OVER32[((k as u64) & 63) as usize];
+    let sin_k = f64::from_bits(sin_cos_k[0]);
+    let cos_k = f64::from_bits(sin_cos_k[1]);
 
     use crate::polyeval::{d_polyeval3, d_polyeval4};
 
@@ -297,13 +311,14 @@ pub(crate) fn sincospif_eval_fma(x: f64) -> SinCosf {
     // > Q = fpminimax(sin(y*pi/32)/y, [|0, 2, 4, 6|], [|D...|], [0, 0.5]);
     //
     // See ./notes/sincosf.sollya
-    let sin_y = y * d_polyeval4(
+    let sin_p = d_polyeval4(
         y_sqr,
         f64::from_bits(0x3fb921fb54442d18),
         f64::from_bits(0xbf24abbce625abb1),
         f64::from_bits(0x3e7466bc624f2776),
         f64::from_bits(0xbdb32c3a619d4a7e),
     );
+    let sin_y = y * sin_p;
     // Degree-6 minimax even polynomial for cos(y*pi/32) generated by Sollya with:
     // > P = fpminimax(cos(x*pi/32), [|0, 2, 4, 6|], [|1, D...|], [0, 0.5]);
     // Note that cosm1_y = cos(y*pi/32) - 1.
@@ -318,6 +333,8 @@ pub(crate) fn sincospif_eval_fma(x: f64) -> SinCosf {
         );
 
     SinCosf {
+        y,
+        sin_p,
         sin_k,
         cos_k,
         sin_y,
@@ -331,60 +348,11 @@ Generated by Sollya:
 ```text
 d = [0,0.25];
 f_sin = sin(y*pi)/y;
-Q = fpminimax(f_sin, [|0, 2, 4, 6, 8, 10|], [|D...|], d, relative, floating);
-```
-See ./notes/sinpif_0p25.sollya
-**/
-#[inline(always)]
-pub(crate) fn sinpif_eval(y: f64) -> f64 {
-    let y2 = y * y;
-    f_polyeval6(
-        y2,
-        f64::from_bits(0x400921fb54442cf8),
-        f64::from_bits(0xc014abbce6257778),
-        f64::from_bits(0x400466bc670fa464),
-        f64::from_bits(0xbfe32d2c627f47da),
-        f64::from_bits(0x3fb5071be0a2d3da),
-        f64::from_bits(0xbf7dd4e0ae5b9fcd),
-    ) * y
-}
-
-/**
-Poly for sin(pi*y) on [-0.25; 0.25].
-Generated by Sollya:
-```text
-d = [0,0.25];
-f_sin = sin(y*pi)/y;
-Q = fpminimax(f_sin, [|0, 2, 4, 6, 8, 10|], [|D...|], d, relative, floating);
-```
-See ./notes/sinpif_0p25.sollya
-**/
-#[inline(always)]
-#[allow(unused)]
-pub(crate) fn sinpif_eval_fma(y: f64) -> f64 {
-    let y2 = y * y;
-    use crate::polyeval::d_polyeval6;
-    d_polyeval6(
-        y2,
-        f64::from_bits(0x400921fb54442cf8),
-        f64::from_bits(0xc014abbce6257778),
-        f64::from_bits(0x400466bc670fa464),
-        f64::from_bits(0xbfe32d2c627f47da),
-        f64::from_bits(0x3fb5071be0a2d3da),
-        f64::from_bits(0xbf7dd4e0ae5b9fcd),
-    ) * y
-}
-
-/**
-Poly for sin(pi*y) on [-0.25; 0.25].
-Generated by Sollya:
-```text
-d = [0,0.25];
-f_sin = sin(y*pi)/y;
 Q = fpminimax(f_sin, [|0, 2, 4, 6, 8, 10, 12|], [|D...|], d, relative, floating);
 ```
 See ./notes/sinpif_0p25_2.sollya
 **/
+#[cfg(feature = "gamma")]
 #[inline]
 pub(crate) fn sinpif_eval2(y: f64) -> f64 {
     let y2 = y * y;
@@ -410,37 +378,11 @@ Q = fpminimax(f_cos, [|0, 2, 4, 6, 8, 10|], [|1, D...|], d, relative, floating);
 ```
 See ./notes/cospif_0p25.sollya
 **/
+#[cfg(feature = "gamma")]
 #[inline(always)]
 pub(crate) fn cospif_eval(y: f64) -> f64 {
     let y2 = y * y;
     f_estrin_polyeval7(
-        y2,
-        f64::from_bits(0x3ff0000000000000),
-        f64::from_bits(0xc013bd3cc9be459b),
-        f64::from_bits(0x40103c1f081b0c98),
-        f64::from_bits(0xbff55d3c7dc25308),
-        f64::from_bits(0x3fce1f4fb6e12563),
-        f64::from_bits(0xbf9a6c9c101c1182),
-        f64::from_bits(0x3f5f3d9faffda250),
-    )
-}
-
-/**
-Poly for cos(pi*y) on [-0.25; 0.25].
-Generated by Sollya:
-```text
-d = [0, 0.25];
-f_cos = cos(y*pi);
-Q = fpminimax(f_cos, [|0, 2, 4, 6, 8, 10|], [|1, D...|], d, relative, floating);
-```
-See ./notes/cospif_0p25.sollya
-**/
-#[inline(always)]
-#[allow(unused)]
-pub(crate) fn cospif_eval_fma(y: f64) -> f64 {
-    let y2 = y * y;
-    use crate::polyeval::d_estrin_polyeval7;
-    d_estrin_polyeval7(
         y2,
         f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xc013bd3cc9be459b),

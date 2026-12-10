@@ -184,90 +184,11 @@ fn approx_trigamma(x: f64) -> DoubleDouble {
         } else {
             (&P_3, &Q_3)
         };
-        let x2 = DoubleDouble::from_exact_mult(x, x);
-        let x4 = DoubleDouble::quick_mult(x2, x2);
-        let x8 = DoubleDouble::quick_mult(x4, x4);
-
-        let e0 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(p[1]),
-            x,
-            DoubleDouble::from_bit_pair(p[0]),
-        );
-        let e1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(p[3]),
-            x,
-            DoubleDouble::from_bit_pair(p[2]),
-        );
-        let e2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(p[5]),
-            x,
-            DoubleDouble::from_bit_pair(p[4]),
-        );
-        let e3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(p[7]),
-            x,
-            DoubleDouble::from_bit_pair(p[6]),
-        );
-        let e4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(p[9]),
-            x,
-            DoubleDouble::from_bit_pair(p[8]),
-        );
-        let e5 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(p[11]),
-            x,
-            DoubleDouble::from_bit_pair(p[10]),
-        );
-
-        let f0 = DoubleDouble::mul_add(x2, e1, e0);
-        let f1 = DoubleDouble::mul_add(x2, e3, e2);
-        let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-        let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-        let p_num = DoubleDouble::mul_add(x8, f2, g0);
 
         let rcp = DoubleDouble::from_quick_recip(x);
         let rcp2 = DoubleDouble::quick_mult(rcp, rcp);
 
-        let e0 = DoubleDouble::mul_f64_add_f64(
-            DoubleDouble::from_bit_pair(q[1]),
-            x,
-            f64::from_bits(0x3ff0000000000000),
-        );
-        let e1 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(q[3]),
-            x,
-            DoubleDouble::from_bit_pair(q[2]),
-        );
-        let e2 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(q[5]),
-            x,
-            DoubleDouble::from_bit_pair(q[4]),
-        );
-        let e3 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(q[7]),
-            x,
-            DoubleDouble::from_bit_pair(q[6]),
-        );
-        let e4 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(q[9]),
-            x,
-            DoubleDouble::from_bit_pair(q[8]),
-        );
-        let e5 = DoubleDouble::mul_f64_add(
-            DoubleDouble::from_bit_pair(q[11]),
-            x,
-            DoubleDouble::from_bit_pair(q[10]),
-        );
-
-        let f0 = DoubleDouble::mul_add(x2, e1, e0);
-        let f1 = DoubleDouble::mul_add(x2, e3, e2);
-        let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-        let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-        let p_den = DoubleDouble::mul_add(x8, f2, g0);
+        let [p_num, p_den] = DoubleDouble::estrin_pairs_f64(x, [p, q]);
 
         let q = DoubleDouble::div(p_num, p_den);
         let r = DoubleDouble::quick_dd_add(q, rcp2);
@@ -308,41 +229,7 @@ fn approx_trigamma(x: f64) -> DoubleDouble {
 
     let q = DoubleDouble::quick_mult(rcp, rcp);
 
-    let q2 = DoubleDouble::quick_mult(q, q);
-    let q4 = q2 * q2;
-    let q8 = q4 * q4;
-
-    let e0 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[1]),
-        q,
-        DoubleDouble::from_bit_pair(C[0]),
-    );
-    let e1 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[3]),
-        q,
-        DoubleDouble::from_bit_pair(C[2]),
-    );
-    let e2 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[5]),
-        q,
-        DoubleDouble::from_bit_pair(C[4]),
-    );
-    let e3 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[7]),
-        q,
-        DoubleDouble::from_bit_pair(C[6]),
-    );
-    let e4 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[9]),
-        q,
-        DoubleDouble::from_bit_pair(C[8]),
-    );
-
-    let q0 = DoubleDouble::quick_mul_add(q2, e1, e0);
-    let q1 = DoubleDouble::quick_mul_add(q2, e3, e2);
-
-    let r0 = DoubleDouble::quick_mul_add(q4, q1, q0);
-    let mut p = DoubleDouble::quick_mul_add(q8, e4, r0);
+    let [mut p] = DoubleDouble::estrin_pairs_quick_cx(q, [&C]);
 
     let q_over_2 = DoubleDouble::quick_mult_f64(q, 0.5);
     p = DoubleDouble::quick_mult(p, q);
@@ -362,90 +249,11 @@ fn approx_trigamma_dd(x: DoubleDouble) -> DoubleDouble {
         } else {
             (&P_3, &Q_3)
         };
-        let x2 = DoubleDouble::quick_mult(x, x);
-        let x4 = DoubleDouble::quick_mult(x2, x2);
-        let x8 = DoubleDouble::quick_mult(x4, x4);
-
-        let e0 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(p[1]),
-            x,
-            DoubleDouble::from_bit_pair(p[0]),
-        );
-        let e1 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(p[3]),
-            x,
-            DoubleDouble::from_bit_pair(p[2]),
-        );
-        let e2 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(p[5]),
-            x,
-            DoubleDouble::from_bit_pair(p[4]),
-        );
-        let e3 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(p[7]),
-            x,
-            DoubleDouble::from_bit_pair(p[6]),
-        );
-        let e4 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(p[9]),
-            x,
-            DoubleDouble::from_bit_pair(p[8]),
-        );
-        let e5 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(p[11]),
-            x,
-            DoubleDouble::from_bit_pair(p[10]),
-        );
-
-        let f0 = DoubleDouble::mul_add(x2, e1, e0);
-        let f1 = DoubleDouble::mul_add(x2, e3, e2);
-        let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-        let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-        let p_num = DoubleDouble::mul_add(x8, f2, g0);
 
         let rcp = x.recip();
         let rcp2 = DoubleDouble::quick_mult(rcp, rcp);
 
-        let e0 = DoubleDouble::mul_add_f64(
-            DoubleDouble::from_bit_pair(q[1]),
-            x,
-            f64::from_bits(0x3ff0000000000000),
-        );
-        let e1 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(q[3]),
-            x,
-            DoubleDouble::from_bit_pair(q[2]),
-        );
-        let e2 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(q[5]),
-            x,
-            DoubleDouble::from_bit_pair(q[4]),
-        );
-        let e3 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(q[7]),
-            x,
-            DoubleDouble::from_bit_pair(q[6]),
-        );
-        let e4 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(q[9]),
-            x,
-            DoubleDouble::from_bit_pair(q[8]),
-        );
-        let e5 = DoubleDouble::mul_add(
-            DoubleDouble::from_bit_pair(q[11]),
-            x,
-            DoubleDouble::from_bit_pair(q[10]),
-        );
-
-        let f0 = DoubleDouble::mul_add(x2, e1, e0);
-        let f1 = DoubleDouble::mul_add(x2, e3, e2);
-        let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-        let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-        let p_den = DoubleDouble::mul_add(x8, f2, g0);
+        let [p_num, p_den] = DoubleDouble::estrin_pairs_cx(x, [p, q]);
 
         let q = DoubleDouble::div(p_num, p_den);
         let r = DoubleDouble::quick_dd_add(q, rcp2);
@@ -486,41 +294,7 @@ fn approx_trigamma_dd(x: DoubleDouble) -> DoubleDouble {
 
     let q = DoubleDouble::quick_mult(rcp, rcp);
 
-    let q2 = DoubleDouble::quick_mult(q, q);
-    let q4 = q2 * q2;
-    let q8 = q4 * q4;
-
-    let e0 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[1]),
-        q,
-        DoubleDouble::from_bit_pair(C[0]),
-    );
-    let e1 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[3]),
-        q,
-        DoubleDouble::from_bit_pair(C[2]),
-    );
-    let e2 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[5]),
-        q,
-        DoubleDouble::from_bit_pair(C[4]),
-    );
-    let e3 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[7]),
-        q,
-        DoubleDouble::from_bit_pair(C[6]),
-    );
-    let e4 = DoubleDouble::quick_mul_add(
-        DoubleDouble::from_bit_pair(C[9]),
-        q,
-        DoubleDouble::from_bit_pair(C[8]),
-    );
-
-    let q0 = DoubleDouble::quick_mul_add(q2, e1, e0);
-    let q1 = DoubleDouble::quick_mul_add(q2, e3, e2);
-
-    let r0 = DoubleDouble::quick_mul_add(q4, q1, q0);
-    let mut p = DoubleDouble::quick_mul_add(q8, e4, r0);
+    let [mut p] = DoubleDouble::estrin_pairs_quick_cx(q, [&C]);
 
     let q_over_2 = DoubleDouble::quick_mult_f64(q, 0.5);
     p = DoubleDouble::quick_mult(p, q);
