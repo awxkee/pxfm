@@ -28,8 +28,11 @@
  */
 use crate::common::{f_fmla, is_integerf};
 use crate::polyeval::f_polyeval5;
+#[cfg(feature = "gamma")]
 use crate::sin_cosf::argument_reduction_pi::ArgumentReducerPi;
-use crate::sin_cosf::sincosf_eval::{cospif_eval, sinpif_eval, sinpif_eval2};
+use crate::sin_cosf::sincosf_eval::sincospif_eval;
+#[cfg(feature = "gamma")]
+use crate::sin_cosf::sincosf_eval::{cospif_eval, sinpif_eval2};
 
 #[inline(always)]
 fn sinpif_gen_impl(x: f32) -> f32 {
@@ -83,18 +86,20 @@ fn sinpif_gen_impl(x: f32) -> f32 {
         return if x.is_sign_negative() { -0. } else { 0. };
     }
 
-    // We're computing sin(y) after argument reduction then return valid value
-    // based on quadrant
-
-    let reducer = ArgumentReducerPi { x: x as f64 };
-    let (y, k) = reducer.reduce_0p25();
-    // Decide based on quadrant what kernel function to use
-    (match k & 3 {
-        0 => sinpif_eval(y),
-        1 => cospif_eval(y),
-        2 => sinpif_eval(-y),
-        _ => -cospif_eval(y),
-    }) as f32
+    // Formula:
+    //   sin(x*pi) = sin((k + y)*pi/32)
+    //             = sin(y*pi/32) * cos(k*pi/32) + cos(y*pi/32) * sin(k*pi/32)
+    // where k = round(32 * x), y = 32 * x - k, both computed exactly.
+    // The same branchless kernel is used in `f_sincospif`: there is no data
+    // dependent branch on the quadrant.
+    let rs = sincospif_eval(xd);
+    // sin_y * cos_k is evaluated as (y * cos_k) * sin_p: y is known long before
+    // the polynomial sin_p, so this takes one multiplication off the critical path.
+    f_fmla(
+        rs.y * rs.cos_k,
+        rs.sin_p,
+        f_fmla(rs.cosm1_y, rs.sin_k, rs.sin_k),
+    ) as f32
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -151,19 +156,19 @@ unsafe fn sinpif_fma_impl(x: f32) -> f32 {
         return if x.is_sign_negative() { -0. } else { 0. };
     }
 
-    // We're computing sin(y) after argument reduction then return valid value
-    // based on quadrant
-
-    let reducer = ArgumentReducerPi { x: x as f64 };
-    let (y, k) = reducer.reduce_0p25_fma();
-    // Decide based on quadrant what kernel function to use
-    use crate::sin_cosf::sincosf_eval::{cospif_eval_fma, sinpif_eval_fma};
-    (match k & 3 {
-        0 => sinpif_eval_fma(y),
-        1 => cospif_eval_fma(y),
-        2 => sinpif_eval_fma(-y),
-        _ => -cospif_eval_fma(y),
-    }) as f32
+    // Formula:
+    //   sin(x*pi) = sin((k + y)*pi/32)
+    //             = sin(y*pi/32) * cos(k*pi/32) + cos(y*pi/32) * sin(k*pi/32)
+    // where k = round(32 * x), y = 32 * x - k, both computed exactly.
+    use crate::sin_cosf::sincosf_eval::sincospif_eval_fma;
+    let rs = sincospif_eval_fma(xd);
+    // sin_y * cos_k is evaluated as (y * cos_k) * sin_p: y is known long before
+    // the polynomial sin_p, so this takes one multiplication off the critical path.
+    f64::mul_add(
+        rs.y * rs.cos_k,
+        rs.sin_p,
+        f64::mul_add(rs.cosm1_y, rs.sin_k, rs.sin_k),
+    ) as f32
 }
 
 /// Computes sin(PI*x)
@@ -192,6 +197,7 @@ pub fn f_sinpif(x: f32) -> f32 {
     }
 }
 
+#[cfg(feature = "gamma")]
 pub(crate) fn fast_sinpif(x: f32) -> f64 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
@@ -253,6 +259,18 @@ mod tests {
     #[test]
     fn test_f_sinpif() {
         assert_eq!(f_sinpif(3.), 0.);
+        // hard-to-round case, 2^-24 ULP away from a rounding boundary
+        assert_eq!(
+            f_sinpif(f32::from_bits(0x3d97dfea)).to_bits(),
+            0x3e6c6975u32
+        );
+        assert_eq!(
+            f_sinpif(f32::from_bits(0xbd97dfea)).to_bits(),
+            0xbe6c6975u32
+        );
+        assert_eq!(f_sinpif(-3.).to_bits(), (-0f32).to_bits());
+        assert_eq!(f_sinpif(0.5), 1.);
+        assert_eq!(f_sinpif(-1.5), 1.);
         assert_eq!(f_sinpif(1.12199515e-7), 3.524852e-7);
         assert_eq!(f_sinpif(-0.31706), -0.83934295);
         assert_eq!(f_sinpif(0.30706), 0.8218538);

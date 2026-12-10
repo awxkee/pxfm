@@ -26,35 +26,29 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{is_integer, is_odd_integer};
 use crate::gamma::lgamma::lgamma_core;
 
 /// Computes log(gamma(x))
 ///
 /// Returns gamma value + sign.
+///
+/// ulp 0.5
 pub fn f_lgamma_r(x: f64) -> (f64, i32) {
     // filter out exceptional cases
-    let xb = x.to_bits().wrapping_shl(1);
-    if xb >= 0x7ffu64 << 53 || xb == 0 {
+    let nx = x.to_bits().wrapping_shl(1);
+    if nx >= 0xfeaea9b24f16a34cu64 || nx == 0 {
+        // |x| >= 0x1.006df1bfac84ep+1015, zero, inf or NaN
         if x.is_nan() {
             return (f64::NAN, 1);
         }
-        if xb == 0 {
+        if nx == 0 {
             return (f64::INFINITY, 1 - 2 * ((x.to_bits() >> 63) as i32));
         }
-        if xb.wrapping_shl(11) == 0 {
+        if x.is_infinite() || x.is_sign_positive() {
             return (f64::INFINITY, 1);
         }
-    }
-
-    if is_integer(x) {
-        if x == 2. || x == 1. {
-            return (0., 1);
-        }
-        if x.is_sign_negative() {
-            let is_odd = (!is_odd_integer(x)) as i32;
-            return (f64::INFINITY, 1 - (is_odd << 1));
-        }
+        // huge negative numbers are even integers
+        return (f64::INFINITY, -1);
     }
 
     let (r, sign_gam) = lgamma_core(x);
@@ -74,5 +68,14 @@ mod tests {
         assert_eq!(f_lgamma_r(5.), (3.1780538303479458, 1));
         assert_eq!(f_lgamma_r(-4.5), (-2.813084081769316, -1));
         assert_eq!(f_lgamma_r(-2.0015738), (5.759666328573806, -1));
+        assert_eq!(f_lgamma_r(-3.), (f64::INFINITY, 1));
+        assert_eq!(f_lgamma_r(-4.), (f64::INFINITY, -1));
+        assert_eq!(f_lgamma_r(-0.5), (1.2655121234846454, -1));
+        assert_eq!(f_lgamma_r(-1.5), (0.860047015376481, 1));
+        assert_eq!(f_lgamma_r(-13.5), (-22.718035955839685, 1));
+        assert_eq!(f_lgamma_r(-14.5), (-25.392184605266213, -1));
+        assert_eq!(f_lgamma_r(1.), (0., 1));
+        assert_eq!(f_lgamma_r(2.), (0., 1));
+        assert!(f_lgamma_r(f64::NAN).0.is_nan());
     }
 }

@@ -27,10 +27,10 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::bessel::i0::bessel_rsqrt_hard;
-use crate::bessel::i0_exp;
-use crate::bessel::k1::k1_small;
+use crate::bessel::k1::{k1_small_hard, k1_small_raw};
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
+use crate::exponents::{i0_exp, i0_exp_accurate};
 
 /// Modified exponentially scaled Bessel of the second kind of order 1
 ///
@@ -52,11 +52,25 @@ pub fn f_k1e(x: f64) -> f64 {
 
     let xb = x.to_bits();
 
+    if xb < 0x3910000000000000u64 {
+        // x < 2^-110: K1(x)*exp(x) = 1/x * (1 + d), |d| ~ x < 2^-110, and 1/x is
+        // never closer than 2^-107 (relative) to a point half-way between two
+        // doubles, so the result rounds like the division does.
+        return 1. / x;
+    }
+
     if xb <= 0x3ff0000000000000 {
         // x <= 1
-        let v_exp = i0_exp(x);
-        let v_k = k1_small(x);
-        return DoubleDouble::quick_mult(v_exp, v_k).to_f64();
+        let r = DoubleDouble::quick_mult(i0_exp(x), k1_small_raw(x));
+        // 2^-61 for K1 (K1 > 0.6 here, so its 2^-87 absolute error is
+        // relative too), 2^-65.7 for exp
+        let err = r.hi * f64::from_bits(0x3c30000000000000); // 2^-60
+        let ub = r.hi + (r.lo + err);
+        let lb = r.hi + (r.lo - err);
+        if ub == lb {
+            return r.to_f64();
+        }
+        return k1e_small_hard(x);
     }
 
     k1e_asympt(x)
@@ -78,6 +92,12 @@ coeffs=CoefficientList[poly,z];
 TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
 ```
 **/
+#[cold]
+#[inline(never)]
+fn k1e_small_hard(x: f64) -> f64 {
+    DoubleDouble::quick_mult(k1_small_hard(x), i0_exp_accurate(x)).to_f64()
+}
+
 #[inline]
 fn k1e_asympt(x: f64) -> f64 {
     let recip = DoubleDouble::from_quick_recip(x);
@@ -98,49 +118,6 @@ fn k1e_asympt(x: f64) -> f64 {
         (0x3c8935f8acd6c1d0, 0x3fef7524082b1859),
     ];
 
-    let x2 = DoubleDouble::quick_mult(recip, recip);
-    let x4 = DoubleDouble::quick_mult(x2, x2);
-    let x8 = DoubleDouble::quick_mult(x4, x4);
-
-    let e0 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[1]),
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let e1 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[3]),
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let e2 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[5]),
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let e3 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[7]),
-        DoubleDouble::from_bit_pair(P[6]),
-    );
-    let e4 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[9]),
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-    let e5 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[11]),
-        DoubleDouble::from_bit_pair(P[10]),
-    );
-
-    let f0 = DoubleDouble::mul_add(x2, e1, e0);
-    let f1 = DoubleDouble::mul_add(x2, e3, e2);
-    let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-    let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-    let p_num = DoubleDouble::mul_add(x8, f2, g0);
-
     const Q: [(u64, u64); 12] = [
         (0x0000000000000000, 0x3ff0000000000000),
         (0x3cc0d2508437b3f4, 0x40396ff483adec14),
@@ -156,44 +133,7 @@ fn k1e_asympt(x: f64) -> f64 {
         (0xbc39a0c8091102c9, 0x3facff3d892cd57a),
     ];
 
-    let e0 = DoubleDouble::mul_add_f64(
-        recip,
-        DoubleDouble::from_bit_pair(Q[1]),
-        f64::from_bits(0x3ff0000000000000),
-    );
-    let e1 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[3]),
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let e2 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[5]),
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let e3 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[7]),
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    let e4 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[9]),
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-    let e5 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[11]),
-        DoubleDouble::from_bit_pair(Q[10]),
-    );
-
-    let f0 = DoubleDouble::mul_add(x2, e1, e0);
-    let f1 = DoubleDouble::mul_add(x2, e3, e2);
-    let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-    let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-    let p_den = DoubleDouble::mul_add(x8, f2, g0);
+    let [p_num, p_den] = DoubleDouble::estrin_pairs(recip, [&P, &Q]);
 
     let z = DoubleDouble::div(p_num, p_den);
 
@@ -386,15 +326,9 @@ fn k1e_asympt_hard(x: f64) -> f64 {
     let recip = DyadicFloat128::accurate_reciprocal(x);
     let r_sqrt = bessel_rsqrt_hard(x, recip);
 
-    let mut p0 = P[14];
-    for i in (0..14).rev() {
-        p0 = recip * p0 + P[i];
-    }
+    let p0 = DyadicFloat128::horner(recip, &P[..15]);
 
-    let mut q0 = Q[14];
-    for i in (0..14).rev() {
-        q0 = recip * q0 + Q[i];
-    }
+    let q0 = DyadicFloat128::horner(recip, &Q[..15]);
 
     let v = p0 * q0.reciprocal();
     let r = v * r_sqrt;

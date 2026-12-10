@@ -29,16 +29,18 @@
 
 #![allow(clippy::excessive_precision)]
 
-use crate::bessel::alpha1::bessel_1_asympt_alpha_fast;
-use crate::bessel::beta1::bessel_1_asympt_beta_fast;
+use crate::bessel::alpha1::{bessel_1_asympt_alpha_fast, bessel_1_asympt_alpha_hard};
+use crate::bessel::beta1::{bessel_1_asympt_beta_fast, bessel_1_asympt_beta_hard};
+use crate::bessel::i0::bessel_rsqrt_hard;
 use crate::bessel::j1_coeffs::{J1_COEFFS, J1_ZEROS, J1_ZEROS_VALUE};
 use crate::bessel::j1_coeffs_taylor::J1_COEFFS_TAYLOR;
 use crate::common::f_fmla;
 use crate::double_double::DoubleDouble;
+use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use crate::polyeval::{f_polyeval9, f_polyeval19};
 use crate::rounding::CpuCeil;
 use crate::rounding::CpuRound;
-use crate::sin_helper::sin_dd_small_fast;
+use crate::sin_helper::{sin_dd_small_fast, sin_f128_small};
 
 /// Normalized jinc 2*J1(PI\*x)/(pi\*x)
 pub fn f_jincpi(x: f64) -> f64 {
@@ -85,47 +87,164 @@ pub fn f_jincpi(x: f64) -> f64 {
 */
 #[inline]
 fn jinc_asympt_fast(ox: f64) -> f64 {
+    if ox >= f64::from_bits(0x6cb0000000000000) {
+        // |x| >= 2^716: the result, 0.2 * x^-1.5 at most, underflows to zero.
+        // Such x is an even integer, so the sine is sin(-PI / 4 - alpha) < 0.
+        // This also keeps products of x away from overflow.
+        return -0.0;
+    }
+
     const PI: DoubleDouble = DoubleDouble::new(
         f64::from_bits(0x3ca1a62633145c07),
         f64::from_bits(0x400921fb54442d18),
     );
-
-    let px = DoubleDouble::quick_mult_f64(PI, ox);
 
     // 2^(3/2)/(Pi^2)
     // reduce argument 2*sqrt(2/(PI*(x*PI))) = 2*sqrt(2)/PI
     // adding additional pi from division then 2*sqrt(2)/PI^2
     const Z2_3_2_OVER_PI_SQR: DoubleDouble =
         DoubleDouble::from_bit_pair((0xbc76213a285b8094, 0x3fd25751e5614413));
-    const MPI_OVER_4: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0xbc81a62633145c07),
-        f64::from_bits(0xbfe921fb54442d18),
+
+    // The argument is a multiple of PI, so the reduction is done before
+    // multiplying by PI, where it is exact:
+    // k = round(x), q = (x - k) - 1/4, then
+    // sin(x * PI - PI / 4 - alpha) = (-1)^k * sin(q * PI - alpha).
+    // Reducing by 2 instead would leave sin(PI + tiny) for odd k, which
+    // loses the accuracy next to zeros at x = k + 1/4.
+    let kd = ox.cpu_round();
+    let q = (ox - kd) - 0.25;
+    // Parity of k: any double above 2^53 is an even integer, so k is clamped
+    // to keep the conversion in range.
+    let k = unsafe { kd.min(4611686018427387904.).to_int_unchecked::<i64>() };
+    let sign = (k as u64 & 1) << 63;
+    let angle = DoubleDouble::quick_mult_f64(PI, q);
+
+    // 1 / x, and 1 / (PI * x) from it: one division for the whole expansion
+    const INV_PI: DoubleDouble = DoubleDouble::new(
+        f64::from_bits(0xbc76b01ec5417056),
+        f64::from_bits(0x3fd45f306dc9c883),
     );
-
-    // argument reduction assuming x here value is already multiple of PI.
-    // k = round((x*Pi) / (pi*2))
-    let kd = (ox * 0.5).cpu_round();
-    //  y = (x * Pi) - k * 2
-    let rem = f_fmla(kd, -2., ox);
-    let angle = DoubleDouble::quick_mult_f64(PI, rem);
-
-    let recip = px.recip();
+    let ox_recip = DoubleDouble::from_quick_recip(ox);
+    let recip = DoubleDouble::quick_mult(ox_recip, INV_PI);
 
     let alpha = bessel_1_asympt_alpha_fast(recip);
     let beta = bessel_1_asympt_beta_fast(recip);
 
     // Without full subtraction cancellation happens sometimes
-    let x0pi34 = DoubleDouble::full_dd_sub(MPI_OVER_4, alpha);
-    let r0 = DoubleDouble::full_dd_add(angle, x0pi34);
+    let r0 = DoubleDouble::full_dd_sub(angle, alpha);
 
     let m_sin = sin_dd_small_fast(r0);
     let z0 = DoubleDouble::quick_mult(beta, m_sin);
-    let ox_recip = DoubleDouble::from_quick_recip(ox);
-    let dx_sqrt = ox_recip.fast_sqrt();
+    // 1 / sqrt(x) = sqrt(x) / x, where the correction of sqrt(x) uses
+    // 1 / (2 * sqrt(x)) = sqrt(x) / (2 * x) to avoid dividing again.
+    let s = ox.sqrt();
+    let s2 = DoubleDouble::from_exact_mult(s, s);
+    let s_lo = ((ox - s2.hi) - s2.lo) * (0.5 * s * ox_recip.hi);
+    let dx_sqrt = DoubleDouble::quick_mult(DoubleDouble::new(s_lo, s), ox_recip);
     let scale = DoubleDouble::quick_mult(Z2_3_2_OVER_PI_SQR, dx_sqrt);
     let p = DoubleDouble::quick_mult(scale, z0);
 
-    DoubleDouble::quick_mult(p, ox_recip).to_f64()
+    if ox >= f64::from_bits(0x6590000000000000) {
+        // |x| >= 2^602: the result is close to the subnormal range or in it.
+        return f64::from_bits(jinc_asympt_tiny(p, ox_recip).to_bits() ^ sign);
+    }
+
+    let v = DoubleDouble::quick_mult(p, ox_recip);
+
+    // 2^-65 relative, as for J1 in its asymptotic expansion. Next to zeros
+    // q * PI and alpha cancel, and what is left of their errors is absolute:
+    // 2^-100 * |q| and 2^-77 * |alpha| in the sine, scaled as the result is.
+    let err_r0 = f_fmla(
+        alpha.hi.abs(),
+        f64::from_bits(0x3b20000000000000),           // 2^-77
+        q.abs() * f64::from_bits(0x39b0000000000000), // 2^-100
+    );
+    let err = f_fmla(
+        v.hi.abs(),
+        f64::from_bits(0x3be0000000000000), // 2^-65
+        err_r0 * (scale.hi * ox_recip.hi),
+    );
+    let ub = v.hi + (v.lo + err);
+    let lb = v.hi + (v.lo - err);
+    if ub == lb {
+        return f64::from_bits(ub.to_bits() ^ sign);
+    }
+    f64::from_bits(jinc_asympt_hard(ox, q).to_bits() ^ sign)
+}
+
+/// The asymptotic expansion in 128 bits, for results too close to a rounding
+/// boundary. `q` is the exactly reduced argument, see [jinc_asympt_fast].
+#[cold]
+#[inline(never)]
+fn jinc_asympt_hard(x: f64, q: f64) -> f64 {
+    // PI = PI_HI + PI_LO
+    const PI_HI: DyadicFloat128 = DyadicFloat128 {
+        sign: DyadicSign::Pos,
+        exponent: -126,
+        mantissa: 0xc90fdaa2_2168c234_c4c6628b_80dc1cd1_u128,
+    };
+    const PI_LO: DyadicFloat128 = DyadicFloat128 {
+        sign: DyadicSign::Pos,
+        exponent: -256,
+        mantissa: 0xa4093822_299f31d0_082efa98_ec4e6c89_u128,
+    };
+    const INV_PI: DyadicFloat128 = DyadicFloat128 {
+        sign: DyadicSign::Pos,
+        exponent: -129,
+        mantissa: 0xa2f9836e_4e441529_fc2757d1_f534ddc1_u128,
+    };
+    // 2^(3/2) / PI^2
+    const Z2_3_2_OVER_PI_SQR: DyadicFloat128 = DyadicFloat128 {
+        sign: DyadicSign::Pos,
+        exponent: -129,
+        mantissa: 0x92ba8f2b_0a20953b_d8baf48f_ed7d110e_u128,
+    };
+
+    let recip_x = DyadicFloat128::accurate_reciprocal(x);
+    // 1 / (PI * x)
+    let recip = recip_x * INV_PI;
+
+    let alpha = bessel_1_asympt_alpha_hard(recip);
+    let beta = bessel_1_asympt_beta_hard(recip);
+
+    // q * PI - alpha, with q * PI in two parts: next to a zero they cancel
+    let r0 = if q == 0. {
+        alpha.negated()
+    } else {
+        let dq = DyadicFloat128::new_from_f64(q);
+        (dq * PI_HI - alpha) + dq * PI_LO
+    };
+
+    let m_sin = sin_f128_small(r0);
+
+    let z0 = beta * m_sin;
+    let r_sqrt = bessel_rsqrt_hard(x, recip_x);
+    let scale = Z2_3_2_OVER_PI_SQR * r_sqrt * recip_x;
+    (scale * z0).fast_as_f64()
+}
+
+/// Last product of the asymptotic expansion when the result may be subnormal:
+/// it is done scaled by 2^512 and then rounded once to the grid of subnormals.
+#[cold]
+#[inline(never)]
+fn jinc_asympt_tiny(p: DoubleDouble, ox_recip: DoubleDouble) -> f64 {
+    const TWO_P512: f64 = f64::from_bits(0x5ff0000000000000);
+    const TWO_M512: f64 = f64::from_bits(0x1ff0000000000000);
+    let r = DoubleDouble::new(ox_recip.lo * TWO_P512, ox_recip.hi * TWO_P512);
+    let v = DoubleDouble::quick_mult(p, r);
+    // 2^-510: below it the scaled result is subnormal after scaling back
+    const C: f64 = f64::from_bits(0x2010000000000000);
+    if v.hi.abs() >= C {
+        return v.to_f64() * TWO_M512;
+    }
+    // In [2^-510, 2^-509) doubles are spaced by 2^-562, the scaled spacing of
+    // subnormals: adding C rounds to that grid, and the rest goes in one
+    // more addition, so the sum is rounded only once.
+    let c = f64::copysign(C, v.hi);
+    let s = c + v.hi;
+    let e = v.hi - (s - c);
+    let t = s + (e + v.lo);
+    f64::copysign((t - c) * TWO_M512, v.hi)
 }
 
 #[inline]
@@ -163,62 +282,118 @@ pub(crate) fn jincpi_near_zero(x: f64) -> f64 {
         (0x3bd7c0285797bd8e, 0xbf3ea7a621fa1c8c),
     ];
 
-    let x2 = DoubleDouble::from_exact_mult(x, x);
-    let x4 = x2 * x2;
+    let [p_num, p_den] = DoubleDouble::estrin_pairs_f64(x, [&P, &Q]);
 
-    let p0 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[1]),
-        x,
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let p1 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[3]),
-        x,
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let p2 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[5]),
-        x,
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let p3 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(P[7]),
-        x,
-        DoubleDouble::from_bit_pair(P[6]),
-    );
+    let v = DoubleDouble::div(p_num, p_den);
 
-    let q0 = DoubleDouble::mul_add(x2, p1, p0);
-    let q1 = DoubleDouble::mul_add(x2, p3, p2);
+    // The rational approximation and its evaluation are good to about 2^-75.
+    let err = v.hi * f64::from_bits(0x3bb0000000000000); // 2^-68
+    let ub = v.hi + (v.lo + err);
+    let lb = v.hi + (v.lo - err);
+    if ub == lb {
+        return ub;
+    }
+    jincpi_near_zero_hard(x)
+}
 
-    let p_num = DoubleDouble::mul_add(x4, q1, q0);
-
-    let p0 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[1]),
-        x,
-        DoubleDouble::from_bit_pair(Q[0]),
-    );
-    let p1 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[3]),
-        x,
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let p2 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[5]),
-        x,
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let p3 = DoubleDouble::mul_f64_add(
-        DoubleDouble::from_bit_pair(Q[7]),
-        x,
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-
-    let q0 = DoubleDouble::mul_add(x2, p1, p0);
-    let q1 = DoubleDouble::mul_add(x2, p3, p2);
-
-    let p_den = DoubleDouble::mul_add(x4, q1, q0);
-
-    DoubleDouble::div(p_num, p_den).to_f64()
+/// Taylor series of 2 * J1(PI * x) / (PI * x) at zero in 128 bits:
+/// sum of (-1)^k * (PI / 2)^(2k) / (k! * (k + 1)!) * x^(2k), for |x| < 0.3.
+///
+/// Generated in Python with mpmath.
+#[cold]
+#[inline(never)]
+fn jincpi_near_zero_hard(x: f64) -> f64 {
+    static C: [DyadicFloat128; 17] = [
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -127,
+            mantissa: 0x80000000_00000000_00000000_00000000_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -127,
+            mantissa: 0x9de9e64d_f22ef2d2_56e26cd9_808c1ac7_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -128,
+            mantissa: 0x81e0f840_dad61d9a_9980f007_d76d129c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -131,
+            mantissa: 0xd5a45cee_5f7fc3db_51cc9747_ac518eef_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -134,
+            mantissa: 0xd2db32db_fc1b1cae_c25a7f3d_df026b0c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -137,
+            mantissa: 0x8abce39d_29875d3a_b081e2c3_fad01bf4_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -141,
+            mantissa: 0x826889a2_47baa289_19a90fca_8dcfd7f4_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -146,
+            mantissa: 0xb7de4fb5_873867be_91c2b6b2_bee7cf81_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -151,
+            mantissa: 0xc9a25f59_f104a154_f8228305_76fb1100_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -156,
+            mantissa: 0xb0e4b422_71adbd9a_e8b2c075_d36c39b2_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -162,
+            mantissa: 0xfdf1c2f2_fdc54f4b_3c3e9c5b_aae064a8_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -167,
+            mantissa: 0x97e61943_dcfe191c_edecd675_c32d3b0b_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -173,
+            mantissa: 0x99c31e7a_68df09be_f8a8aa38_58f7b95d_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -179,
+            mantissa: 0x8569b4e6_957798f1_c99f3e89_c34232e0_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -186,
+            mantissa: 0xc8a51dae_b2256fc2_d8905418_3e7f854c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -192,
+            mantissa: 0x8404e441_b28fdaf0_e8c57598_91df6bf2_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -199,
+            mantissa: 0x994a9517_c70bc807_e05a8202_91ad03bd_u128,
+        },
+    ];
+    let dx = DyadicFloat128::new_from_f64(x);
+    let x2 = dx * dx;
+    let p = DyadicFloat128::horner(x2, &C[..17]);
+    p.fast_as_f64()
 }
 
 /// This method on small range searches for nearest zero or extremum.
@@ -304,26 +479,39 @@ pub(crate) fn jinc_small_argument_fast(x: f64) -> f64 {
         f64::from_bits(c[23].1),
     );
 
-    let mut z = DoubleDouble::mul_f64_add(r, p, DoubleDouble::from_bit_pair(c[4]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[3]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[2]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[1]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[0]));
+    let [mut z] = DoubleDouble::horner_pairs_px_from(r, [p], [&c[..=4]]);
 
-    z = DoubleDouble::div(z, dx);
-    z.hi *= 2.;
-    z.lo *= 2.;
+    // 2 / (PI * x)
+    const TWO_OVER_PI: DoubleDouble = DoubleDouble::new(
+        f64::from_bits(0xbc86b01ec5417056),
+        f64::from_bits(0x3fe45f306dc9c883),
+    );
+    let scale = DoubleDouble::quick_mult(DoubleDouble::from_quick_recip(x), TWO_OVER_PI);
+    z = DoubleDouble::quick_mult(z, scale);
 
+    // Only the tail of the series, p * r^5, is evaluated in double precision.
+    // Its terms cancel each other, so the error is relative to the leading
+    // coefficients and not to p: 16 ulp of them is taken. The rest is in
+    // double-double, below 2^-96 for the series and 2^-98 relative for
+    // the scaling.
+    let r2 = r.hi * r.hi;
+    let tail =
+        (f64::from_bits(c[5].1).abs() + f64::from_bits(c[6].1).abs()) * (r2 * r2 * r.hi).abs();
+    let err_series = f_fmla(
+        tail,
+        f64::from_bits(0x3ce0000000000000), // 2^-49
+        f64::from_bits(0x39f0000000000000), // 2^-96
+    );
     let err = f_fmla(
-        z.hi,
-        f64::from_bits(0x3c70000000000000), // 2^-56
-        f64::from_bits(0x3bf0000000000000), // 2^-64
+        z.hi.abs(),
+        f64::from_bits(0x39d0000000000000), // 2^-98
+        err_series * scale.hi,
     );
     let ub = z.hi + (z.lo + err);
     let lb = z.hi + (z.lo - err);
 
     if ub == lb {
-        return z.to_f64();
+        return ub;
     }
 
     j1_small_argument_dd(r, c, dx)
@@ -393,6 +581,36 @@ mod tests {
             1.0
         );
         assert_eq!(f_jincpi(5.4), -0.010821736808448256);
+        // x = k + 1/4 with a large odd k
+        assert_eq!(
+            f_jincpi(f64::from_bits(0x42eaa612b7eaa9e8)),
+            f64::from_bits(0xb82bacaf2fcb696a)
+        );
+        // next to a zero in the asymptotic range
+        assert_eq!(
+            f_jincpi(f64::from_bits(0x40439fe0478d5f57)),
+            f64::from_bits(0xbcf0aa40900dedc5)
+        );
+        // mid range, the result is close to -0.0039
+        assert_eq!(
+            f_jincpi(f64::from_bits(0x402af8b3b22b7d74)),
+            f64::from_bits(0xbf70262030154b31)
+        );
+        // tiny argument
+        assert_eq!(
+            f_jincpi(f64::from_bits(0x3e501af810222d8e)),
+            f64::from_bits(0x3feffffffffffffe)
+        );
+        // near zero path
+        assert_eq!(
+            f_jincpi(f64::from_bits(0x3fc1866afdc82f9b)),
+            f64::from_bits(0x3fef4400b72edf9f)
+        );
+        // subnormal result
+        assert_eq!(
+            f_jincpi(f64::from_bits(0x6bb1234567891234)),
+            f64::from_bits(0x80000000002ecc0b)
+        );
         assert_eq!(
             f_jincpi(77.743162408196766932633181568235159),
             -0.00041799098646950523
@@ -401,6 +619,9 @@ mod tests {
             f_jincpi(84.027189586293545175976760219782591),
             -0.00023927934929850555
         );
+        // underflow, and no NaN from intermediate overflow
+        assert_eq!(f_jincpi(1e300).to_bits(), (-0.0f64).to_bits());
+        assert_eq!(f_jincpi(-f64::MAX).to_bits(), (-0.0f64).to_bits());
         assert_eq!(f_jincpi(f64::NEG_INFINITY), 0.0);
         assert_eq!(f_jincpi(f64::INFINITY), 0.0);
         assert!(f_jincpi(f64::NAN).is_nan());

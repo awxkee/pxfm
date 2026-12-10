@@ -44,19 +44,7 @@ fn sqrt1pm1_near_zero_hard(x: f64) -> f64 {
         (0xbc16d26d5f2efc04, 0x3f8659830d1bf014),
         (0x3c212aabd12c483e, 0xbf82ff830f9799c4),
     ];
-    let mut p = DoubleDouble::quick_mul_f64_add(
-        DoubleDouble::from_bit_pair(C[9]),
-        x,
-        DoubleDouble::from_bit_pair(C[8]),
-    );
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[7]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[6]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[5]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[4]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::quick_mul_f64_add(p, x, DoubleDouble::from_bit_pair(C[0]));
+    let [mut p] = DoubleDouble::horner_pairs_quick_f64(x, [&C]);
     p = DoubleDouble::quick_mult_f64(p, x);
     p.to_f64()
 }

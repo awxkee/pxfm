@@ -781,6 +781,308 @@ impl DoubleDouble {
     //     DoubleDouble::new(r + q, p)
     // }
 
+    /// Horner's scheme for `K` polynomials `c[0] + c[1] x + ... + c[n-1] x^(n-1)` of the
+    /// same length, coefficients given as bit pairs. This is the engine behind the
+    /// `horner_pairs*` evaluators, which differ only in the arithmetic they use.
+    ///
+    /// Each polynomial starts as `first(k, c[n-1])` and then takes `p = step(p, c[i])`
+    /// for `i = n-2` down to `0`. The polynomials are evaluated side by side, so a
+    /// numerator and denominator overlap as they would written out by hand.
+    #[inline(always)]
+    fn horner_core<const K: usize>(
+        c: [&[(u64, u64)]; K],
+        first: impl Fn(usize, DoubleDouble) -> DoubleDouble,
+        step: impl Fn(DoubleDouble, DoubleDouble) -> DoubleDouble,
+    ) -> [DoubleDouble; K] {
+        let n = c[0].len();
+        assert!(n > 0 && c.iter().all(|t| t.len() == n));
+        let mut p: [DoubleDouble; K] =
+            core::array::from_fn(|k| first(k, DoubleDouble::from_bit_pair(c[k][n - 1])));
+        for i in (0..n - 1).rev() {
+            for k in 0..K {
+                p[k] = step(p[k], DoubleDouble::from_bit_pair(c[k][i]));
+            }
+        }
+        p
+    }
+
+    /// Evaluates the polynomials `c` (coefficients as bit pairs, lowest first) at `x` by
+    /// Horner's scheme (see [DoubleDouble::horner_core]) with
+    /// [DoubleDouble::mul_add]`(x, p, c[i])`. Pass a rational's numerator and denominator
+    /// together: `let [num, den] = DoubleDouble::horner_pairs(x, [&P, &Q]);`
+    ///
+    /// Out of line on purpose: one shared copy instead of a chain at every call site.
+    #[inline(never)]
+    pub(crate) fn horner_pairs<const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(c, |_, top| top, |p, ci| DoubleDouble::mul_add(x, p, ci))
+    }
+
+    /// As [DoubleDouble::horner_pairs], starting from the `f64` values `seed` (the
+    /// higher part of each polynomial, evaluated in `f64`):
+    /// `p = mul_f64_add(x, seed, c[n-1])`, then `mul_add(x, p, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_from<const K: usize>(
+        x: DoubleDouble,
+        seed: [f64; K],
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |k, top| DoubleDouble::mul_f64_add(x, seed[k], top),
+            |p, ci| DoubleDouble::mul_add(x, p, ci),
+        )
+    }
+
+    /// As [DoubleDouble::horner_pairs] with [DoubleDouble::mul_add]`(p, x, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_px<const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(c, |_, top| top, |p, ci| DoubleDouble::mul_add(p, x, ci))
+    }
+
+    /// As [DoubleDouble::horner_pairs_px], starting from the `f64` values `seed`:
+    /// `p = mul_f64_add(x, seed, c[n-1])`, then `mul_add(p, x, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_px_from<const K: usize>(
+        x: DoubleDouble,
+        seed: [f64; K],
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |k, top| DoubleDouble::mul_f64_add(x, seed[k], top),
+            |p, ci| DoubleDouble::mul_add(p, x, ci),
+        )
+    }
+
+    /// As [DoubleDouble::horner_pairs] with [DoubleDouble::quick_mul_add]`(x, p, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_quick<const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |_, top| top,
+            |p, ci| DoubleDouble::quick_mul_add(x, p, ci),
+        )
+    }
+
+    /// [DoubleDouble::horner_pairs_quick] built with AVX and FMA, for the runtime-selected
+    /// FMA backends. Not inlined, so it does not inherit the caller's target features
+    /// and needs its own.
+    ///
+    /// # Safety
+    /// The CPU must support AVX and FMA.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "avx", enable = "fma")]
+    #[inline(never)]
+    pub(crate) unsafe fn horner_pairs_quick_fma<const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |_, top| top,
+            |p, ci| DoubleDouble::quick_mul_add_fma(x, p, ci),
+        )
+    }
+
+    /// As [DoubleDouble::horner_pairs] with [DoubleDouble::quick_mul_add]`(p, x, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_quick_px<const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |_, top| top,
+            |p, ci| DoubleDouble::quick_mul_add(p, x, ci),
+        )
+    }
+
+    /// As [DoubleDouble::horner_pairs] for an `f64` argument, with
+    /// [DoubleDouble::mul_f64_add]`(p, x, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_f64<const K: usize>(
+        x: f64,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(c, |_, top| top, |p, ci| DoubleDouble::mul_f64_add(p, x, ci))
+    }
+
+    /// As [DoubleDouble::horner_pairs_f64], starting from the `f64` values `seed`:
+    /// `p = f64_mul_f64_add(seed, x, c[n-1])`, then `mul_f64_add(p, x, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_f64_from<const K: usize>(
+        x: f64,
+        seed: [f64; K],
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |k, top| DoubleDouble::f64_mul_f64_add(seed[k], x, top),
+            |p, ci| DoubleDouble::mul_f64_add(p, x, ci),
+        )
+    }
+
+    /// As [DoubleDouble::horner_pairs] for an `f64` argument, with
+    /// [DoubleDouble::quick_mul_f64_add]`(p, x, c[i])`.
+    #[inline(never)]
+    pub(crate) fn horner_pairs_quick_f64<const K: usize>(
+        x: f64,
+        c: [&[(u64, u64)]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::horner_core(
+            c,
+            |_, top| top,
+            |p, ci| DoubleDouble::quick_mul_f64_add(p, x, ci),
+        )
+    }
+
+    /// One level of [DoubleDouble::estrin_core]: combines the `m` items of each
+    /// polynomial pairwise with `xp`, an odd last item moving up unchanged. Returns the
+    /// number of items left.
+    #[inline(always)]
+    fn estrin_level<const K: usize>(
+        buf: &mut [[DoubleDouble; 16]; K],
+        m: usize,
+        xp: DoubleDouble,
+        combine: &impl Fn(DoubleDouble, DoubleDouble, DoubleDouble) -> DoubleDouble,
+    ) -> usize {
+        if m <= 1 {
+            return m;
+        }
+        for j in 0..m / 2 {
+            for b in buf.iter_mut() {
+                b[j] = combine(xp, b[2 * j + 1], b[2 * j]);
+            }
+        }
+        if m % 2 == 1 {
+            for b in buf.iter_mut() {
+                b[m / 2] = b[m - 1];
+            }
+        }
+        m.div_ceil(2)
+    }
+
+    /// Estrin's scheme for `K` polynomials `c[0] + c[1] x + ... + c[N-1] x^(N-1)` in the
+    /// same `x`, each with `2 <= N <= 32` coefficients given as bit pairs. This is the
+    /// engine behind the `estrin_pairs*` evaluators, which differ only in the arithmetic
+    /// they use.
+    ///
+    /// Each coefficient pair is combined as `first(c[2i+1], c[2i])`. Neighbours are then
+    /// combined level by level as `combine(x^2, hi, lo)`, `combine(x^4, hi, lo)`, ...,
+    /// starting from `x2` and squaring by `quick_mult`. An odd last item moves up a
+    /// level unchanged. This is the order of [crate::polyeval::f_estrin_polyeval9].
+    ///
+    /// The polynomials share the powers of `x` and are evaluated side by side, so a
+    /// numerator and denominator overlap as they would written out by hand. `N` and `K`
+    /// are constants, so every loop has a known trip count and unrolls completely.
+    #[inline(always)]
+    fn estrin_core<const N: usize, const K: usize>(
+        x2: DoubleDouble,
+        c: [&[(u64, u64); N]; K],
+        first: impl Fn(DoubleDouble, DoubleDouble) -> DoubleDouble,
+        combine: impl Fn(DoubleDouble, DoubleDouble, DoubleDouble) -> DoubleDouble,
+    ) -> [DoubleDouble; K] {
+        const { assert!(N >= 2 && N <= 32 && K >= 1) };
+        let mut buf = [[DoubleDouble::default(); 16]; K];
+        for i in 0..N / 2 {
+            for k in 0..K {
+                buf[k][i] = first(
+                    DoubleDouble::from_bit_pair(c[k][2 * i + 1]),
+                    DoubleDouble::from_bit_pair(c[k][2 * i]),
+                );
+            }
+        }
+        if N % 2 == 1 {
+            for k in 0..K {
+                buf[k][N / 2] = DoubleDouble::from_bit_pair(c[k][N - 1]);
+            }
+        }
+        // At most five levels for N <= 32, written out so that each level's item count
+        // is a constant and its loops unroll; a level with one item left does nothing.
+        let mut m = N.div_ceil(2);
+        let mut xp = x2;
+        m = DoubleDouble::estrin_level(&mut buf, m, xp, &combine);
+        for _ in 0..4 {
+            if m > 1 {
+                xp = DoubleDouble::quick_mult(xp, xp);
+            }
+            m = DoubleDouble::estrin_level(&mut buf, m, xp, &combine);
+        }
+        buf.map(|b| b[0])
+    }
+
+    /// Evaluates the polynomials `c` (coefficients as bit pairs, lowest first) at `x` by
+    /// Estrin's scheme (see [DoubleDouble::estrin_core]) with [DoubleDouble::mul_add],
+    /// pairs as `mul_add(x, c[2i+1], c[2i])`. Pass a rational's numerator and denominator
+    /// together: `let [num, den] = DoubleDouble::estrin_pairs(x, [&P, &Q]);`
+    ///
+    /// Out of line, so each length is compiled once however many callers it has.
+    #[inline(never)]
+    pub(crate) fn estrin_pairs<const N: usize, const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64); N]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::estrin_core(
+            DoubleDouble::quick_mult(x, x),
+            c,
+            |hi, lo| DoubleDouble::mul_add(x, hi, lo),
+            DoubleDouble::mul_add,
+        )
+    }
+
+    /// As [DoubleDouble::estrin_pairs], with pairs as `mul_add(c[2i+1], x, c[2i])`.
+    #[inline(never)]
+    pub(crate) fn estrin_pairs_cx<const N: usize, const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64); N]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::estrin_core(
+            DoubleDouble::quick_mult(x, x),
+            c,
+            |hi, lo| DoubleDouble::mul_add(hi, x, lo),
+            DoubleDouble::mul_add,
+        )
+    }
+
+    /// As [DoubleDouble::estrin_pairs] for an `f64` argument: pairs as
+    /// `mul_f64_add(c[2i+1], x, c[2i])`, and `x^2` exact.
+    #[inline(never)]
+    pub(crate) fn estrin_pairs_f64<const N: usize, const K: usize>(
+        x: f64,
+        c: [&[(u64, u64); N]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::estrin_core(
+            DoubleDouble::from_exact_mult(x, x),
+            c,
+            |hi, lo| DoubleDouble::mul_f64_add(hi, x, lo),
+            DoubleDouble::mul_add,
+        )
+    }
+
+    /// As [DoubleDouble::estrin_pairs] with [DoubleDouble::quick_mul_add] throughout, and
+    /// pairs as `quick_mul_add(c[2i+1], x, c[2i])`.
+    #[inline(never)]
+    pub(crate) fn estrin_pairs_quick_cx<const N: usize, const K: usize>(
+        x: DoubleDouble,
+        c: [&[(u64, u64); N]; K],
+    ) -> [DoubleDouble; K] {
+        DoubleDouble::estrin_core(
+            DoubleDouble::quick_mult(x, x),
+            c,
+            |hi, lo| DoubleDouble::quick_mul_add(hi, x, lo),
+            DoubleDouble::quick_mul_add,
+        )
+    }
+
     /// `a*b+c`
     ///
     /// *Accurate dot product (Ogita, Rump and Oishi 2004)*

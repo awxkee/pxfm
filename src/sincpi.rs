@@ -29,7 +29,7 @@
 use crate::common::f_fmla;
 use crate::double_double::DoubleDouble;
 use crate::polyeval::f_estrin_polyeval5;
-use crate::sincospi::{GenSinCosPiBackend, SinCosPiBackend, reduce_pi_64};
+use crate::sincospi::{GenSinCosPiBackend, SinCosPiBackend, reduce_pi_64_even};
 use crate::sincospi_tables::SINPI_K_PI_OVER_64;
 
 /**
@@ -55,16 +55,7 @@ fn as_sincpi_zero<B: SinCosPiBackend>(x: f64, backend: &B) -> f64 {
         (0xbbcf22ccc18f27a9, 0x3f23736e6a59edd9),
     ];
     let x2 = backend.exact_mult(x, x);
-    let mut p = backend.quick_mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[6]),
-        DoubleDouble::from_bit_pair(C[5]),
-    );
-    p = backend.quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[4]));
-    p = backend.quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = backend.quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = backend.quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = backend.quick_mul_add(x2, p, DoubleDouble::from_bit_pair(C[0]));
+    let p = backend.horner_quick(x2, &C[0..=6]);
     p.to_f64()
 }
 
@@ -141,10 +132,18 @@ fn sincpi_gen_impl(x: f64) -> f64 {
 
         let x2 = x * x;
 
-        let eps = x * f_fmla(
+        // Error of z = F + p * x2 below, u = 2^-53:
+        // - Sollya's `supnorm` of the approximation error on this range is
+        //   below 2^-69.6;
+        // - p is evaluated within 2u * (1 + 2^-9) and x2 carries u, while
+        //   |p| < 1.65: below 5.1u * x2; the product and the sum are exact up
+        //   to 2^-100.
+        // The result is close to 1, so the bound does not shrink with x:
+        // 2^-50 * x2 + 2^-69.
+        let eps = f_fmla(
             x2,
-            f64::from_bits(0x3d00000000000000), // 2^-47
-            f64::from_bits(0x3bd0000000000000), // 2^-66
+            f64::from_bits(0x3cd0000000000000), // 2^-50
+            f64::from_bits(0x3ba0000000000000), // 2^-69
         );
 
         const C: [u64; 5] = [
@@ -244,7 +243,7 @@ fn sincpi_gen_impl(x: f64) -> f64 {
         }
     }
 
-    let (y, k) = reduce_pi_64(x);
+    let (y, k) = reduce_pi_64_even(x);
 
     // cos(k * pi/64) = sin(k * pi/64 + pi/2) = sin((k + 32) * pi/64).
     let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64[((k as u64) & 127) as usize]);
@@ -252,7 +251,7 @@ fn sincpi_gen_impl(x: f64) -> f64 {
         SINPI_K_PI_OVER_64[((k as u64).wrapping_add(32) & 127) as usize],
     );
 
-    let r_sincos = crate::sincospi::sincospi_eval(y, &GenSinCosPiBackend {});
+    let r_sincos = crate::sincospi::sincospi_eval_tight(y, &GenSinCosPiBackend {});
 
     const PI: DoubleDouble = DoubleDouble::from_bit_pair((0x3ca1a62633145c07, 0x400921fb54442d18));
     let scale = DoubleDouble::quick_mult_f64(PI, x);
@@ -265,8 +264,12 @@ fn sincpi_gen_impl(x: f64) -> f64 {
     rr.lo += sin_k_cos_y.lo + cos_k_sin_y.lo;
     rr = DoubleDouble::div(rr, scale);
 
-    let ub = rr.hi + (rr.lo + r_sincos.err); // (rr.lo + ERR);
-    let lb = rr.hi + (rr.lo - r_sincos.err); // (rr.lo - ERR);
+    // The bound of sin(pi*x) is absolute, so it is divided by |pi*x| as well.
+    // What the division itself and `scale` add is below 2^-100 of the result
+    // and is covered by the slack of the bound.
+    let err = r_sincos.err * (1.0 / scale.hi).abs();
+    let ub = rr.hi + (rr.lo + err); // (rr.lo + ERR);
+    let lb = rr.hi + (rr.lo - err); // (rr.lo - ERR);
 
     if ub == lb {
         return rr.to_f64();
@@ -328,10 +331,18 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
 
         let x2 = x * x;
 
-        let eps = x * f64::mul_add(
+        // Error of z = F + p * x2 below, u = 2^-53:
+        // - Sollya's `supnorm` of the approximation error on this range is
+        //   below 2^-69.6;
+        // - p is evaluated within 2u * (1 + 2^-9) and x2 carries u, while
+        //   |p| < 1.65: below 5.1u * x2; the product and the sum are exact up
+        //   to 2^-100.
+        // The result is close to 1, so the bound does not shrink with x:
+        // 2^-50 * x2 + 2^-69.
+        let eps = f64::mul_add(
             x2,
-            f64::from_bits(0x3d00000000000000), // 2^-47
-            f64::from_bits(0x3bd0000000000000), // 2^-66
+            f64::from_bits(0x3cd0000000000000), // 2^-50
+            f64::from_bits(0x3ba0000000000000), // 2^-69
         );
 
         const C: [u64; 5] = [
@@ -385,9 +396,9 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
         return v.to_f64();
     }
 
-    use crate::sincospi::reduce_pi_64_fma;
+    use crate::sincospi::reduce_pi_64_even_fma;
 
-    let (y, k) = reduce_pi_64_fma(x);
+    let (y, k) = reduce_pi_64_even_fma(x);
 
     // cos(k * pi/64) = sin(k * pi/64 + pi/2) = sin((k + 32) * pi/64).
     let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64[((k as u64) & 127) as usize]);
@@ -395,7 +406,7 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
         SINPI_K_PI_OVER_64[((k as u64).wrapping_add(32) & 127) as usize],
     );
 
-    let r_sincos = crate::sincospi::sincospi_eval(y, &FmaSinCosPiBackend {});
+    let r_sincos = crate::sincospi::sincospi_eval_tight(y, &FmaSinCosPiBackend {});
 
     const PI: DoubleDouble = DoubleDouble::from_bit_pair((0x3ca1a62633145c07, 0x400921fb54442d18));
     let scale = DoubleDouble::quick_mult_f64_fma(PI, x);
@@ -408,8 +419,10 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
     rr.lo += sin_k_cos_y.lo + cos_k_sin_y.lo;
     rr = DoubleDouble::div_fma(rr, scale);
 
-    let ub = rr.hi + (rr.lo + r_sincos.err); // (rr.lo + ERR);
-    let lb = rr.hi + (rr.lo - r_sincos.err); // (rr.lo - ERR);
+    // See the generic variant.
+    let err = r_sincos.err * (1.0 / scale.hi).abs();
+    let ub = rr.hi + (rr.lo + err); // (rr.lo + ERR);
+    let lb = rr.hi + (rr.lo - err); // (rr.lo - ERR);
 
     if ub == lb {
         return rr.to_f64();
@@ -472,8 +485,12 @@ mod tests {
         assert_eq!(f_sincpi(2.2204460492503131e-24), 1.0);
         assert_eq!(f_sincpi(f64::EPSILON), 1.0);
         assert_eq!(f_sincpi(0.007080019335262543), 0.9999175469662566);
-        assert_eq!(f_sincpi(0.05468860710998057), 0.9950875152844803);
+        assert_eq!(f_sincpi(0.05468860710998057), 0.9950875152844804);
         assert_eq!(f_sincpi(0.5231231231), 0.6068750737806441);
+        // |x| <= 0.035, the result is within 0.0003 ulp of a rounding boundary
+        assert_eq!(f_sincpi(0.026078815885133697), 0.9988816481172035);
+        assert_eq!(f_sincpi(0.021820945358646426), 0.9992169426491457);
+        assert_eq!(f_sincpi(-0.011505957620193928), 0.999782246240176);
         assert_eq!(f_sincpi(1.), 0.);
         assert_eq!(f_sincpi(-1.), 0.);
         assert_eq!(f_sincpi(-2.), 0.);

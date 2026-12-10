@@ -365,6 +365,7 @@ pub(crate) fn d_polyeval4(x: f64, a0: f64, a1: f64, a2: f64, a3: f64) -> f64 {
 }
 
 #[inline(always)]
+#[allow(unused)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn f_estrin_polyeval4<T: PolyevalMla + Copy + Mul<T, Output = T>>(
     x: T,
@@ -731,6 +732,65 @@ pub(crate) fn f_estrin_polyeval8<T: PolyevalMla + Copy + Mul<T, Output = T>>(
     let q1 = T::polyeval_mla(x2, p3, p2);
 
     T::polyeval_mla(x4, q1, q0)
+}
+
+/// [f_estrin_polyeval8] with `f64::mul_add`, for `#[target_feature]` backends
+#[inline(always)]
+#[allow(unused)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn d_estrin_polyeval8(
+    x: f64,
+    a0: f64,
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    a4: f64,
+    a5: f64,
+    a6: f64,
+    a7: f64,
+) -> f64 {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+
+    let p0 = f64::mul_add(x, a1, a0);
+    let p1 = f64::mul_add(x, a3, a2);
+    let p2 = f64::mul_add(x, a5, a4);
+    let p3 = f64::mul_add(x, a7, a6);
+
+    let q0 = f64::mul_add(x2, p1, p0);
+    let q1 = f64::mul_add(x2, p3, p2);
+
+    f64::mul_add(x4, q1, q0)
+}
+
+/// [f_estrin_polyeval9] with `f64::mul_add`, for `#[target_feature]` backends
+#[inline(always)]
+#[allow(unused)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn d_estrin_polyeval9(
+    x: f64,
+    a0: f64,
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    a4: f64,
+    a5: f64,
+    a6: f64,
+    a7: f64,
+    a8: f64,
+) -> f64 {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let x8 = x4 * x4;
+    let p0 = f64::mul_add(x, a1, a0);
+    let p1 = f64::mul_add(x, a3, a2);
+    let p2 = f64::mul_add(x, a5, a4);
+    let p3 = f64::mul_add(x, a7, a6);
+
+    let q0 = f64::mul_add(x2, p1, p0);
+    let q1 = f64::mul_add(x2, p3, p2);
+    let r0 = f64::mul_add(x4, q1, q0);
+    f64::mul_add(x8, a8, r0)
 }
 
 #[inline(always)]

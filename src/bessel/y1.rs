@@ -164,9 +164,7 @@ fn y1_near_zero_fast(x: f64) -> f64 {
         f64::from_bits(W[14].1),
     );
 
-    let mut w = DoubleDouble::mul_f64_add(x2, w0, DoubleDouble::from_bit_pair(W[2]));
-    w = DoubleDouble::mul_add(x2, w, DoubleDouble::from_bit_pair(W[1]));
-    w = DoubleDouble::mul_add(x2, w, DoubleDouble::from_bit_pair(W[0]));
+    let [mut w] = DoubleDouble::horner_pairs_from(x2, [w0], [&W[..=2]]);
     w = DoubleDouble::quick_mult_f64(w, x);
 
     const Z: [(u64, u64); 15] = [
@@ -202,9 +200,7 @@ fn y1_near_zero_fast(x: f64) -> f64 {
         f64::from_bits(Z[14].1),
     );
 
-    let mut z = DoubleDouble::mul_f64_add(x2, z0, DoubleDouble::from_bit_pair(Z[2]));
-    z = DoubleDouble::mul_add(x2, z, DoubleDouble::from_bit_pair(Z[1]));
-    z = DoubleDouble::mul_add(x2, z, DoubleDouble::from_bit_pair(Z[0]));
+    let [mut z] = DoubleDouble::horner_pairs_from(x2, [z0], [&Z[..=2]]);
     z = DoubleDouble::quick_mult_f64(z, x);
 
     let w_log = log_dd_fast(x);
@@ -245,7 +241,7 @@ fn y1_near_zero_fast(x: f64) -> f64 {
     let zvp = DoubleDouble::mul_add(w, w_log, -z);
     let p = DoubleDouble::add(m_two_over_pi_div_x, zvp);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c30000000000000), // 2^-60
         f64::from_bits(0x3be0000000000000), // 2^-65
     );
@@ -490,13 +486,10 @@ fn y1_transient_zone_fast(x: f64) -> f64 {
         f64::from_bits(C[27].1),
     );
 
-    let mut p = DoubleDouble::mul_f64_add(r, p0, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::mul_add(p, r, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::mul_add(p, r, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::mul_add(p, r, DoubleDouble::from_bit_pair(C[0]));
+    let [p] = DoubleDouble::horner_pairs_px_from(r, [p0], [&C[..=3]]);
 
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c50000000000000), // 2^-58
         f64::from_bits(0x3b90000000000000), // 2^-70
     );
@@ -572,25 +565,11 @@ fn y1_transient_zone(x: f64) -> f64 {
         f64::from_bits(C[27].1),
     );
 
-    let mut p_e = DoubleDouble::mul_f64_add(r, p0, DoubleDouble::from_bit_pair(C[14]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[13]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[12]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[11]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[10]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[9]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[8]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[7]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[6]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[5]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[4]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[3]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[2]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[1]));
-    p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(C[0]));
+    let [p_e] = DoubleDouble::horner_pairs_px_from(r, [p0], [&C[..=14]]);
 
     let p = DoubleDouble::from_exact_add(p_e.hi, p_e.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c20000000000000), // 2^-61
         f64::from_bits(0x3a90000000000000), // 2^-86
     );
@@ -763,10 +742,7 @@ fn y1_transient_hard(x: f64) -> f64 {
     };
     let r = DyadicFloat128::new_from_f64(x) - ZERO;
 
-    let mut p = C[27];
-    for i in (0..27).rev() {
-        p = r * p + C[i];
-    }
+    let p = DyadicFloat128::horner(r, &C[..28]);
     p.fast_as_f64()
 }
 
@@ -806,7 +782,9 @@ pub(crate) fn y1_small_argument_fast(x: f64) -> f64 {
         return y1_near_zero_fast(x);
     }
 
-    let close_to_zero = dist.abs() < 1e-3;
+    // The minimax row around the first zero is good only to about 2^-65
+    // relative within 0.25 of it: the Taylor row is used there instead.
+    let close_to_zero = dist.abs() < 1e-3 || (idx == 1 && dist < 0.25);
 
     let c = if close_to_zero {
         &Y1_COEFFS[idx - 1]
@@ -847,27 +825,37 @@ pub(crate) fn y1_small_argument_fast(x: f64) -> f64 {
         f64::from_bits(c[27].1),
     );
 
-    let mut z = DoubleDouble::mul_f64_add(r, p, DoubleDouble::from_bit_pair(c[5]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[4]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[3]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[2]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[1]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[0]));
+    let [z] = DoubleDouble::horner_pairs_px_from(r, [p], [&c[..=5]]);
     let p = z;
+    // The rows are used up to 1.55 away from their point, where the terms of
+    // the tail, evaluated in double precision from r^6 on, are larger than
+    // the result: their error is bounded from the leading ones. Against MPFR
+    // the error stays below a third of this bound.
+    let ra = r.hi.abs();
+    let r3 = ra * ra * ra;
+    let tail = f_fmla(
+        f64::from_bits(c[7].1).abs(),
+        ra,
+        f64::from_bits(c[6].1).abs(),
+    ) * (r3 * r3);
     let err = f_fmla(
-        p.hi,
-        f64::from_bits(0x3c60000000000000), // 2^-57
-        f64::from_bits(0x3c20000000000000), // 2^-61
+        p.hi.abs(),
+        f64::from_bits(0x3c40000000000000), // 2^-59
+        f_fmla(
+            tail,
+            f64::from_bits(0x3cf0000000000000), // 2^-48
+            f64::from_bits(0x3bf0000000000000), // 2^-64
+        ),
     );
     let ub = p.hi + (p.lo + err);
     let lb = p.hi + (p.lo - err);
     if ub == lb {
         return p.to_f64();
     }
-    y0_small_argument_moderate(r, c)
+    y0_small_argument_moderate(x, idx, r, c)
 }
 
-fn y0_small_argument_moderate(r: DoubleDouble, c0: &[(u64, u64); 28]) -> f64 {
+fn y0_small_argument_moderate(x: f64, idx: usize, r: DoubleDouble, c0: &[(u64, u64); 28]) -> f64 {
     let c = &c0[15..];
 
     let p0 = f_polyeval13(
@@ -906,17 +894,460 @@ fn y0_small_argument_moderate(r: DoubleDouble, c0: &[(u64, u64); 28]) -> f64 {
     p_e = DoubleDouble::mul_add(p_e, r, DoubleDouble::from_bit_pair(c[0]));
 
     let p = DoubleDouble::from_exact_add(p_e.hi, p_e.lo);
+    // As in the fast step: the tail from r^15 on is in double precision.
+    let ra = r.hi.abs();
+    let r5 = ra * ra * ra * ra * ra;
+    let tail = f_fmla(
+        f64::from_bits(c[16].1).abs(),
+        ra,
+        f64::from_bits(c[15].1).abs(),
+    ) * (r5 * r5 * r5);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c30000000000000), // 2^-60
-        f64::from_bits(0x3bf0000000000000), // 2^-64
+        f_fmla(
+            tail,
+            f64::from_bits(0x3cf0000000000000), // 2^-48
+            f64::from_bits(0x3bf0000000000000), // 2^-64
+        ),
     );
     let ub = p.hi + (p.lo + err);
     let lb = p.hi + (p.lo - err);
     if ub == lb {
         return p.to_f64();
     }
+    if idx == 1 {
+        // Neither table is accurate enough on the whole first interval for
+        // the last step
+        return y1_first_interval_hard(x);
+    }
     y1_small_argument_hard(r, c)
+}
+
+/// Y1 in 128 bits on the first interval of the tables, 2 < x < 2.94: Taylor
+/// series at the first zero, as stored in the table of zeros, for x < 2.45,
+/// and at 2.6953125 above. 40 terms give 2^-123 relative error at most.
+///
+/// Coefficients generated in Python with mpmath, from Y1 and Y1' at the
+/// center and the recurrence that the Bessel equation gives.
+#[cold]
+#[inline(never)]
+fn y1_first_interval_hard(x: f64) -> f64 {
+    static ZERO: [DyadicFloat128; 40] = [
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -242,
+            mantissa: 0xff88ec1b_1acc12a5_ff4eb228_21909a63_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -128,
+            mantissa: 0x85524221_780a56b6_c983b3fa_556103bc_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -131,
+            mantissa: 0xf2b7c110_bdc78b1c_a51177eb_fc6cf49e_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -132,
+            mantissa: 0x86957a74_991c2d4a_46183fb9_e2464a1e_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -135,
+            mantissa: 0x9d36f61b_9485535d_eb03441a_36bb3846_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -135,
+            mantissa: 0xf338e3e8_8cb7e868_3f4e8c5e_605c45e2_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -136,
+            mantissa: 0xaa14ee2d_22b08f90_08f96adf_68cc54d4_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -137,
+            mantissa: 0x8bd5a57d_6039aa56_ad6bb735_8808507a_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -138,
+            mantissa: 0x8596c3be_ad14dc82_84f0832e_787ca60a_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -140,
+            mantissa: 0xf753dddc_83b22c18_21427314_8cae4cb2_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -141,
+            mantissa: 0xe1fd71d8_56b8338a_9032239e_365c6089_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -142,
+            mantissa: 0xce8ba64e_6766c682_78e69213_3451daea_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -143,
+            mantissa: 0xbcab569f_f4bc1462_c825b796_f3bead5e_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -144,
+            mantissa: 0xac32e88f_5d8a65cb_9af51984_901c1b29_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -145,
+            mantissa: 0x9d13f8fe_a5636c7e_0e36e995_21f542ef_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -146,
+            mantissa: 0x8f3a160e_7b5655fc_88df82b4_5590a27b_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -147,
+            mantissa: 0x828e89a6_58539042_0616a2ba_fbcffe20_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -149,
+            mantissa: 0xedf54233_149339d2_2383a294_5e8619d9_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -150,
+            mantissa: 0xd8d0b417_af58fba1_7a46cbf2_ab51e54b_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -151,
+            mantissa: 0xc585846c_666ef501_57d54480_4e2e4d3c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -152,
+            mantissa: 0xb3ec53e6_0c4c0472_a2f24ea5_20461db7_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -153,
+            mantissa: 0xa3e070ba_5e200e57_807d4608_0569c642_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -154,
+            mantissa: 0x953fda86_ca604533_5401ef0b_29ba5fcb_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -155,
+            mantissa: 0x87eb30d6_f22f7ff5_83476d97_699015e1_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -157,
+            mantissa: 0xf78b2ad9_41de4e2b_36dc5e92_fbb00ecb_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -158,
+            mantissa: 0xe1690ff3_99e2fac6_50266867_c519199c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -159,
+            mantissa: 0xcd3f7db8_8d7d6006_4b5fa0b5_85f8209d_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -160,
+            mantissa: 0xbae1fe28_ca7f0f79_30eecc85_c7a919c4_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -161,
+            mantissa: 0xaa27e9ac_f468cbf2_77aab941_16af3275_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -162,
+            mantissa: 0x9aec1b16_9abc1059_9ab466cb_497bd1f4_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -163,
+            mantissa: 0x8d0ca773_6ff5e232_4c3022ee_30debfab_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -164,
+            mantissa: 0x806a9a32_203d6269_6a993b9f_af882ce8_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -166,
+            mantissa: 0xe9d36b99_18954b67_abc5051a_8a43117c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -167,
+            mantissa: 0xd4e071f5_3bf03471_a7ab7545_b3e68990_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -168,
+            mantissa: 0xc1cd50a4_7cbc804d_7378bfc2_06cd646e_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -169,
+            mantissa: 0xb06f384c_5635ed53_8751d875_73281eda_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -170,
+            mantissa: 0xa09f24d5_16c67243_38a09208_43c7b707_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -171,
+            mantissa: 0x923988c1_221456c4_e7aeb305_1687c2a3_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -172,
+            mantissa: 0x851dff90_bd20b946_2356d9db_3177cf29_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -174,
+            mantissa: 0xf25e0d62_95574ecb_10a93d78_a0acead5_u128,
+        },
+    ];
+    static MID: [DyadicFloat128; 40] = [
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -130,
+            mantissa: 0xe7493eba_5a1742a4_f9d9ef03_face1ca7_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -129,
+            mantissa: 0xc16ab12b_fa681926_b78f5e5c_0a571e6a_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -130,
+            mantissa: 0xab7c29a4_b6c4c790_d01dd21b_c597df21_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -133,
+            mantissa: 0xeb9e5fcd_4a298d77_daa79822_5f5f09e1_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -135,
+            mantissa: 0xe8e1b7b4_c38aad47_6dcfae4e_f1845ef7_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -136,
+            mantissa: 0xc0e70546_8f37fcdf_e1751a37_d30d721a_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -138,
+            mantissa: 0xe7d2ab30_260af720_8bf3f658_60f2b854_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -140,
+            mantissa: 0xbf8e329b_9eeb2cb9_a5662c3a_4442e2c0_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -141,
+            mantissa: 0x9cbc3678_b6ae59af_f8da94bc_5f1500db_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -143,
+            mantissa: 0xff01f4c0_7b8ebaae_8d737585_fdd3ddd8_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -144,
+            mantissa: 0xbd814889_5029c5a2_882c2519_1eab1769_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -145,
+            mantissa: 0x8cbe4c76_59508133_4d440a64_412c802f_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -147,
+            mantissa: 0xd2004287_0ed6b5c4_38881167_743f58d5_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -148,
+            mantissa: 0x9c79da2e_ce497770_971fabbe_ce443e5e_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -150,
+            mantissa: 0xe8ef53c3_20ff353c_f470d594_14bbd26b_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -151,
+            mantissa: 0xad46bdbe_1a81def7_5efd4d36_70fdf4e1_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -152,
+            mantissa: 0x80d730d9_6a0613fb_6eb28aa3_0fd23aee_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -154,
+            mantissa: 0xbf8879f3_3636555b_cebca4a1_553447ab_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -155,
+            mantissa: 0x8e53881e_4c7af95e_7b8dc249_613d97b8_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -157,
+            mantissa: 0xd379d750_c34a0a8b_9ced1433_78f7e382_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -158,
+            mantissa: 0x9d154e5c_cafcb165_9f001e6b_df806e8b_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -160,
+            mantissa: 0xe953d6f7_80e99c78_fff5fc26_782c7ba3_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -161,
+            mantissa: 0xad44d1c0_8a890018_2bdb4b06_98d8825a_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -162,
+            mantissa: 0x80a8179b_368ca0a8_d782e908_3a7c0f91_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -164,
+            mantissa: 0xbf0bc64e_fc696951_06e41c93_6532c426_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -165,
+            mantissa: 0x8dd5c5e6_d8bd7996_85cda978_4749299d_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -167,
+            mantissa: 0xd2968562_3c783ca9_e3eb5551_68fe59b6_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -168,
+            mantissa: 0x9c537f7f_3a74799e_f4199e17_11db6436_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -170,
+            mantissa: 0xe814ecd2_9b83c375_841943a0_2fe83cfc_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -171,
+            mantissa: 0xac448c76_cbce498b_11c2dfe8_2eec4dca_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -173,
+            mantissa: 0xffbb1378_94771368_211aafed_971e5e5a_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -174,
+            mantissa: 0xbdcf6bc2_30fb7c42_ad84297a_0a2ce3ea_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -175,
+            mantissa: 0x8ce0f630_8891aed4_0b9723bd_1b58c66b_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -177,
+            mantissa: 0xd11e446d_7a79826a_6a6bac5c_bbb61a7e_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -178,
+            mantissa: 0x9b33f326_84e4ba84_542a14e1_d5d0a0a0_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -180,
+            mantissa: 0xe65f5755_c5612e01_a28bb8e1_c07dc51c_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -181,
+            mantissa: 0xaaf8c7b2_11232a39_543b0043_dd5f00be_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -183,
+            mantissa: 0xfdc575d2_5b1f629b_aed9b190_5bf17257_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Neg,
+            exponent: -184,
+            mantissa: 0xbc552116_71019fe8_5f3f8f0c_d0216d40_u128,
+        },
+        DyadicFloat128 {
+            sign: DyadicSign::Pos,
+            exponent: -185,
+            mantissa: 0x8bc44026_10a1d8c1_825d78e2_68961bb9_u128,
+        },
+    ];
+    let dx = DyadicFloat128::new_from_f64(x);
+    let (c, t) = if x < 2.45 {
+        // Exact: x - zero is below 2^-2 and the zero has 107 bits
+        let t = (dx - DyadicFloat128::new_from_f64(f64::from_bits(0x400193bed4dff243)))
+            - DyadicFloat128::new_from_f64(f64::from_bits(0xbc8bd1e50d219bfd));
+        (&ZERO, t)
+    } else {
+        (&MID, dx - DyadicFloat128::new_from_f64(2.6953125))
+    };
+    let p = DyadicFloat128::horner(t, &c[..40]);
+    p.fast_as_f64()
 }
 
 #[cold]
@@ -971,10 +1402,13 @@ pub(crate) fn y1_asympt_fast(x: f64) -> f64 {
     let scale = DoubleDouble::quick_mult(SQRT_2_OVER_PI, r_sqrt);
     let r = DoubleDouble::quick_mult(scale, z0);
     let p = DoubleDouble::from_exact_add(r.hi, r.lo);
+    // Measured against MPFR from the smallest arguments of this expansion up
+    // to 2^1000: below 2^-67 relative, and next to zeros below 2^-76 of the
+    // amplitude sqrt(2/(pi x)), which `scale` holds.
     let err = f_fmla(
-        p.hi,
-        f64::from_bits(0x3c40000000000000), // 2^-60
-        f64::from_bits(0x3bf0000000000000), // 2^-87
+        p.hi.abs(),
+        f64::from_bits(0x3be0000000000000),            // 2^-65
+        scale.hi * f64::from_bits(0x3b70000000000000), // 2^-72
     );
     let ub = p.hi + (p.lo + err);
     let lb = p.hi + (p.lo - err);
@@ -1014,7 +1448,7 @@ fn y1_asympt(x: f64, recip: DoubleDouble, r_sqrt: DoubleDouble, angle: DoubleDou
     let r = DoubleDouble::quick_mult(scale, z0);
     let p = DoubleDouble::from_exact_add(r.hi, r.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c30000000000000), // 2^-60
         f64::from_bits(0x3a80000000000000), // 2^-87
     );
@@ -1074,10 +1508,27 @@ mod tests {
 
     #[test]
     fn test_y1() {
+        // First interval of the tables, and the edge of the last row
+        assert_eq!(
+            f_y1(f64::from_bits(0x4001d4e927f4d4c6)),
+            f64::from_bits(0x3f90d83b098f4a6b)
+        );
+        assert_eq!(
+            f_y1(f64::from_bits(0x4000a4246d249851)),
+            f64::from_bits(0xbfafffeab2d6ff91)
+        );
+        assert_eq!(
+            f_y1(f64::from_bits(0x40071703b4572595)),
+            f64::from_bits(0x3fd2ab25ace70a61)
+        );
+        assert_eq!(
+            f_y1(f64::from_bits(0x4048c8692ba39818)),
+            f64::from_bits(0xbf8599917920b95e)
+        );
         // ULP should be less than 0.500001, but it was 0.5089558379720955, on 2.1957931471395398 result -0.0007023285780874727, using f_y1 and MPFR -0.0007023285780874729
         assert_eq!(f_y1(0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007291282546733975),
                    -873124540555277200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.);
-        assert_eq!(f_y1(2.1957931471395398), -0.0007023285780874727);
+        assert_eq!(f_y1(2.1957931471395398), -0.0007023285780874729);
         assert_eq!(
             f_y1(f64::from_bits(0x571a31ffe2ff7e9fu64)),
             f64::from_bits(0x32e58532f95056ffu64)
@@ -1109,9 +1560,9 @@ mod tests {
 
     #[test]
     fn test_y1_edge_cases() {
-        assert_eq!(f_y1(2.1904620854463985), -0.0034837351616785234);
+        assert_eq!(f_y1(2.1904620854463985), -0.003483735161678524);
         assert_eq!(f_y1(2.197142201034536), 4.5568985277260593e-7);
         assert_eq!(f_y1(1.4000000000000004), -0.4791469742327998);
-        assert_eq!(f_y1(2.0002288794493848), -0.1069033735586767);
+        assert_eq!(f_y1(2.0002288794493848), -0.10690337355867671);
     }
 }

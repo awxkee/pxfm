@@ -172,20 +172,7 @@ pub(crate) fn bessel_1_asympt_beta(recip: DoubleDouble) -> DoubleDouble {
     // Doing (1/x)*(1/x) instead (1/(x*x)) to avoid spurious overflow/underflow
     let x2 = DoubleDouble::quick_mult(recip, recip);
 
-    let mut p = DoubleDouble::mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[9]),
-        DoubleDouble::from_bit_pair(C[8]),
-    );
-
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[7].1)); // 8
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[6].1)); // 7
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[5].1)); // 6
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[4].1)); // 5
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[3].1)); // 4
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[2].1)); // 3
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[1].1)); // 2
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[0].1)); // 1
+    let [p] = DoubleDouble::horner_pairs(x2, [&C]); // 1
     p
 }
 
@@ -256,9 +243,5 @@ pub(crate) fn bessel_1_asympt_beta_hard(recip: DyadicFloat128) -> DyadicFloat128
 
     let x2 = recip * recip;
 
-    let mut p = C[11];
-    for i in (0..11).rev() {
-        p = x2 * p + C[i];
-    }
-    p
+    DyadicFloat128::horner(x2, &C[..12])
 }

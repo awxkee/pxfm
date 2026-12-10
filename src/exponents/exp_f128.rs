@@ -74,11 +74,7 @@ fn poly_exp_f128(x: DyadicFloat128) -> DyadicFloat128 {
         }, // 1/5040
     ];
 
-    let mut z = COEFFS_128[7];
-    for i in (0..7).rev() {
-        z = x * z + COEFFS_128[i];
-    }
-    z
+    DyadicFloat128::horner(x, &COEFFS_128[..8])
 }
 
 #[cold]

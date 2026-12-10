@@ -26,17 +26,163 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bessel::f32_rounding::round_f32_or;
+use crate::bessel::i0::f_i0;
 use crate::bessel::j0f::j1f_rsqrt;
-use crate::common::f_fmla;
-use crate::exponents::core_expf;
+use crate::exponents::{ExpfBackend, GenericExpfBackend, core_expf_gen};
 use crate::polyeval::{
-    f_estrin_polyeval5, f_estrin_polyeval7, f_estrin_polyeval8, f_estrin_polyeval9, f_polyeval6,
+    f_estrin_polyeval5, f_estrin_polyeval7, f_estrin_polyeval8, f_estrin_polyeval9,
 };
 
-/// Modified Bessel of the first kind of order 0
-///
-/// Max ULP 0.5
-pub fn f_i0f(x: f32) -> f32 {
+/// Arithmetic used by [i0f_gen]: [GenI0fBackend] follows the crate's compile-time
+/// target features, [FmaI0fBackend] always fuses and runs under
+/// `#[target_feature(enable = "avx", enable = "fma")]`. Both evaluate in the same
+/// order, so the FMA backend matches a build with `-C target-feature=+fma` bit for bit.
+trait I0fBackend: ExpfBackend {
+    #[allow(clippy::too_many_arguments)]
+    fn estrin5(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64) -> f64;
+    #[allow(clippy::too_many_arguments)]
+    fn estrin7(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64, a6: f64)
+    -> f64;
+    #[allow(clippy::too_many_arguments)]
+    fn estrin8(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+        a7: f64,
+    ) -> f64;
+    #[allow(clippy::too_many_arguments)]
+    fn estrin9(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+        a7: f64,
+        a8: f64,
+    ) -> f64;
+}
+
+impl I0fBackend for GenericExpfBackend {
+    #[inline(always)]
+    fn estrin5(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64) -> f64 {
+        f_estrin_polyeval5(x, a0, a1, a2, a3, a4)
+    }
+    #[inline(always)]
+    fn estrin7(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+    ) -> f64 {
+        f_estrin_polyeval7(x, a0, a1, a2, a3, a4, a5, a6)
+    }
+    #[inline(always)]
+    fn estrin8(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+        a7: f64,
+    ) -> f64 {
+        f_estrin_polyeval8(x, a0, a1, a2, a3, a4, a5, a6, a7)
+    }
+    #[inline(always)]
+    fn estrin9(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+        a7: f64,
+        a8: f64,
+    ) -> f64 {
+        f_estrin_polyeval9(x, a0, a1, a2, a3, a4, a5, a6, a7, a8)
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+impl I0fBackend for crate::exponents::FmaBackend {
+    #[inline(always)]
+    fn estrin5(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64) -> f64 {
+        crate::polyeval::d_estrin_polyeval5(x, a0, a1, a2, a3, a4)
+    }
+    #[inline(always)]
+    fn estrin7(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+    ) -> f64 {
+        crate::polyeval::d_estrin_polyeval7(x, a0, a1, a2, a3, a4, a5, a6)
+    }
+    #[inline(always)]
+    fn estrin8(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+        a7: f64,
+    ) -> f64 {
+        crate::polyeval::d_estrin_polyeval8(x, a0, a1, a2, a3, a4, a5, a6, a7)
+    }
+    #[inline(always)]
+    fn estrin9(
+        &self,
+        x: f64,
+        a0: f64,
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        a5: f64,
+        a6: f64,
+        a7: f64,
+        a8: f64,
+    ) -> f64 {
+        crate::polyeval::d_estrin_polyeval9(x, a0, a1, a2, a3, a4, a5, a6, a7, a8)
+    }
+}
+
+#[inline(always)]
+fn i0f_gen<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let ux = x.to_bits().wrapping_shl(1);
     if ux >= 0xffu32 << 24 || ux == 0 {
         // |x| == 0, |x| == inf, |x| == NaN
@@ -72,8 +218,7 @@ pub fn f_i0f(x: f32) -> f32 {
                     target_arch = "aarch64"
                 ))]
                 {
-                    use crate::common::f_fmlaf;
-                    return f_fmlaf(x, x * 0.25, 1.);
+                    return backend.fmaf(x, x * 0.25, 1.);
                 }
                 #[cfg(not(any(
                     all(
@@ -84,21 +229,22 @@ pub fn f_i0f(x: f32) -> f32 {
                 )))]
                 {
                     let dx = x as f64;
-                    return f_fmla(dx, dx * 0.25, 1.) as f32;
+                    return backend.fma(dx, dx * 0.25, 1.) as f32;
                 }
             }
-            return i0f_small(f32::from_bits(xb)) as f32;
+            let ax = f32::from_bits(xb);
+            return round_f32_or(i0f_small_gen(ax, backend), ax, i0f_exact);
         } else if xb <= 0x40600000u32 {
             // |x| < 3.5
-            return i0f_1_to_3p5(f32::from_bits(xb));
+            return i0f_1_to_3p5(f32::from_bits(xb), backend);
         } else if xb <= 0x40c00000u32 {
             // |x| < 6
-            return i0f_3p5_to_6(f32::from_bits(xb));
+            return i0f_3p5_to_6(f32::from_bits(xb), backend);
         }
-        return i0f_6_to_7p5(f32::from_bits(xb));
+        return i0f_6_to_7p5(f32::from_bits(xb), backend);
     }
 
-    i0f_asympt(f32::from_bits(xb))
+    i0f_asympt(f32::from_bits(xb), backend)
 }
 
 /**
@@ -123,11 +269,16 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Nu
 **/
 #[inline]
 pub(crate) fn i0f_small(x: f32) -> f64 {
+    i0f_small_gen(x, &GenericExpfBackend {})
+}
+
+#[inline(always)]
+fn i0f_small_gen<B: I0fBackend>(x: f32, backend: &B) -> f64 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
 
-    let p = f_estrin_polyeval7(
+    let p = backend.estrin7(
         eval_x,
         f64::from_bits(0x3ff000000000013a),
         f64::from_bits(0x3fcffffffffc20b6),
@@ -137,7 +288,7 @@ pub(crate) fn i0f_small(x: f32) -> f64 {
         f64::from_bits(0x3ec0280faf31678c),
         f64::from_bits(0x3e664fd494223545),
     );
-    f_fmla(p, eval_x, 1.)
+    backend.fma(p, eval_x, 1.)
 }
 
 /**
@@ -163,12 +314,12 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Nu
 ```
 **/
 #[inline]
-fn i0f_1_to_3p5(x: f32) -> f32 {
+fn i0f_1_to_3p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
 
-    let p_num = f_polyeval6(
+    let p_num = backend.polyeval6(
         eval_x,
         f64::from_bits(0x3feffffffffffb69),
         f64::from_bits(0x3fc9ed7bd9dc97a7),
@@ -177,7 +328,7 @@ fn i0f_1_to_3p5(x: f32) -> f32 {
         f64::from_bits(0x3eeacb79eba725f7),
         f64::from_bits(0x3e7b51e2acfc4355),
     );
-    let p_den = f_estrin_polyeval5(
+    let p_den = backend.estrin5(
         eval_x,
         f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfa84a10988f28eb),
@@ -186,7 +337,7 @@ fn i0f_1_to_3p5(x: f32) -> f32 {
         f64::from_bits(0x3e735d0c1eb6ed7d),
     );
 
-    f_fmla(p_num / p_den, eval_x, 1.) as f32
+    round_f32_or(backend.fma(p_num / p_den, eval_x, 1.), x, i0f_exact)
 }
 
 // Valid only on interval [6;7]
@@ -203,12 +354,12 @@ fn i0f_1_to_3p5(x: f32) -> f32 {
 // coeffs=CoefficientList[poly,z];
 // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
 #[inline]
-fn i0f_6_to_7p5(x: f32) -> f32 {
+fn i0f_6_to_7p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
 
-    let p_num = f_estrin_polyeval8(
+    let p_num = backend.estrin8(
         eval_x,
         f64::from_bits(0x3fefffffffffff7d),
         f64::from_bits(0x3fcb373b00569ccf),
@@ -219,7 +370,7 @@ fn i0f_6_to_7p5(x: f32) -> f32 {
         f64::from_bits(0x3e2486a182f49420),
         f64::from_bits(0x3da213034a33de33),
     );
-    let p_den = f_estrin_polyeval7(
+    let p_den = backend.estrin7(
         eval_x,
         f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfa32313fea59d9e),
@@ -230,7 +381,7 @@ fn i0f_6_to_7p5(x: f32) -> f32 {
         f64::from_bits(0x3d64a21a2ea78ef6),
     );
 
-    f_fmla(p_num / p_den, eval_x, 1.) as f32
+    round_f32_or(backend.fma(p_num / p_den, eval_x, 1.), x, i0f_exact)
 }
 
 // Valid only on interval [3.5;6]
@@ -247,12 +398,12 @@ fn i0f_6_to_7p5(x: f32) -> f32 {
 // coeffs=CoefficientList[poly,z];
 // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
 #[inline]
-fn i0f_3p5_to_6(x: f32) -> f32 {
+fn i0f_3p5_to_6<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
 
-    let p_num = f_polyeval6(
+    let p_num = backend.polyeval6(
         eval_x,
         f64::from_bits(0x3feffffffffd9550),
         f64::from_bits(0x3fc97e18ee033fb4),
@@ -261,7 +412,7 @@ fn i0f_3p5_to_6(x: f32) -> f32 {
         f64::from_bits(0x3ee7831030ae18ca),
         f64::from_bits(0x3e76387d67354932),
     );
-    let p_den = f_polyeval6(
+    let p_den = backend.polyeval6(
         eval_x,
         f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfaa079c484e406a),
@@ -271,7 +422,7 @@ fn i0f_3p5_to_6(x: f32) -> f32 {
         f64::from_bits(0xbe09acbb64533c3e),
     );
 
-    f_fmla(p_num / p_den, eval_x, 1.) as f32
+    round_f32_or(backend.fma(p_num / p_den, eval_x, 1.), x, i0f_exact)
 }
 
 /**
@@ -297,10 +448,10 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Nu
 ```
 **/
 #[inline]
-fn i0f_asympt(x: f32) -> f32 {
+fn i0f_asympt<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     let recip = 1. / dx;
-    let p_num = f_estrin_polyeval9(
+    let p_num = backend.estrin9(
         recip,
         f64::from_bits(0x3fd9884533d44829),
         f64::from_bits(0xc02c940f40595581),
@@ -312,7 +463,7 @@ fn i0f_asympt(x: f32) -> f32 {
         f64::from_bits(0xc0ef4b7fb49fa116),
         f64::from_bits(0x40c409a6f882ba00),
     );
-    let p_den = f_estrin_polyeval9(
+    let p_den = backend.estrin9(
         recip,
         f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xc041f8a9131ad229),
@@ -326,9 +477,63 @@ fn i0f_asympt(x: f32) -> f32 {
     );
     let z = p_num / p_den;
 
-    let e = core_expf(x);
+    let e = core_expf_gen(x, backend);
     let r_sqrt = j1f_rsqrt(dx);
-    (z * r_sqrt * e) as f32
+    round_f32_or(z * r_sqrt * e, x, i0f_exact)
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn i0f_fma_impl(x: f32) -> f32 {
+    i0f_gen(x, &crate::exponents::FmaBackend {})
+}
+
+/// Modified Bessel of the first kind of order 0
+///
+/// Max ULP 0.5
+pub fn f_i0f(x: f32) -> f32 {
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        i0f_gen(x, &GenericExpfBackend {})
+    }
+    // FMA known at compile time: no runtime dispatch
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "fma"
+    ))]
+    {
+        i0f_gen(x, &GenericExpfBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                i0f_fma_impl
+            } else {
+                fn def_i0f(x: f32) -> f32 {
+                    i0f_gen(x, &GenericExpfBackend {})
+                }
+                def_i0f
+            }
+        });
+        unsafe { q(x) }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn i0f_exact(x: f32) -> f32 {
+    f_i0(x as f64) as f32
 }
 
 #[cfg(test)]

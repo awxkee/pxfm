@@ -26,8 +26,10 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bessel::f32_rounding::{f32_exception, round_f32_or};
 use crate::bessel::i0f::i0f_small;
 use crate::bessel::j0f::j1f_rsqrt;
+use crate::bessel::k0e::f_k0e;
 use crate::common::f_fmla;
 use crate::exponents::core_expf;
 use crate::logs::fast_logf;
@@ -63,7 +65,7 @@ pub fn f_k0ef(x: f32) -> f32 {
             let log_x = fast_logf(x);
             const M_EULER_GAMMA_P_LOG2: f64 = f64::from_bits(0x3fbdadb014541eb2);
             let c1 = -log_x + M_EULER_GAMMA_P_LOG2;
-            return f_fmla(c1, dx, c1) as f32;
+            return round_f32_or(f_fmla(c1, dx, c1), x, k0ef_exact);
         }
         return k0ef_small(x);
     }
@@ -108,7 +110,7 @@ fn k0ef_small(x: f32) -> f32 {
         f64::from_bits(0x3e15233b0788618b),
     );
     let c = f_fmla(-i0, v_log, p);
-    (c * v_exp) as f32
+    round_f32_or(c * v_exp, x, k0ef_exact)
 }
 
 /**
@@ -162,7 +164,15 @@ fn k0ef_asympt(x: f32) -> f32 {
     );
     let v = p_num / p_den;
     let pp = v * r_sqrt;
-    pp as f32
+    round_f32_or(pp, x, k0ef_exact)
+}
+
+#[cold]
+#[inline(never)]
+fn k0ef_exact(x: f32) -> f32 {
+    // K0e(x) lies within 2^-30 ulp of a f32 half-way point
+    const EXCEPTIONS: [(u32, u32); 1] = [(0x5698825d, 0x3412f829)];
+    f32_exception(x, &EXCEPTIONS).unwrap_or_else(|| f_k0e(x as f64) as f32)
 }
 
 #[cfg(test)]

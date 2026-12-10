@@ -386,7 +386,7 @@ fuzz_target!(|data: (f64, f64)| {
             f_digamma,
             &mpfr_x0.clone().digamma(),
             "f_digamma".to_string(),
-            1.2,
+            0.5,
         );
     }
     if x0 < 1e+50 {
@@ -395,7 +395,7 @@ fuzz_target!(|data: (f64, f64)| {
             f_lgamma,
             &mpfr_x0.clone().ln_abs_gamma().0,
             "f_lgamma".to_string(),
-            0.52,
+            0.5,
         );
     }
     test_method(
@@ -403,7 +403,7 @@ fuzz_target!(|data: (f64, f64)| {
         f_tgamma,
         &mpfr_x0.clone().gamma(),
         "f_tgamma".to_string(),
-        1.,
+        0.5,
     );
     test_method(
         x0,

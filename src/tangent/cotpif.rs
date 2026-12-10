@@ -97,6 +97,7 @@ pub fn f_cotpif(x: f32) -> f32 {
     (den / num) as f32
 }
 
+#[cfg(feature = "gamma")]
 #[inline]
 pub(crate) fn cotpif_core(x: f64) -> f64 {
     let argument_reduction = ArgumentReducerPi { x };

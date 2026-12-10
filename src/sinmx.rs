@@ -64,17 +64,7 @@ fn sinmx_near_zero_hard(x: f64) -> f64 {
         (0xba0182df5b1ffd4c, 0xbd6ae4894bb27213),
     ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
-    let mut p = DoubleDouble::mul_add(
-        x2,
-        DoubleDouble::from_bit_pair(C[7]),
-        DoubleDouble::from_bit_pair(C[6]),
-    );
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[5]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[4]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[3]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[0]));
+    let [mut p] = DoubleDouble::horner_pairs(x2, [&C[0..=7]]);
     p = DoubleDouble::quick_mult_f64(p, x);
     p.to_f64()
 }

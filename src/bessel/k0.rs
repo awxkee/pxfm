@@ -27,9 +27,9 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::bessel::i0::bessel_rsqrt_hard;
-use crate::bessel::i0_exp;
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
+use crate::exponents::i0_exp;
 use crate::exponents::rational128_exp;
 use crate::logs::{fast_log_d_to_dd, log_dd};
 use crate::polyeval::f_polyeval3;
@@ -54,8 +54,8 @@ pub fn f_k0(x: f64) -> f64 {
 
     let xb = x.to_bits();
 
-    if xb >= 0x40862e42fefa39f0u64 {
-        // x >= 709.7827128933841
+    if xb >= 0x4087306edc3e823eu64 {
+        // x >= 742.0541310199257, K0(x) < 2^-1075 rounds to zero
         return 0.;
     }
 
@@ -64,7 +64,18 @@ pub fn f_k0(x: f64) -> f64 {
         return k0_small_dd(x).to_f64();
     }
 
-    k0_asympt(x)
+    if xb >= 0x4085900000000000u64 {
+        // x >= 690
+        return k0_asympt_scaled(x);
+    }
+
+    k0_asympt::<false>(x)
+}
+
+/// K0 for x >= 690, where the result nears or crosses the underflow threshold
+#[inline(never)]
+fn k0_asympt_scaled(x: f64) -> f64 {
+    k0_asympt::<true>(x)
 }
 
 /**
@@ -87,7 +98,7 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Nul
 ```
 **/
 #[inline]
-fn i0_0_to_1_fast(x: f64) -> DoubleDouble {
+pub(crate) fn i0_0_to_1_fast(x: f64) -> DoubleDouble {
     let half_x = x * 0.5; // this is exact
     let eval_x = DoubleDouble::from_exact_mult(half_x, half_x);
 
@@ -103,9 +114,6 @@ fn i0_0_to_1_fast(x: f64) -> DoubleDouble {
         f64::from_bits(0x3ee5897e7f554966),
         f64::from_bits(0x3e731401f0bb5de4),
     );
-    let mut p_num = DoubleDouble::mul_f64_add(eval_x, ps_num, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_add(eval_x, p_num, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_add(eval_x, p_num, DoubleDouble::from_bit_pair(P[0]));
 
     const Q: [(u64, u64); 3] = [
         (0x0000000000000000, 0x3ff0000000000000),
@@ -119,9 +127,7 @@ fn i0_0_to_1_fast(x: f64) -> DoubleDouble {
         f64::from_bits(0x3e8d6ced53309351),
         f64::from_bits(0xbe13cff13854e945),
     );
-    let mut p_den = DoubleDouble::mul_f64_add(eval_x, ps_den, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_add(eval_x, p_den, DoubleDouble::from_bit_pair(Q[1]));
-    p_den = DoubleDouble::mul_add(eval_x, p_den, DoubleDouble::from_bit_pair(Q[0]));
+    let [p_num, p_den] = DoubleDouble::horner_pairs_from(eval_x, [ps_num, ps_den], [&P, &Q]);
     let p = DoubleDouble::div(p_num, p_den);
 
     let z = DoubleDouble::quick_mult(p, eval_x);
@@ -151,6 +157,19 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Nul
 **/
 #[inline]
 pub(crate) fn k0_small_dd(x: f64) -> DoubleDouble {
+    let r = k0_small_raw(x);
+    let err = r.hi * f64::from_bits(0x3c00000000000000); // 2^-63
+    let ub = r.hi + (r.lo + err);
+    let lb = r.hi + (r.lo - err);
+    if ub == lb {
+        return r;
+    }
+    k0_small_hard(x, i0_0_to_1_fast(x))
+}
+
+/// K0(x) for x <= 1 with relative error below 2^-63, without a rounding test
+#[inline]
+pub(crate) fn k0_small_raw(x: f64) -> DoubleDouble {
     let dx = DoubleDouble::from_exact_mult(x, x);
     const P: [(u64, u64); 6] = [
         (0x3c1be095d044e896, 0x3fbdadb014541eb2),
@@ -168,10 +187,6 @@ pub(crate) fn k0_small_dd(x: f64) -> DoubleDouble {
         f64::from_bits(0x3e4839e32c19f31a),
     );
 
-    let mut p_num = DoubleDouble::mul_f64_add(dx, ps_num, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_add(dx, p_num, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_add(dx, p_num, DoubleDouble::from_bit_pair(P[0]));
-
     const Q: [(u64, u64); 3] = [
         (0x0000000000000000, 0x3ff0000000000000),
         (0xbc2a82a292acdc83, 0xbf91be3a25c968d6),
@@ -184,23 +199,13 @@ pub(crate) fn k0_small_dd(x: f64) -> DoubleDouble {
         f64::from_bits(0x3e2ab2d2fbae0863),
         f64::from_bits(0xbd9be23550f83df7),
     );
-    let mut p_den = DoubleDouble::mul_f64_add(dx, ps_den, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_add(dx, p_den, DoubleDouble::from_bit_pair(Q[1]));
-    p_den = DoubleDouble::mul_add_f64(dx, p_den, f64::from_bits(0x3ff0000000000000));
+    let [p_num, p_den] = DoubleDouble::horner_pairs_from(dx, [ps_num, ps_den], [&P[..=2], &Q]);
 
     let prod = DoubleDouble::div(p_num, p_den);
 
     let vi_log = fast_log_d_to_dd(x);
     let vi = i0_0_to_1_fast(x);
-    let r = DoubleDouble::mul_add(vi_log, -vi, prod);
-    let err = r.hi * f64::from_bits(0x3c00000000000000); // 2^-63
-    let ub = r.hi + (r.lo + err);
-    let lb = r.hi + (r.lo - err);
-    if ub == lb {
-        return r;
-    }
-
-    k0_small_hard(x, vi)
+    DoubleDouble::mul_add(vi_log, -vi, prod)
 }
 
 /**
@@ -225,7 +230,7 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Nul
 **/
 #[cold]
 #[inline(never)]
-fn k0_small_hard(x: f64, vi: DoubleDouble) -> DoubleDouble {
+pub(crate) fn k0_small_hard(x: f64, vi: DoubleDouble) -> DoubleDouble {
     let dx = DoubleDouble::from_exact_mult(x, x);
     const P: [(u64, u64); 6] = [
         (0x3c1be095d044e896, 0x3fbdadb014541eb2),
@@ -236,15 +241,7 @@ fn k0_small_hard(x: f64, vi: DoubleDouble) -> DoubleDouble {
         (0xbae8daa77abd6f7f, 0x3e4839e32c19f31a),
     ];
 
-    let mut p_num = DoubleDouble::mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(P[5]),
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    p_num = DoubleDouble::mul_add(dx, p_num, DoubleDouble::from_bit_pair(P[3]));
-    p_num = DoubleDouble::mul_add(dx, p_num, DoubleDouble::from_bit_pair(P[2]));
-    p_num = DoubleDouble::mul_add(dx, p_num, DoubleDouble::from_bit_pair(P[1]));
-    p_num = DoubleDouble::mul_add(dx, p_num, DoubleDouble::from_bit_pair(P[0]));
+    let [p_num] = DoubleDouble::horner_pairs(dx, [&P[0..=5]]);
 
     const Q: [(u64, u64); 6] = [
         (0x0000000000000000, 0x3ff0000000000000),
@@ -255,14 +252,7 @@ fn k0_small_hard(x: f64, vi: DoubleDouble) -> DoubleDouble {
         (0x3a3e0f678099fcff, 0xbd9be23550f83df7),
     ];
 
-    let mut p_den = DoubleDouble::mul_add(
-        dx,
-        DoubleDouble::from_bit_pair(Q[5]),
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    p_den = DoubleDouble::mul_add(dx, p_den, DoubleDouble::from_bit_pair(Q[3]));
-    p_den = DoubleDouble::mul_add(dx, p_den, DoubleDouble::from_bit_pair(Q[2]));
-    p_den = DoubleDouble::mul_add(dx, p_den, DoubleDouble::from_bit_pair(Q[1]));
+    let [mut p_den] = DoubleDouble::horner_pairs(dx, [&Q[1..=5]]);
     p_den = DoubleDouble::mul_add_f64(dx, p_den, f64::from_bits(0x3ff0000000000000));
 
     let prod = DoubleDouble::div(p_num, p_den);
@@ -293,8 +283,8 @@ coeffs=CoefficientList[poly,z];
 TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
 ```
 **/
-#[inline]
-fn k0_asympt(x: f64) -> f64 {
+#[inline(always)]
+fn k0_asympt<const SCALED: bool>(x: f64) -> f64 {
     let recip = DoubleDouble::from_quick_recip(x);
     let e = i0_exp(x * 0.5);
     let r_sqrt = DoubleDouble::from_sqrt(x);
@@ -314,49 +304,6 @@ fn k0_asympt(x: f64) -> f64 {
         (0xbc6bf28dfdd5d37d, 0x3fc2f487fe78b8d7),
     ];
 
-    let x2 = DoubleDouble::quick_mult(recip, recip);
-    let x4 = DoubleDouble::quick_mult(x2, x2);
-    let x8 = DoubleDouble::quick_mult(x4, x4);
-
-    let e0 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[1]),
-        DoubleDouble::from_bit_pair(P[0]),
-    );
-    let e1 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[3]),
-        DoubleDouble::from_bit_pair(P[2]),
-    );
-    let e2 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[5]),
-        DoubleDouble::from_bit_pair(P[4]),
-    );
-    let e3 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[7]),
-        DoubleDouble::from_bit_pair(P[6]),
-    );
-    let e4 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[9]),
-        DoubleDouble::from_bit_pair(P[8]),
-    );
-    let e5 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(P[11]),
-        DoubleDouble::from_bit_pair(P[10]),
-    );
-
-    let f0 = DoubleDouble::mul_add(x2, e1, e0);
-    let f1 = DoubleDouble::mul_add(x2, e3, e2);
-    let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-    let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-    let p_num = DoubleDouble::mul_add(x8, f2, g0);
-
     const Q: [(u64, u64); 12] = [
         (0x0000000000000000, 0x3ff0000000000000),
         (0xbcb9e8a5b17e696a, 0x403a485acd64d64a),
@@ -372,46 +319,19 @@ fn k0_asympt(x: f64) -> f64 {
         (0x3c7ded0e8d73dddc, 0x3fdafe4913722123),
     ];
 
-    let e0 = DoubleDouble::mul_add_f64(
-        recip,
-        DoubleDouble::from_bit_pair(Q[1]),
-        f64::from_bits(0x3ff0000000000000),
-    );
-    let e1 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[3]),
-        DoubleDouble::from_bit_pair(Q[2]),
-    );
-    let e2 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[5]),
-        DoubleDouble::from_bit_pair(Q[4]),
-    );
-    let e3 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[7]),
-        DoubleDouble::from_bit_pair(Q[6]),
-    );
-    let e4 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[9]),
-        DoubleDouble::from_bit_pair(Q[8]),
-    );
-    let e5 = DoubleDouble::mul_add(
-        recip,
-        DoubleDouble::from_bit_pair(Q[11]),
-        DoubleDouble::from_bit_pair(Q[10]),
-    );
-
-    let f0 = DoubleDouble::mul_add(x2, e1, e0);
-    let f1 = DoubleDouble::mul_add(x2, e3, e2);
-    let f2 = DoubleDouble::mul_add(x2, e5, e4);
-
-    let g0 = DoubleDouble::mul_add(x4, f1, f0);
-
-    let p_den = DoubleDouble::mul_add(x8, f2, g0);
+    let [p_num, p_den] = DoubleDouble::estrin_pairs(recip, [&P, &Q]);
 
     let z = DoubleDouble::div(p_num, p_den);
+
+    if SCALED {
+        // The result is close to or below the underflow threshold, and the low
+        // part of a double-double would lose bits: work with
+        // K0(x) * 2^600 and round straight to the subnormal grid.
+        let es = DoubleDouble::new(e.lo * SCALE_M300, e.hi * SCALE_M300);
+        let r = DoubleDouble::div(z, es * r_sqrt * es);
+        let err = r.hi * f64::from_bits(0x3c10000000000000); // 2^-62
+        return round_scaled_m600(r, err).unwrap_or_else(|| k0_asympt_hard(x));
+    }
 
     let r = DoubleDouble::div(z, e * r_sqrt * e);
 
@@ -608,19 +528,46 @@ fn k0_asympt_hard(x: f64) -> f64 {
     let e = rational128_exp(x);
     let r_sqrt = bessel_rsqrt_hard(x, recip);
 
-    let mut p0 = P[14];
-    for i in (0..14).rev() {
-        p0 = recip * p0 + P[i];
-    }
+    let p0 = DyadicFloat128::horner(recip, &P[..15]);
 
-    let mut q = Q[14];
-    for i in (0..14).rev() {
-        q = recip * q + Q[i];
-    }
+    let q = DyadicFloat128::horner(recip, &Q[..15]);
 
     let v = p0 * q.reciprocal();
     let r = v * e.reciprocal() * r_sqrt;
     r.fast_as_f64()
+}
+
+/// 2^-300
+pub(crate) const SCALE_M300: f64 = f64::from_bits(0x2d30000000000000);
+
+/// Correctly rounds `r * 2^-600` to f64, where the result may be subnormal.
+///
+/// `err` is a bound on the absolute error of `r`. Returns `None` when the
+/// rounding cannot be decided at this precision.
+#[inline]
+pub(crate) fn round_scaled_m600(r: DoubleDouble, err: f64) -> Option<f64> {
+    const SCALE: f64 = f64::from_bits(0x1a70000000000000); // 2^-600
+    // 2^-422: once scaled by 2^-600 this is 2^-1022, the smallest normal number.
+    const C: f64 = f64::from_bits(0x2590000000000000);
+    if r.hi >= C {
+        let ub = r.hi + (r.lo + err);
+        let lb = r.hi + (r.lo - err);
+        // result is normal, scaling by a power of two is exact
+        return if ub == lb { Some(ub * SCALE) } else { None };
+    }
+    // Subnormal result. Adding C moves r onto a grid with spacing
+    // 2^-474 = 2^-1074 * 2^600, so the rounding below is the rounding to the
+    // subnormal grid; (C - s) + r.hi is exact since C >= |r.hi|.
+    let s = C + r.hi;
+    let t = (C - s) + r.hi;
+    let ub = s + (t + (r.lo + err));
+    let lb = s + (t + (r.lo - err));
+    if ub == lb {
+        // ub - C is exact (Sterbenz) and a multiple of 2^-474
+        Some((ub - C) * SCALE)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

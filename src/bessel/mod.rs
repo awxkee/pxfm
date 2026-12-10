@@ -29,9 +29,9 @@
 #![deny(unreachable_pub)]
 mod alpha0;
 mod alpha1;
-mod bessel_exp;
 mod beta0;
 mod beta1;
+mod f32_rounding;
 mod i0;
 mod i0e;
 mod i0ef;
@@ -42,6 +42,8 @@ mod i1ef;
 mod i1f;
 mod i2;
 mod i2f;
+mod i_hankel;
+mod i_large;
 mod j0;
 mod j0_coeffs_remez;
 mod j0_coeffs_taylor;
@@ -75,7 +77,6 @@ mod y1_coeffs_taylor;
 mod y1f;
 mod y1f_coeffs;
 
-pub(crate) use bessel_exp::i0_exp;
 pub use i0::f_i0;
 pub use i0e::f_i0e;
 pub use i0ef::f_i0ef;

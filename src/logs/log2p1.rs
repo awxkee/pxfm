@@ -298,10 +298,7 @@ fn log2p1_fast(x: f64, e: i32) -> (DoubleDouble, f64) {
 }
 
 fn log_dyadic_taylor_poly(x: DyadicFloat128) -> DyadicFloat128 {
-    let mut r = LOG2P1_F128_POLY[12];
-    for i in (0..12).rev() {
-        r = x * r + LOG2P1_F128_POLY[i];
-    }
+    let r = DyadicFloat128::horner(x, &LOG2P1_F128_POLY[..13]);
     r * x
 }
 

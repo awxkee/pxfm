@@ -328,6 +328,85 @@ pub(crate) fn exp_dd_fast(r: DoubleDouble) -> DoubleDouble {
     de
 }
 
+/// Computes exp(r) = result * 2^k with relative error below 2^-76 for |r| < 1000.
+///
+/// `r` does not need to be normalized, |r.lo| < 2^-16 is enough.
+/// Result is not normalized either: |result.lo| < 2^-26 * result.hi.
+///
+/// Reduction and tables are the same as in [exp_dd_fast], but exp(z) for the reduced
+/// |z| < 2^-12.9 is evaluated as 1 + z + z^2/2 + z^3 * (1/6 + z/24 + z^2/120) with the
+/// first three terms in double-double.
+#[cfg(feature = "gamma")]
+#[inline(always)]
+pub(crate) fn exp_dd_split(r: DoubleDouble) -> (DoubleDouble, i64) {
+    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+
+    let k = (r.hi * INVLOG2).cpu_round();
+
+    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
+    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
+
+    // r.hi - k * LOG2H is exact: it is a multiple of 2^-65 below 2^-12
+    let z = DoubleDouble::from_full_exact_add(dd_fmla(-k, LOG2H, r.hi), f_fmla(-k, LOG2L, r.lo));
+    let zh = z.hi;
+    let zl = z.lo;
+
+    let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
+    let i2 = (bk >> 6) & 0x3f;
+    let i1 = bk & 0x3f;
+
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let de = DoubleDouble::quick_mult(t1, t0);
+
+    let z2h = zh * zh;
+    let z2l = dd_fmla(zh, zh, -z2h);
+    let tail = f_fmla(
+        z2h,
+        f64::from_bits(0x3f81111111111111),
+        f_fmla(
+            zh,
+            f64::from_bits(0x3fa5555555555555),
+            f64::from_bits(0x3fc5555555555555),
+        ),
+    ) * (z2h * zh);
+    // exp(zh + zl) = exp(zh) * (1 + zl)
+    let s = DoubleDouble::from_exact_add(1., zh);
+    let lo0 = f_fmla(z2h, 0.5, s.lo);
+    let lo1 = f_fmla(z2l, 0.5, tail) + zl;
+    let q = DoubleDouble::new(lo0 + lo1, s.hi);
+    (DoubleDouble::quick_mult(de, q), bk >> 12)
+}
+
+/// Computes exp(r) in double precision with relative error below 2^-50 for |r| < 700.
+///
+/// Reduction and tables are the same as in [exp_dd_fast].
+#[cfg(feature = "gamma")]
+#[inline(always)]
+pub(crate) fn exp_d_fast(r: f64) -> f64 {
+    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+
+    let k = (r * INVLOG2).cpu_round();
+
+    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
+    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
+
+    let z = f_fmla(-k, LOG2L, f_fmla(-k, LOG2H, r));
+
+    let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
+    let i2 = (bk >> 6) & 0x3f;
+    let i1 = bk & 0x3f;
+
+    let t0 = f64::from_bits(EXP_REDUCE_T0[i2 as usize].1);
+    let t1 = f64::from_bits(EXP_REDUCE_T1[i1 as usize].1);
+    let t = f64::from_bits((t0 * t1).to_bits().wrapping_add(((bk >> 12) as u64) << 52));
+
+    // |z| < 2^-12.9: exp(z) = 1 + z + z^2/2 + z^3/6 + O(2^-56)
+    let z2 = z * z;
+    let p = f_fmla(z2, f_fmla(z, f64::from_bits(0x3fc5555555555555), 0.5), z);
+    f_fmla(t, p, t)
+}
+
 #[inline]
 pub(crate) fn pow_exp_dd(r: DoubleDouble, s: f64) -> DoubleDouble {
     const RHO0: f64 = f64::from_bits(0xc0874910ee4e8a27);
@@ -522,18 +601,7 @@ pub(crate) fn expm1_poly_dd_tiny(z: DoubleDouble) -> DoubleDouble {
         (0x3b52b1589125ce82, 0x3ec71db6af553255),
     ];
     let z = DoubleDouble::from_exact_add(z.hi, z.lo);
-    let mut d = DoubleDouble::quick_mul_add(
-        z,
-        DoubleDouble::from_bit_pair(Q[8]),
-        DoubleDouble::from_bit_pair(Q[7]),
-    );
-    d = DoubleDouble::quick_mul_add(z, d, DoubleDouble::from_bit_pair(Q[6]));
-    d = DoubleDouble::quick_mul_add(z, d, DoubleDouble::from_bit_pair(Q[5]));
-    d = DoubleDouble::quick_mul_add(z, d, DoubleDouble::from_bit_pair(Q[4]));
-    d = DoubleDouble::quick_mul_add(z, d, DoubleDouble::from_bit_pair(Q[3]));
-    d = DoubleDouble::quick_mul_add(z, d, DoubleDouble::from_bit_pair(Q[2]));
-    d = DoubleDouble::quick_mul_add_f64(z, d, f64::from_bits(0x3fe0000000000000));
-    d = DoubleDouble::quick_mul_add_f64(z, d, f64::from_bits(0x3ff0000000000000));
+    let [d] = DoubleDouble::horner_pairs_quick(z, [&Q]);
     DoubleDouble::quick_mult(d, z)
 }
 
@@ -698,11 +766,7 @@ fn exp_dyadic_poly(x: DyadicFloat128) -> DyadicFloat128 {
             mantissa: 0xd00d_00cd_9841_6862_0000_0000_0000_0000_u128,
         },
     ];
-    let mut p = Q_2[7];
-    for i in (0..7).rev() {
-        p = x * p + Q_2[i];
-    }
-    p
+    DyadicFloat128::horner(x, &Q_2[..8])
 }
 
 // The reducer and tables are certified in notes/pow_bounds.py. For |x| < 2^10,

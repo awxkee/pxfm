@@ -8,3 +8,4 @@ rust-toolchain.toml
 .ipynb_checkpoints
 notes/coefficients.txt
 notes/tmp_interval.sollya
+notes/known_mismatches.md

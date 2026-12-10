@@ -27,20 +27,20 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #![allow(clippy::too_many_arguments)]
-use crate::bessel::j0f::j1f_rsqrt;
 use crate::bessel::j1_coeffs::{J1_ZEROS, J1_ZEROS_VALUE};
-use crate::bessel::j1f::{j1f_asympt_alpha, j1f_asympt_beta};
+use crate::bessel::j1f::{j1f_asympt_alpha_recip, j1f_asympt_beta_recip};
 use crate::bessel::j1f_coeffs::J1F_COEFFS;
 use crate::bessel::trigo_bessel::sin_small;
-use crate::common::f_fmla;
 use crate::double_double::DoubleDouble;
-use crate::rounding::CpuCeil;
 use crate::rounding::CpuRound;
 
+// PI split in two parts, the first one of 28 bits: its product with a number
+// of at most 25 bits, as any f32 is, is exact.
+const PI_HI28: f64 = f64::from_bits(0x400921fb54000000);
+const PI_LO28: f64 = f64::from_bits(0x3e210b4611a62633);
+
 pub(crate) trait JincpifBackend {
-    fn fma(&self, x: f64, y: f64, z: f64) -> f64;
     fn round(&self, x: f64) -> f64;
-    fn ceil(&self, x: f64) -> f64;
     fn polyeval6(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64) -> f64;
     fn polyeval14(
         &self,
@@ -66,18 +66,8 @@ struct GenJincpifBackend {}
 
 impl JincpifBackend for GenJincpifBackend {
     #[inline(always)]
-    fn fma(&self, x: f64, y: f64, z: f64) -> f64 {
-        f_fmla(x, y, z)
-    }
-
-    #[inline(always)]
     fn round(&self, x: f64) -> f64 {
         x.cpu_round()
-    }
-
-    #[inline(always)]
-    fn ceil(&self, x: f64) -> f64 {
-        x.cpu_ceil()
     }
 
     #[inline(always)]
@@ -118,18 +108,8 @@ struct FmaJincpifBackend {}
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 impl JincpifBackend for FmaJincpifBackend {
     #[inline(always)]
-    fn fma(&self, x: f64, y: f64, z: f64) -> f64 {
-        f64::mul_add(x, y, z)
-    }
-
-    #[inline(always)]
     fn round(&self, x: f64) -> f64 {
         x.round()
-    }
-
-    #[inline(always)]
-    fn ceil(&self, x: f64) -> f64 {
-        x.ceil()
     }
 
     #[inline(always)]
@@ -282,12 +262,7 @@ fn jincpif_small_argument<B: JincpifBackend>(ox: f32, backend: &B) -> f32 {
     let fx = x_abs * INV_STEP;
     const J1_ZEROS_COUNT: f64 = (J1_ZEROS.len() - 1) as f64;
     let idx0 = unsafe { fx.min(J1_ZEROS_COUNT).to_int_unchecked::<usize>() };
-    let idx1 = unsafe {
-        backend
-            .ceil(fx)
-            .min(J1_ZEROS_COUNT)
-            .to_int_unchecked::<usize>()
-    };
+    let idx1 = (idx0 + 1).min(J1_ZEROS.len() - 1);
 
     let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS[idx0]);
     let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS[idx1]);
@@ -312,7 +287,10 @@ fn jincpif_small_argument<B: JincpifBackend>(ox: f32, backend: &B) -> f32 {
 
     let c = &J1F_COEFFS[idx - 1];
 
-    let r = (x_abs - found_zero.hi) - found_zero.lo;
+    // Close to a zero the difference has to be accurate: x * PI is taken as an
+    // exact product.
+    let dox = ox as f64;
+    let r = (dox * PI_HI28 - found_zero.hi) + (dox * PI_LO28 - found_zero.lo);
 
     let p = backend.polyeval14(
         r,
@@ -351,32 +329,39 @@ pub(crate) fn jincpif_asympt<B: JincpifBackend>(x: f32, backend: &B) -> f64 {
 
     let dox = x as f64;
     let dx = dox * PI;
+    let recip = 1. / dx;
 
-    let alpha = j1f_asympt_alpha(dx);
-    let beta = j1f_asympt_beta(dx);
+    let alpha = j1f_asympt_alpha_recip(recip);
+    let beta = j1f_asympt_beta_recip(recip);
 
-    // argument reduction assuming x here value is already multiple of PI.
-    // k = round((x*Pi) / (pi*2))
-    let kd = backend.round(dox * 0.5);
-    //  y = (x * Pi) - k * 2
-    let angle = backend.fma(kd, -2., dox) * PI;
+    // The argument is a multiple of PI, so the reduction is done before
+    // multiplying by PI, where it is exact:
+    // k = round(x), q = (x - k) - 1/4, then
+    // sin(x * PI - PI / 4 - alpha) = (-1)^k * sin(q * PI - alpha).
+    let kd = backend.round(dox);
+    let q = (dox - kd) - 0.25;
+    // Parity of k: any f32 above 2^24 is an even integer, so k is clamped
+    // to keep the conversion in range.
+    let k = unsafe { kd.min(1073741824.).to_int_unchecked::<i64>() };
+    let sign = (k as u64 & 1) << 63;
 
-    // 2^(3/2)/(Pi^2)
-    // reduce argument 2*sqrt(2/(PI*(x*PI))) = 2*sqrt(2)/PI
-    // adding additional pi from division then 2*sqrt(2)/PI^2
-    const Z2_3_2_OVER_PI_SQR: f64 = f64::from_bits(0x3fd25751e5614413);
-    const MPI_OVER_4: f64 = f64::from_bits(0xbfe921fb54442d18);
-
-    let x0pi34 = MPI_OVER_4 - alpha;
-    let r0 = angle + x0pi34;
+    // Zeros of J1(PI * x) are close to x = k + 1/4, where q is 0 or tiny and
+    // q * PI cancels with alpha: q * PI is taken as an exact product, and the
+    // reduction above never leaves a multiple of PI in it, to keep the
+    // difference accurate.
+    let hi = q * PI_HI28;
+    let lo = q * PI_LO28;
+    let r0 = (hi - alpha) + lo;
 
     let m_sin = sin_small(r0);
 
+    // 2 * sqrt(2 / (PI * (x * PI))) / (x * PI) = 2^(3/2) / PI^2 * sqrt(x) / x^2,
+    // with 1 / x = PI * recip.
+    const Z2_3_2_OVER_PI_SQR: f64 = f64::from_bits(0x3fd25751e5614413);
+    let inv_x = recip * PI;
     let z0 = beta * m_sin;
-    let scale = Z2_3_2_OVER_PI_SQR * j1f_rsqrt(dox);
-
-    let j1pix = scale * z0;
-    j1pix / dox
+    let scale = (Z2_3_2_OVER_PI_SQR * dox.sqrt()) * (inv_x * inv_x);
+    f64::from_bits((scale * z0).to_bits() ^ sign)
 }
 
 #[cfg(test)]
@@ -397,6 +382,17 @@ mod tests {
             1.0
         );
         assert_eq!(f_jincpif(5.4), -0.010821743);
+        // x = k + 1/4, next to a zero of J1(PI * x)
+        assert_eq!(f_jincpif(18073.25), f32::from_bits(0xab5b44ad));
+        assert_eq!(f_jincpif(-31505.25), f32::from_bits(0xaa5a9c0b));
+        assert_eq!(
+            f_jincpif(f32::from_bits(0x4153f4e3)),
+            f32::from_bits(0xb6414cc1)
+        );
+        assert_eq!(
+            f_jincpif(f32::from_bits(0x41920c38)),
+            f32::from_bits(0x38c2c721)
+        );
         assert_eq!(
             f_jincpif(77.743162408196766932633181568235159),
             -0.00041799102

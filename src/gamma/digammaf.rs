@@ -26,372 +26,124 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, is_integerf};
+use crate::common::f_fmla;
+use crate::gamma::digamma::{digamma_core, digamma_row, digamma_row_1p};
+use crate::gamma::digamma_tables::{DIGAMMA_POLY, DIGAMMA_ROOT, DIGAMMA_ROOT_POLY};
+use crate::gamma::lgamma_rf::lgamma_polyf;
+use crate::gamma::tgammaf::round_f64_to_f32;
 use crate::logs::simple_fast_log;
-use crate::polyeval::{
-    f_estrin_polyeval7, f_estrin_polyeval8, f_estrin_polyeval9, f_polyeval4, f_polyeval6,
-    f_polyeval10,
-};
+use crate::polyeval::f_polyeval6;
+use crate::rounding::CpuFloor;
 use crate::tangent::cotpif_core;
 
-#[inline]
-fn approx_digamma(x: f64) -> f64 {
-    if x <= 1. {
-        // Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[x + 1]
-        // {err0,approx, err1}=MiniMaxApproximation[f[z],{z,{-0.99999999,0},9,8},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx];
-        // den=Denominator[approx];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_polyeval10(
-            x,
-            f64::from_bits(0xbfe2788cfc6fb619),
-            f64::from_bits(0x3fca347925788707),
-            f64::from_bits(0x3ff887e0f068df69),
-            f64::from_bits(0x3ff543446198b4d2),
-            f64::from_bits(0x3fe03e4455fbad95),
-            f64::from_bits(0x3fb994be8389e4f6),
-            f64::from_bits(0x3f84eb98b830c9b1),
-            f64::from_bits(0x3f4025193ac4ad97),
-            f64::from_bits(0x3ee18c1d683d866a),
-            f64::from_bits(0x3e457cb5b4a07c95),
-        );
-        let p_den = f_estrin_polyeval9(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x4003f5f42d95aca8),
-            f64::from_bits(0x4002f96e541d0513),
-            f64::from_bits(0x3ff22c34843313fa),
-            f64::from_bits(0x3fd33574180109bf),
-            f64::from_bits(0x3fa6c07b99ebb277),
-            f64::from_bits(0x3f6cdd7b8fa68926),
-            f64::from_bits(0x3f212b74d39e287f),
-            f64::from_bits(0x3ebabd247f366583),
-        );
-        return p_num / p_den - 1. / x;
-    } else if x < 1.461632144 {
-        // exception
-        if x == 1.4616321325302124 {
-            return -1.2036052e-8;
-        }
-        // Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[x+1]
-        // {err0,approx,err1}=MiniMaxApproximation[f[z],{z,{0,0.461632144},8,8},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx];
-        // den=Denominator[approx];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_estrin_polyeval9(
-            x,
-            f64::from_bits(0xbfe2788cfc6fb619),
-            f64::from_bits(0x3fd0ad221e8c3b8b),
-            f64::from_bits(0x3ff813be4dee2e90),
-            f64::from_bits(0x3ff2f64cbfa7d1a4),
-            f64::from_bits(0x3fd9a8c4798f426c),
-            f64::from_bits(0x3fb111a34898f6bf),
-            f64::from_bits(0x3f75dd3efac1e579),
-            f64::from_bits(0x3f272596b2582f0d),
-            f64::from_bits(0x3eb9b074f4ca6263),
-        );
-        let p_den = f_estrin_polyeval9(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x40032fd3a1fe3a25),
-            f64::from_bits(0x40012969bcd7fef3),
-            f64::from_bits(0x3fee1a267ee7a97a),
-            f64::from_bits(0x3fcc1522178a69a6),
-            f64::from_bits(0x3f9bd89421334af0),
-            f64::from_bits(0x3f5b40bc3203df4c),
-            f64::from_bits(0x3f05ac6be0b79fac),
-            f64::from_bits(0x3e9047c3d8071f18),
-        );
-        return p_num / p_den - 1. / x;
-    } else if x <= 2. {
-        // Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[x+1]
-        // {err0,approx,err1}=MiniMaxApproximation[f[z],{z,{0.461632144,1},7,6},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx];
-        // den=Denominator[approx];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0xbfe2788cfc6fb613),
-            f64::from_bits(0x3fd690553caa1c6b),
-            f64::from_bits(0x3ff721cf4d9e008f),
-            f64::from_bits(0x3fee9f4096f34b09),
-            f64::from_bits(0x3fd055e88830fc71),
-            f64::from_bits(0x3f9e66bceee16960),
-            f64::from_bits(0x3f55d436778b3403),
-            f64::from_bits(0x3eeef6bc214819b3),
-        );
-        let p_den = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x4001e96eaab05729),
-            f64::from_bits(0x3ffcb1aa289077da),
-            f64::from_bits(0x3fe5499e89b757b6),
-            f64::from_bits(0x3fbee531a912bca9),
-            f64::from_bits(0x3f84d46f2121ceb7),
-            f64::from_bits(0x3f35abd7eb7440e6),
-            f64::from_bits(0x3ec43bf7c110aad1),
-        );
-        return p_num / p_den - 1. / x;
-    } else if x <= 3. {
-        // Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[x+1]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{1,2},7,6},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0xbfe2788cfc63695f),
-            f64::from_bits(0x3fdb63791eb688ea),
-            f64::from_bits(0x3ff625ed84968583),
-            f64::from_bits(0x3fe900ea36e59e02),
-            f64::from_bits(0x3fc5319409f4fec6),
-            f64::from_bits(0x3f8b6e7cacff2a59),
-            f64::from_bits(0x3f34a7e591bf2af3),
-            f64::from_bits(0x3e9c323866d138db),
-        );
-        let p_den = f_estrin_polyeval7(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x4000ddf448e34181),
-            f64::from_bits(0x3ff87188f2414f79),
-            f64::from_bits(0x3fdeff74d18f811a),
-            f64::from_bits(0x3fb1a0cddeb3a320),
-            f64::from_bits(0x3f701050c1344800),
-            f64::from_bits(0x3f10480a4ea8cf57),
-        );
-        return p_num / p_den - 1. / x;
-    } else if x <= 8. {
-        // Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[x + 1]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{2,7},7,7},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0xbfe2788c3725fd5e),
-            f64::from_bits(0x3fde39f54e5a651a),
-            f64::from_bits(0x3ff56983b839b94f),
-            f64::from_bits(0x3fe60d6118d8fc08),
-            f64::from_bits(0x3fc0e889ace69a30),
-            f64::from_bits(0x3f844e10e399bd93),
-            f64::from_bits(0x3f3099741afda7cb),
-            f64::from_bits(0x3eb74a15144af8e9),
-        );
-        let p_den = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x4000409ed08c0553),
-            f64::from_bits(0x3ff63746cb6183e3),
-            f64::from_bits(0x3fda1196b1a75351),
-            f64::from_bits(0x3fab4ba9fad2d187),
-            f64::from_bits(0x3f67de6e6987e3a3),
-            f64::from_bits(0x3f0c9d85ca31182e),
-            f64::from_bits(0x3e8b269f154c8f12),
-        );
-        return p_num / p_den - 1. / x;
-    } else if x <= 15. {
-        // Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[x + 1]
-        // {err0,approx}=MiniMaxApproximation[f[z],{z,{7,14},7,7},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0xbfe272e75f131710),
-            f64::from_bits(0x3fe53fce507de081),
-            f64::from_bits(0x3ff182957d4f961a),
-            f64::from_bits(0x3fd6d1652dea00e9),
-            f64::from_bits(0x3fa45e16488abe0f),
-            f64::from_bits(0x3f5a52a8f3f3663f),
-            f64::from_bits(0x3ef5b767554d208e),
-            f64::from_bits(0x3e6d2393b100353d),
-        );
-        let p_den = f_estrin_polyeval8(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3ffb1f295c6e5fc5),
-            f64::from_bits(0x3feb88eb913eb117),
-            f64::from_bits(0x3fc570f3aed83ff7),
-            f64::from_bits(0x3f8afe819fdfa5a5),
-            f64::from_bits(0x3f3a2cec9041f361),
-            f64::from_bits(0x3ed0549335964bb9),
-            f64::from_bits(0x3e3ebdcb0002d63e),
-        );
-        return p_num / p_den - 1. / x;
-    }
-    // digamma asymptotic expansion
-    // digamma(x) ~ ln(z)+1/(2z)-sum_(n=1)^(infty)(Bernoulli(2n))/(2nz^(2n))
-    // Generated in SageMath:
-    // var('x')
-    //
-    // def bernoulli_terms(x, N):
-    //     S = 0
-    //     S += QQ(1)/QQ(2)/x
-    //     for k in range(1, N+1):
-    //         B = bernoulli(2*k)
-    //         term = (B / QQ(2*k))*x**(-2*k)
-    //         S += term
-    //     return S
-    //
-    // terms = bernoulli_terms(x, 5)
-    //
-    // coeffs = [RealField(150)(terms.coefficient(x, n)) for n in range(0, terms.degree(x)+1, 1)]
-    // for k in range(1, 13):
-    //     c = terms.coefficient(x, -k)  # coefficient of x^(-k)
-    //     if c == 0:
-    //         continue
-    //     print("f64::from_bits(" + double_to_hex(c) + "),")
-    let rcp = 1. / x;
-    let rcp_sqr = rcp * rcp;
+/// Asymptotic expansion for x >= 15:
+///
+/// digamma(x) = log(x) - 1/(2x) - 1/(12x^2) + 1/(120x^4) - 1/(252x^6) + 1/(240x^8) - ...
+///
+/// With `half = 0.5` computes digamma(x) + 1/x = digamma(1 + x) instead.
+#[inline(always)]
+fn digamma_asymptoticf(x: f64, half: f64) -> f64 {
+    let y = 1. / x;
+    let y2 = y * y;
+    // -B(2n)/(2n), n = 1..=6, the first omitted term is below 2^-58
     let p = f_polyeval6(
-        rcp_sqr,
-        f64::from_bits(0x3fb5555555555555),
-        f64::from_bits(0xbf81111111111111),
-        f64::from_bits(0x3f70410410410410),
-        f64::from_bits(0xbf71111111111111),
-        f64::from_bits(0x3f7f07c1f07c1f08),
-        f64::from_bits(0xbf95995995995996),
+        y2,
+        f64::from_bits(0xbfb5555555555555),
+        f64::from_bits(0x3f81111111111111),
+        f64::from_bits(0xbf70410410410410),
+        f64::from_bits(0x3f71111111111111),
+        f64::from_bits(0xbf7f07c1f07c1f08),
+        f64::from_bits(0x3f95995995995996),
     );
-    let v_log = simple_fast_log(x);
-    v_log - f_fmla(rcp, f64::from_bits(0x3fe0000000000000), p * rcp_sqr)
+    f_fmla(y, f_fmla(y, p, half), simple_fast_log(x))
+}
+
+/// Computes digamma(x) in double precision with absolute error bound.
+///
+/// x is finite, not zero, not negative integer
+#[inline(always)]
+fn digammaf_fast(x: f32) -> (f64, f64) {
+    const ERR_ABS: f64 = f64::from_bits(0x3d00000000000000); // 2^-47
+    const ERR_REL: f64 = f64::from_bits(0x3cf0000000000000); // 2^-48
+    let dx = x as f64;
+    let ax = f64::from_bits(dx.to_bits() & 0x7fff_ffff_ffff_ffff);
+    if ax < 0.03125 {
+        // digamma(x) = digamma(1 + x) - 1/x for both signs
+        let y = 1. / dx;
+        let r = lgamma_polyf(dx, &DIGAMMA_POLY[0]) - y;
+        return (r, f_fmla(ax.recip(), ERR_REL, ERR_ABS));
+    }
+    if x > 0. {
+        if x >= 16. {
+            let r = digamma_asymptoticf(dx, -0.5);
+            return (r, r * ERR_REL);
+        }
+        if x >= 1. {
+            // x - x0 is exact, x0 = 1.4616321449683623 is the positive zero
+            let th = dx - f64::from_bits(DIGAMMA_ROOT[0]);
+            if th.abs() < 0.015625 {
+                // digamma(x0 + t) = t * q(t) to keep relative accuracy around the zero
+                let t = th - f64::from_bits(DIGAMMA_ROOT[1]);
+                let r = t * lgamma_polyf(t, &DIGAMMA_ROOT_POLY);
+                return (r, r.abs() * ERR_REL);
+            }
+            let (c, t, _) = digamma_row(dx);
+            return (lgamma_polyf(t, c), ERR_ABS);
+        }
+        // digamma(x) = digamma(1 + x) - 1/x
+        let i = (dx * 16. + 0.5) as usize;
+        let t = dx - i as f64 * 0.0625;
+        let y = 1. / dx;
+        let r = lgamma_polyf(t, &DIGAMMA_POLY[i]) - y;
+        return (r, f_fmla(y, ERR_REL, ERR_ABS));
+    }
+    // reflection: digamma(-a) = digamma(1 + a) + pi * cot(pi * a)
+    const PI: f64 = f64::from_bits(0x400921fb54442d18);
+    let c = PI * cotpif_core(ax);
+    let b = if ax < 15. {
+        let (c, t, _) = digamma_row_1p(ax);
+        lgamma_polyf(t, c)
+    } else {
+        digamma_asymptoticf(ax, 0.5)
+    };
+    let ac = f64::from_bits(c.to_bits() & 0x7fff_ffff_ffff_ffff);
+    (b + c, f_fmla(ac + b.abs(), ERR_REL, ERR_ABS))
+}
+
+#[cold]
+#[inline(never)]
+fn digammaf_accurate(x: f32) -> f32 {
+    let (v, rem) = digamma_core(x as f64);
+    round_f64_to_f32(v, rem)
 }
 
 /// Computes digamma(x)
+///
+/// ulp 0.5
 pub fn f_digammaf(x: f32) -> f32 {
-    let xb = x.to_bits();
+    let ax = x.to_bits() << 1;
     // filter out exceptional cases
-    if xb >= 0xffu32 << 23 || xb == 0 {
-        if x.is_infinite() {
-            return if x.is_sign_negative() {
-                f32::NAN
-            } else {
-                f32::INFINITY
-            };
+    if ax >= 0xffu32 << 24 || ax == 0 {
+        if ax == 0 {
+            // digamma(x) ~ -1/x
+            return f32::NEG_INFINITY.copysign(-x);
         }
         if x.is_nan() {
-            return f32::NAN;
+            return x + x;
         }
-        if xb == 0 {
-            return f32::INFINITY;
-        }
+        return if x.is_sign_negative() { f32::NAN } else { x };
     }
-
-    let ax = x.to_bits() & 0x7fff_ffff;
-
-    if ax <= 0x32abcc77u32 {
-        // |x| < 2e-8
-        // digamma near where x -> 1 ~ Digamma[x] = -euler + O(x)
-        // considering identity Digamma[x+1] = Digamma[x] + 1/x,
-        // hence x < ulp(1) then x+1 ~= 1 that gives
-        // Digamma[x] = Digamma[x+1] - 1/x = -euler - 1/x
-        const EULER: f64 = f64::from_bits(0x3fe2788cfc6fb619);
-        return (-EULER - 1. / x as f64) as f32;
-    } else if ax <= 0x377ba882u32 {
-        // |x| <= 0.000015
-        // Laurent series of digamma(x)
-        // Generated by SageMath:
-        // from mpmath import mp
-        // mp.prec = 150
-        // R = RealField(150)
-        // var('x')
-        // def laurent_terms(x, N):
-        //     S = 0
-        //     S += -1/x - R(mp.euler)
-        //     S1 = 0
-        //     for k in range(1, N+1):
-        //         zet = R(mp.zeta(k + 1))
-        //         term = zet*(-x)**k
-        //         S1 += term
-        //     return S - S1
-        //
-        // terms = laurent_terms(x, 4)
-        //
-        // coeffs = [RealField(150)(terms.coefficient(x, n)) for n in range(0, terms.degree(x)+1, 1)]
-        // for k in range(1, 13):
-        //     c = terms.coefficient(x, k)  # coefficient of x^(-k)
-        //     if c == 0:
-        //         continue
-        //     print("f64::from_bits(" + double_to_hex(c) + "),")
-        const EULER: f64 = f64::from_bits(0x3fe2788cfc6fb619);
-        let dx = x as f64;
-        let start = -1. / dx;
-        let neg_dx = -dx;
-        let z = f_polyeval4(
-            neg_dx,
-            f64::from_bits(0x3ffa51a6625307d3),
-            f64::from_bits(0xbff33ba004f00621),
-            f64::from_bits(0x3ff151322ac7d848),
-            f64::from_bits(0xbff097418eca7cce),
-        );
-        let r = f_fmla(z, dx, -EULER) + start;
-        return r as f32;
+    if x < 0. && x.cpu_floor() == x {
+        // poles at negative integers
+        return f32::NAN;
     }
-
-    let mut dx = x as f64;
-    let mut result: f64 = 0.;
-    if x < 0. {
-        // at negative integers it's inf
-        if is_integerf(x) {
-            return f32::NAN;
-        }
-
-        // reflection Gamma(1-x) + Gamma(x) = Pi/tan(PI*x)
-        const PI: f64 = f64::from_bits(0x400921fb54442d18);
-        let cot_x_angle = -dx;
-        dx = 1. - dx;
-        result = PI * cotpif_core(cot_x_angle);
+    let (r, err) = digammaf_fast(x);
+    let lb = (r - err) as f32;
+    let ub = (r + err) as f32;
+    if lb == ub {
+        return lb;
     }
-    let approx = approx_digamma(dx);
-    result += approx;
-    result as f32
+    digammaf_accurate(x)
 }
 
 #[cfg(test)]
@@ -407,10 +159,24 @@ mod tests {
         assert_eq!(f_digammaf(-96.353516), 6.1304626);
         assert_eq!(f_digammaf(-31.06964), 17.582127);
         assert_eq!(f_digammaf(-0.000000000000001191123), 839543830000000.);
+        assert_eq!(f_digammaf(1.4616321325302124), -1.2036052e-8);
         assert_eq!(f_digammaf(f32::INFINITY), f32::INFINITY);
-        assert_eq!(f_digammaf(0.), f32::INFINITY);
+        assert_eq!(f_digammaf(0.), f32::NEG_INFINITY);
         assert_eq!(f_digammaf(-0.), f32::INFINITY);
         assert!(f_digammaf(f32::NEG_INFINITY).is_nan());
+        assert!(f_digammaf(-7.).is_nan());
         assert!(f_digammaf(f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn test_digammaf_rounding() {
+        // inputs misrounded by the previous implementation
+        assert_eq!(f_digammaf(3.9592367e-1), -2.5913117e0);
+        assert_eq!(f_digammaf(1.2783784e23), 5.320505e1);
+        assert_eq!(f_digammaf(-6.1763377e-15), 1.6190824e14);
+        assert_eq!(f_digammaf(-7.72409e-5), 1.2945932e4);
+        assert_eq!(f_digammaf(-1.5734985e0), -1.422645e-7);
+        assert_eq!(f_digammaf(-6.6795906e1), -6.6815478e-9);
+        assert_eq!(f_digammaf(-5.3131577e3), 1.4391036e1);
     }
 }

@@ -40,8 +40,8 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         b.iter(|| {
             for i in 1..1000 {
                 black_box(pxfm::f_cathetusf(
-                    black_box(i as f32 / 1000.0),
                     black_box(i as f32 / 324.),
+                    black_box(i as f32 / 1000.0),
                 ));
             }
         })
@@ -84,8 +84,8 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         b.iter(|| {
             for i in 1..1000 {
                 black_box(pxfm::f_cathetus(
-                    black_box(i as f64 / 1000.0),
                     black_box(i as f64 / 324.),
+                    black_box(i as f64 / 1000.0),
                 ));
             }
         })

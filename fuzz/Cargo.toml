@@ -16,6 +16,7 @@ num-complex = "0.4.6"
 
 [dependencies.pxfm]
 path = ".."
+features = ["gamma", "bessel", "erf"]
 
 [[bin]]
 name = "math"

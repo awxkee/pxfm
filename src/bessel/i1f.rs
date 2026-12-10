@@ -26,6 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bessel::f32_rounding::round_f32_or;
+use crate::bessel::i1::f_i1;
 use crate::bessel::j0f::j1f_rsqrt;
 use crate::common::f_fmla;
 use crate::exponents::core_expf;
@@ -40,7 +42,7 @@ pub fn f_i1f(x: f32) -> f32 {
         // |x| == 0, |x| == inf, |x| == NaN
         if ux == 0 {
             // |x| == 0
-            return 0.;
+            return x;
         }
         if x.is_infinite() {
             return if x.is_sign_positive() {
@@ -72,9 +74,14 @@ pub fn f_i1f(x: f32) -> f32 {
         if xb <= 0x34000000u32 {
             // |x| <= f32::EPSILON
             // taylor series for I1(x) ~ x/2 + O(x^3)
-            return x * 0.5;
+            // x/2 is exact in f64; |I1(x)| > |x|/2 so a f32 tie must round away
+            // from zero, which the 2^-50 relative nudge does without crossing
+            // any other rounding boundary.
+            let h = x as f64 * 0.5;
+            return f_fmla(h, f64::from_bits(0x3cd0000000000000), h) as f32;
         }
-        return i1f_small(f32::from_bits(xb), sign_scale) as f32;
+        let ax = f32::from_bits(xb);
+        return round_f32_or(i1f_small(ax, sign_scale), x, i1f_exact);
     }
 
     i1f_asympt(f32::from_bits(xb), sign_scale)
@@ -189,7 +196,17 @@ fn i1f_asympt(x: f32, sign_scale: f64) -> f32 {
     let z = p_num / p_den;
     let e = core_expf(x);
     let r_sqrt = j1f_rsqrt(dx);
-    (z * r_sqrt * e * sign_scale) as f32
+    round_f32_or(
+        z * r_sqrt * e * sign_scale,
+        f32::copysign(x, sign_scale as f32),
+        i1f_exact,
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn i1f_exact(x: f32) -> f32 {
+    f_i1(x as f64) as f32
 }
 
 #[cfg(test)]

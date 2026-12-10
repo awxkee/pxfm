@@ -26,10 +26,10 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{is_integerf, is_odd_integerf};
+use crate::common::f_fmla;
+use crate::common::is_odd_integerf;
 use crate::polyeval::f_polyeval5;
-use crate::sin_cosf::argument_reduction_pi::ArgumentReducerPi;
-use crate::sin_cosf::sincosf_eval::{cospif_eval, sinpif_eval};
+use crate::sin_cosf::sincosf_eval::sincospif_eval;
 
 #[inline(always)]
 fn cospif_gen_impl(x: f32) -> f32 {
@@ -60,7 +60,6 @@ fn cospif_gen_impl(x: f32) -> f32 {
                 target_arch = "aarch64"
             )))]
             {
-                use crate::common::f_fmla;
                 return f_fmla(xd, f64::from_bits(0xbe60000000000000), 1.) as f32;
             }
         }
@@ -86,7 +85,7 @@ fn cospif_gen_impl(x: f32) -> f32 {
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
-    if x_abs >= 0x4b00_0000u32 || is_integerf(x) {
+    if x_abs >= 0x4b00_0000u32 {
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
@@ -97,17 +96,24 @@ fn cospif_gen_impl(x: f32) -> f32 {
         return 1.;
     }
 
-    // We're computing cos(y) after argument reduction then return valid value
-    // based on quadrant
-    let reducer = ArgumentReducerPi { x: x as f64 };
-    let (y, k) = reducer.reduce_0p25();
-    // Decide based on quadrant what kernel function to use
-    (match k & 3 {
-        0 => cospif_eval(y),
-        1 => sinpif_eval(0.0 - y), // A half-integer maps to +0.
-        2 => -cospif_eval(y),
-        _ => sinpif_eval(y),
-    }) as f32
+    // Smaller integers and half-integers need no special handling: then y = 0,
+    // sin_y = cosm1_y = 0 and the formula below gives exactly cos(k*pi/32),
+    // which is +-1 for integers and +0 for half-integers.
+
+    // Formula:
+    //   cos(x*pi) = cos((k + y)*pi/32)
+    //             = cos(y*pi/32) * cos(k*pi/32) - sin(y*pi/32) * sin(k*pi/32)
+    // where k = round(32 * x), y = 32 * x - k, both computed exactly.
+    // The same branchless kernel is used in `f_sincospif`: there is no data
+    // dependent branch on the quadrant.
+    let rs = sincospif_eval(xd);
+    // sin_y * sin_k is evaluated as (y * sin_k) * sin_p: y is known long before
+    // the polynomial sin_p, so this takes one multiplication off the critical path.
+    f_fmla(
+        rs.y * rs.sin_k,
+        -rs.sin_p,
+        f_fmla(rs.cosm1_y, rs.cos_k, rs.cos_k),
+    ) as f32
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -146,30 +152,34 @@ unsafe fn cospif_fma_impl(x: f32) -> f32 {
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
-    if x_abs >= 0x4b00_0000u32 || x.round_ties_even() == x {
+    if x_abs >= 0x4b00_0000u32 {
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
         if x_abs < 0x4b80_0000u32 {
             static CF: [f32; 2] = [1., -1.];
-            let is_odd_integer = is_odd_integerf(x);
-            return CF[is_odd_integer as usize];
+            return CF[is_odd_integerf(x) as usize];
         }
         return 1.;
     }
 
-    // We're computing cos(y) after argument reduction then return valid value
-    // based on quadrant
-    let reducer = ArgumentReducerPi { x: x as f64 };
-    let (y, k) = reducer.reduce_0p25_fma();
-    // Decide based on quadrant what kernel function to use
-    use crate::sin_cosf::sincosf_eval::{cospif_eval_fma, sinpif_eval_fma};
-    (match k & 3 {
-        0 => cospif_eval_fma(y),
-        1 => sinpif_eval_fma(0.0 - y), // A half-integer maps to +0.
-        2 => -cospif_eval_fma(y),
-        _ => sinpif_eval_fma(y),
-    }) as f32
+    // Smaller integers and half-integers need no special handling: then y = 0,
+    // sin_y = cosm1_y = 0 and the formula below gives exactly cos(k*pi/32),
+    // which is +-1 for integers and +0 for half-integers.
+
+    // Formula:
+    //   cos(x*pi) = cos((k + y)*pi/32)
+    //             = cos(y*pi/32) * cos(k*pi/32) - sin(y*pi/32) * sin(k*pi/32)
+    // where k = round(32 * x), y = 32 * x - k, both computed exactly.
+    use crate::sin_cosf::sincosf_eval::sincospif_eval_fma;
+    let rs = sincospif_eval_fma(xd);
+    // sin_y * sin_k is evaluated as (y * sin_k) * sin_p: y is known long before
+    // the polynomial sin_p, so this takes one multiplication off the critical path.
+    f64::mul_add(
+        rs.y * rs.sin_k,
+        -rs.sin_p,
+        f64::mul_add(rs.cosm1_y, rs.cos_k, rs.cos_k),
+    ) as f32
 }
 
 /// Computes cos(PI*x)
@@ -205,6 +215,13 @@ mod tests {
     #[test]
     fn test_f_cospif() {
         assert_eq!(f_cospif(1.), -1.);
+        // hard-to-round case, 2^-27 ULP away from a rounding boundary
+        assert_eq!(
+            f_cospif(f32::from_bits(0x3ef11467)).to_bits(),
+            0x3dbb3b76u32
+        );
+        assert_eq!(f_cospif(8388607.), -1.);
+        assert_eq!(f_cospif(8388606.5).to_bits(), 0);
         assert_eq!(f_cospif(-3.5).to_bits(), 0);
         assert_eq!(f_cospif(-2.5).to_bits(), 0);
         assert_eq!(f_cospif(0.5).to_bits(), 0);

@@ -300,10 +300,7 @@ pub(crate) fn j0_maclaurin_series_hard(x: f64) -> f64 {
     let dx = DyadicFloat128::new_from_f64(x);
     let x2 = dx * dx;
 
-    let mut p = P[11];
-    for i in (0..11).rev() {
-        p = x2 * p + P[i];
-    }
+    let p = DyadicFloat128::horner(x2, &P[..12]);
 
     p.fast_as_f64()
 }
@@ -379,13 +376,9 @@ pub(crate) fn j0_small_argument_fast(x: f64) -> f64 {
         f64::from_bits(c[23].1),
     );
 
-    let mut z = DoubleDouble::mul_f64_add(r, p, DoubleDouble::from_bit_pair(c[4]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[3]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[2]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[1]));
-    z = DoubleDouble::mul_add(z, r, DoubleDouble::from_bit_pair(c[0]));
+    let [z] = DoubleDouble::horner_pairs_px_from(r, [p], [&c[..=4]]);
     let err = f_fmla(
-        z.hi,
+        z.hi.abs(),
         f64::from_bits(0x3c70000000000000), // 2^-56
         f64::from_bits(0x3bf0000000000000), // 2^-64
     );
@@ -436,7 +429,7 @@ fn j0_small_argument_dd(r: DoubleDouble, c0: &[(u64, u64); 24]) -> f64 {
 
     let p = DoubleDouble::from_exact_add(p_e.hi, p_e.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3c10000000000000), // 2^-62
         f64::from_bits(0x3a90000000000000), // 2^-86
     );
@@ -498,10 +491,13 @@ pub(crate) fn j0_asympt_fast(x: f64) -> f64 {
     let scale = DoubleDouble::quick_mult(SQRT_2_OVER_PI, r_sqrt);
     let p = DoubleDouble::quick_mult(scale, z0);
 
+    // Measured against MPFR from the smallest arguments of this expansion up
+    // to 2^1000: below 2^-67 relative, and next to zeros below 2^-76 of the
+    // amplitude sqrt(2/(pi x)), which `scale` holds.
     let err = f_fmla(
-        p.hi,
-        f64::from_bits(0x3be0000000000000), // 2^-65
-        f64::from_bits(0x3a60000000000000), // 2^-89
+        p.hi.abs(),
+        f64::from_bits(0x3be0000000000000),            // 2^-65
+        scale.hi * f64::from_bits(0x3b70000000000000), // 2^-72
     );
     let ub = p.hi + (p.lo + err);
     let lb = p.hi + (p.lo - err);
@@ -546,7 +542,7 @@ pub(crate) fn j0_asympt(
 
     let p = DoubleDouble::from_exact_add(r.hi, r.lo);
     let err = f_fmla(
-        p.hi,
+        p.hi.abs(),
         f64::from_bits(0x3bd0000000000000), // 2^-66
         f64::from_bits(0x39e0000000000000), // 2^-97
     );
@@ -604,6 +600,19 @@ mod tests {
 
     #[test]
     fn test_j0() {
+        // Results next to zeros, once misrounded by the fast asymptotic step
+        assert_eq!(
+            f_j0(f64::from_bits(0xc06e23c4a7adcba0)),
+            f64::from_bits(0xbe6ffc965df95fb0)
+        );
+        assert_eq!(
+            f_j0(f64::from_bits(0x40575dad8e702323)),
+            f64::from_bits(0xbe70652ada766c93)
+        );
+        assert_eq!(
+            f_j0(f64::from_bits(0x4059b8db22dd878d)),
+            f64::from_bits(0xbe6ffe2a6c61b721)
+        );
         assert_eq!(f_j0(f64::EPSILON), 1.0);
         assert_eq!(f_j0(-0.000000000000000000000532), 1.0);
         assert_eq!(f_j0(0.0000000000000000000532), 1.0);

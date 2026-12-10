@@ -200,19 +200,29 @@ fn q_1<B: ExpfBackend>(dz: DoubleDouble, backend: &B) -> DoubleDouble {
     p0
 }
 
+/* LOG2H + LOG2L approximates log(2)/2^12 */
+const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
+const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
+
+/// Returns a double-double approximation of exp(x) for x = hi + lo.
 #[inline(always)]
-fn exp1<B: ExpfBackend>(x: DoubleDouble, backend: &B) -> DoubleDouble {
+pub(crate) fn exp1<B: ExpfBackend>(x: DoubleDouble, backend: &B) -> DoubleDouble {
     const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe); /* |INVLOG2-2^12/log(2)| < 2^-43.4 */
     let k = backend.round_ties_even(x.hi * INVLOG2);
 
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
     const LOG2DD: DoubleDouble = DoubleDouble::new(LOG2L, LOG2H);
     let zk = backend.quick_mult_f64(LOG2DD, k);
 
     let mut yz = DoubleDouble::from_exact_add(x.hi - zk.hi, x.lo);
     yz.lo -= zk.lo;
 
+    exp1_reduced(yz, k, backend)
+}
+
+/// Returns a double-double approximation of 2^(k/2^12) * exp(yz),
+/// for integer k with |k| <= 2^22 and |yz.hi| < 0.000130273, |yz.lo| < 2^-42.6.
+#[inline(always)]
+fn exp1_reduced<B: ExpfBackend>(yz: DoubleDouble, k: f64, backend: &B) -> DoubleDouble {
     let ik: i64 = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
     let im: i64 = (ik >> 12).wrapping_add(0x3ff);
     let i2: i64 = (ik >> 6) & 0x3f;
@@ -244,22 +254,25 @@ fn exp2m1_fast<B: ExpfBackend>(x: f64, tiny: bool, backend: &B) -> Exp2m1 {
     if tiny {
         return exp2m1_fast_tiny(x, backend);
     }
-    /* now -54 < x < -0.125 or 0.125 < x < 1024: we approximate exp(x*log(2))
-    and subtract 1 */
-    let mut v = backend.exact_mult(LN2H, x);
-    v.lo = backend.fma(x, LN2L, v.lo);
-    /*
-    The a_mul() call is exact, and the error of the fma() is bounded by
-     ulp(l).
-     We have |t| <= ulp(h) <= ulp(LN2H*1024) = 2^-43,
-     |t+x*LN2L| <= 2^-43 * 1024*LN2L < 2^-42.7,
-     thus |l| <= |t| + |x*LN2L| + ulp(t+x*LN2L)
-              <= 2^-42.7 + 2^-95 <= 2^-42.6, and ulp(l) <= 2^-95.
-     Thus:
-     |h + l - x*log(2)| <= |h + l - x*(LN2H+LN2L)| + |x|*|LN2H+LN2L-log(2)|
-                        <= 2^-95 + 1024*2^-110.4 < 2^-94.9 */
+    /* now -54 < x < -0.125 or 0.125 < x < 1024: we approximate 2^x and subtract 1.
+    Write x = k/2^12 + z/2^12 with k integer and |z| <= 1/2, so that
+    2^x = 2^(k/2^12) * exp(z*log(2)/2^12).
+    sx = 2^12*x is exact (power-of-two scaling, no underflow since |x| > 0.125),
+    and z = sx - k is exact (|sx - k| <= 1/2 and Sterbenz lemma for k != 0).
+    This replaces the reduction exp1() does from a double-double approximation of
+    x*log(2): here the reduced argument is z*(LOG2H+LOG2L) with
+    |z*(LOG2H+LOG2L) - z*log(2)/2^12| < 2^-1 * 2^-122.4 and the fma() error
+    bounded by ulp(r.lo) <= 2^-119, i.e. a smaller error than the input error
+    2^-94.9 of exp1() alone, the rest of the computation being the same.
+    We have |r.hi| <= 2^-1*LOG2H*(1+2^-52) < 0.000130273 and |r.lo| < 2^-66,
+    as required by q_1(). */
+    let sx = x * f64::from_bits(0x40b0000000000000);
+    let k = backend.round_ties_even(sx);
+    let z = sx - k;
+    let mut r = backend.exact_mult(z, LOG2H);
+    r.lo = backend.fma(z, LOG2L, r.lo);
 
-    let mut p = exp1(v, backend);
+    let mut p = exp1_reduced(r, k, backend);
 
     let zf: DoubleDouble = if x >= 0. {
         // implies h >= 1 and the fast_two_sum pre-condition holds
@@ -285,7 +298,7 @@ fn exp2m1_fast<B: ExpfBackend>(x: f64, tiny: bool, backend: &B) -> Exp2m1 {
 // with |z| < 0.000130273 < 2^-12.88 and |zl| < 2^-42.6
 // (assuming x^y does not overflow or underflow)
 #[inline(always)]
-fn q_2<B: ExpfBackend>(dz: DoubleDouble, backend: &B) -> DoubleDouble {
+pub(crate) fn q_2<B: ExpfBackend>(dz: DoubleDouble, backend: &B) -> DoubleDouble {
     /* Let q[0]..q[7] be the coefficients of degree 0..7 of Q_2.
     The ulp of q[7]*z^7 is at most 2^-155, thus we can compute q[7]*z^7
     in double precision only.
