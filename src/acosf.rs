@@ -29,8 +29,45 @@
 use crate::common::f_fmla;
 use std::hint::black_box;
 
+/// asin(x) = x + x^3 * P(x^2) for |x| < 0.5, shared by asinf and acosf
+pub(crate) static ASINF_SMALL: [u64; 12] = [
+    0x3fc555555555529c,
+    0x3fb333333337e0dd,
+    0x3fa6db6db3b4465e,
+    0x3f9f1c72e13ac306,
+    0x3f96e89cebe06bc4,
+    0x3f91c6dcf5289094,
+    0x3f8c6dbbcc7c6315,
+    0x3f88f8dc2615e996,
+    0x3f7a5833b7bf15e8,
+    0x3f943f44ace1665c,
+    0xbf90fb17df881c73,
+    0x3fa07520c026b2d6,
+];
+
+/// asin(x) = pi/2 - sqrt(z) * P(z), z = 1 - |x|, for |x| >= 0.5, shared by asinf and acosf
+pub(crate) static ASINF_SQRT: [u64; 12] = [
+    0x3ff6a09e667f3bcb,
+    0x3fbe2b7dddff2db9,
+    0x3f9b27247ab42dbc,
+    0x3f802995cc4e0744,
+    0x3f65ffb0276ec8ea,
+    0x3f5033885a928dec,
+    0x3f3911f2be23f8c7,
+    0x3f24c3c55d2437fd,
+    0x3f0af477e1d7b461,
+    0x3f0abd6bdff67dcb,
+    0xbef1717e86d0fa28,
+    0x3ef6ff526de46023,
+];
+
 #[inline(always)]
-pub(crate) fn poly12<Q: Fn(f64, f64, f64) -> f64>(z: f64, c: [u64; 12], fma: &Q) -> f64 {
+pub(crate) fn poly12<Q: Fn(f64, f64, f64) -> f64>(z: f64, c: &'static [u64; 12], fma: &Q) -> f64 {
+    // On aarch64 the coefficients are read through black_box so that they are
+    // loaded from memory (ldp, two at a time): otherwise each one is built from
+    // four mov/movk and an fmov.
+    #[cfg(target_arch = "aarch64")]
+    let c = std::hint::black_box(c);
     let z2 = z * z;
     let z4 = z2 * z2;
     let mut c0 = fma(z, f64::from_bits(c[1]), f64::from_bits(c[0]));
@@ -68,80 +105,20 @@ fn acosf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     const PI2: f64 = f64::from_bits(0x3ff921fb54442d18);
     const O: [f64; 2] = [0., f64::from_bits(0x400921fb54442d18)];
     let xs = x as f64;
-    let mut r: f64;
     let t = x.to_bits();
     let ax = t.wrapping_shl(1);
     if ax >= 0x7f << 24 {
         return as_special(x);
     }
-    if ax < 0x7ec2a1dcu32 {
-        // |x| < 0.880141
-        const B: [u64; 16] = [
-            0x3fefffffffd9ccb8,
-            0x3fc5555c94838007,
-            0x3fb32ded4b7c20fa,
-            0x3fa8566df703309e,
-            0xbf9980c959bec9a3,
-            0x3fe56fbb04998344,
-            0xc01403d8e4c49f52,
-            0x403b06c3e9f311ea,
-            0xc059ea97c4e2c21f,
-            0x407200b8261cc61b,
-            0xc082274c2799a5c7,
-            0x408a558a59cc19d3,
-            0xc08aca4b6a529ff0,
-            0x408228744703f813,
-            0xc06d7dbb0b322228,
-            0x4045c2018c0c0105,
-        ];
-        /* avoid spurious underflow */
-        if ax < 0x40000000u32 {
-            // |x| < 2^-63
-            return PI2 as f32;
-        }
-        let z = xs;
-        let z2 = z * z;
-
-        let w0 = fma(z2, f64::from_bits(B[1]), f64::from_bits(B[0]));
-        let w1 = fma(z2, f64::from_bits(B[3]), f64::from_bits(B[2]));
-        let w2 = fma(z2, f64::from_bits(B[5]), f64::from_bits(B[4]));
-        let w3 = fma(z2, f64::from_bits(B[7]), f64::from_bits(B[6]));
-        let w4 = fma(z2, f64::from_bits(B[9]), f64::from_bits(B[8]));
-        let w5 = fma(z2, f64::from_bits(B[11]), f64::from_bits(B[10]));
-        let w6 = fma(z2, f64::from_bits(B[13]), f64::from_bits(B[12]));
-        let w7 = fma(z2, f64::from_bits(B[15]), f64::from_bits(B[14]));
-
-        let z4 = z2 * z2;
-        let z8 = z4 * z4;
-        let z16 = z8 * z8;
-
-        r = z
-            * ((fma(z4, w1, w0) + z8 * fma(z4, w3, w2))
-                + z16 * (fma(z4, w5, w4) + z8 * fma(z4, w7, w6)));
-
-        let ub = f64::from_bits(0x3ff921fb54574191) - r;
-        let lb = f64::from_bits(0x3ff921fb543118a0) - r;
-        // Ziv's accuracy test
-        if ub == lb {
-            return ub as f32;
-        }
+    /* avoid spurious underflow */
+    if ax < 0x40000000u32 {
+        return PI2 as f32;
     }
-    // accurate path
-    if ax < (0x7eu32 << 24) {
-        const C: [u64; 12] = [
-            0x3fc555555555529c,
-            0x3fb333333337e0dd,
-            0x3fa6db6db3b4465e,
-            0x3f9f1c72e13ac306,
-            0x3f96e89cebe06bc4,
-            0x3f91c6dcf5289094,
-            0x3f8c6dbbcc7c6315,
-            0x3f88f8dc2615e996,
-            0x3f7a5833b7bf15e8,
-            0x3f943f44ace1665c,
-            0xbf90fb17df881c73,
-            0x3fa07520c026b2d6,
-        ];
+    // |x| < 0.5: pi/2 - x - x^3 P(x^2) alone is correctly rounded here (checked on
+    // all inputs, with and without FMA), so the former first stage (a
+    // 16-coefficient polynomial with a rounding test, falling back to this)
+    // only cost time.
+    let r = if ax < (0x7eu32 << 24) {
         if t == 0x328885a3u32 {
             return black_box(f64::from_bits(0x3ff921fb60000000) as f32)
                 + black_box(f64::from_bits(0x3e60000000000000) as f32);
@@ -151,27 +128,17 @@ fn acosf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
                 + black_box(f64::from_bits(0x3e60000000000000) as f32);
         }
         let x2 = xs * xs;
-        r = fma(-(xs * x2), poly12(x2, C, &fma), PI2 - xs);
+        fma(-(xs * x2), poly12(x2, &ASINF_SMALL, &fma), PI2 - xs)
     } else {
-        const C: [u64; 12] = [
-            0x3ff6a09e667f3bcb,
-            0x3fbe2b7dddff2db9,
-            0x3f9b27247ab42dbc,
-            0x3f802995cc4e0744,
-            0x3f65ffb0276ec8ea,
-            0x3f5033885a928dec,
-            0x3f3911f2be23f8c7,
-            0x3f24c3c55d2437fd,
-            0x3f0af477e1d7b461,
-            0x3f0abd6bdff67dcb,
-            0xbef1717e86d0fa28,
-            0x3ef6ff526de46023,
-        ];
         let bx = xs.abs();
         let z = 1.0 - bx;
         let s = f64::copysign(z.sqrt(), xs);
-        r = fma(s, poly12(z, C, &fma), O[t.wrapping_shr(31) as usize]);
-    }
+        fma(
+            s,
+            poly12(z, &ASINF_SQRT, &fma),
+            O[t.wrapping_shr(31) as usize],
+        )
+    };
     r as f32
 }
 

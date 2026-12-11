@@ -55,10 +55,7 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
         return f_fmlaf(-f64::from_bits(0x3fd5555560000000) as f32 * x, x * x, x);
     }
     /* now |x| >= 0.00012207 */
-    let mut z = x as f64;
-    if gt {
-        z = 1.0 / z;
-    } /* gt is non-zero for |x| >= 1 */
+    let z = x as f64;
     let z2 = z * z;
     let z4 = z2 * z2;
     let z8 = z4 * z4;
@@ -70,43 +67,106 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
        0.330005 to avoid an exceptional case for |x| = 0.069052
        and rounding to nearest.
     */
-    const CN: [u64; 7] = [
-        0x3fd51eccde075d67,
-        0x3fea76bb5637f2f2,
-        0x3fe81e0eed20de88,
-        0x3fd376c8ca67d11d,
-        0x3faaec7b69202ac6,
-        0x3f69561899acc73e,
-        0x3efbf9fa5b67e600,
+    // Numerator and denominator coefficients, interleaved. For |x| >= 1,
+    // atan(1/x) = (1/x) N(1/x^2) / D(1/x^2) = N'(x^2) / (x D'(x^2)), where N'
+    // and D' have the coefficients of N and D in reverse order, so the same
+    // evaluation with the reversed table needs no division for 1/x.
+    // On aarch64 the table is read through black_box so that it is loaded
+    // from memory (ldp): otherwise each coefficient is built from four
+    // mov/movk and an fmov.
+    static C: [[u64; 14]; 2] = [
+        [
+            0x3fd51eccde075d67, // CN[0]
+            0x3fd51eccde075d66, // CD[0]
+            0x3fea76bb5637f2f2, // CN[1]
+            0x3fedfbdd7b392d28, // CD[1]
+            0x3fe81e0eed20de88, // CN[2]
+            0x3ff0000000000000, // CD[2]
+            0x3fd376c8ca67d11d, // CN[3]
+            0x3fdfd22bf0e89b54, // CD[3]
+            0x3faaec7b69202ac6, // CN[4]
+            0x3fbd91ff8b576282, // CD[4]
+            0x3f69561899acc73e, // CN[5]
+            0x3f8653ea99fc9bb0, // CD[5]
+            0x3efbf9fa5b67e600, // CN[6]
+            0x3f31e7fcc202340a, // CD[6]
+        ],
+        [
+            0x3efbf9fa5b67e600, // CN[6]
+            0x3f31e7fcc202340a, // CD[6]
+            0x3f69561899acc73e, // CN[5]
+            0x3f8653ea99fc9bb0, // CD[5]
+            0x3faaec7b69202ac6, // CN[4]
+            0x3fbd91ff8b576282, // CD[4]
+            0x3fd376c8ca67d11d, // CN[3]
+            0x3fdfd22bf0e89b54, // CD[3]
+            0x3fe81e0eed20de88, // CN[2]
+            0x3ff0000000000000, // CD[2]
+            0x3fea76bb5637f2f2, // CN[1]
+            0x3fedfbdd7b392d28, // CD[1]
+            0x3fd51eccde075d67, // CN[0]
+            0x3fd51eccde075d66, // CD[0]
+        ],
     ];
-    const CD: [u64; 7] = [
-        0x3fd51eccde075d66,
-        0x3fedfbdd7b392d28,
-        0x3ff0000000000000,
-        0x3fdfd22bf0e89b54,
-        0x3fbd91ff8b576282,
-        0x3f8653ea99fc9bb0,
-        0x3f31e7fcc202340a,
-    ];
-    let mut cn0 = fma(z2, f64::from_bits(CN[1]), f64::from_bits(CN[0]));
-    let cn2 = fma(z2, f64::from_bits(CN[3]), f64::from_bits(CN[2]));
-    let mut cn4 = fma(z2, f64::from_bits(CN[5]), f64::from_bits(CN[4]));
-    let cn6 = f64::from_bits(CN[6]);
-    cn0 = fma(z4, cn2, cn0);
-    cn4 = fma(z4, cn6, cn4);
-    cn0 = fma(z8, cn4, cn0);
-    cn0 *= z;
-    let mut cd0 = fma(z2, f64::from_bits(CD[1]), f64::from_bits(CD[0]));
-    let cd2 = fma(z2, f64::from_bits(CD[3]), f64::from_bits(CD[2]));
-    let mut cd4 = fma(z2, f64::from_bits(CD[5]), f64::from_bits(CD[4]));
-    let cd6 = f64::from_bits(CD[6]);
-    cd0 = fma(z4, cd2, cd0);
-    cd4 = fma(z4, cd6, cd4);
-    cd0 = fma(z8, cd4, cd0);
-    let r = cn0 / cd0;
-    if !gt {
-        return r as f32;
-    } /* for |x| < 1, (float) r is correctly rounded */
+    // On aarch64: one table load, selected by gt, and no branch. Elsewhere a
+    // branch with fixed tables, so that the coefficient loads do not wait
+    // for x. Multiplying by 1 is exact.
+    #[cfg(target_arch = "aarch64")]
+    let r = {
+        let c = std::hint::black_box(&C[gt as usize]);
+        let cn = |i: usize| f64::from_bits(c[2 * i]);
+        let cd = |i: usize| f64::from_bits(c[2 * i + 1]);
+        let mut cn0 = fma(z2, cn(1), cn(0));
+        let cn2 = fma(z2, cn(3), cn(2));
+        let mut cn4 = fma(z2, cn(5), cn(4));
+        let cn6 = cn(6);
+        cn0 = fma(z4, cn2, cn0);
+        cn4 = fma(z4, cn6, cn4);
+        cn0 = fma(z8, cn4, cn0);
+        let mut cd0 = fma(z2, cd(1), cd(0));
+        let cd2 = fma(z2, cd(3), cd(2));
+        let mut cd4 = fma(z2, cd(5), cd(4));
+        let cd6 = cd(6);
+        cd0 = fma(z4, cd2, cd0);
+        cd4 = fma(z4, cd6, cd4);
+        cd0 = fma(z8, cd4, cd0);
+        // z N(z^2) / D(z^2) for |x| < 1, N'(z^2) / (z D'(z^2)) otherwise
+        // (multiplying by 1 is exact)
+        let (mn, md) = if gt { (1.0, z) } else { (z, 1.0) };
+        cn0 *= mn;
+        cd0 *= md;
+        cn0 / cd0
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let r = {
+        let ratio = |c: &[u64; 14], mn: f64, md: f64| -> f64 {
+            let cn = |i: usize| f64::from_bits(c[2 * i]);
+            let cd = |i: usize| f64::from_bits(c[2 * i + 1]);
+            let mut cn0 = fma(z2, cn(1), cn(0));
+            let cn2 = fma(z2, cn(3), cn(2));
+            let mut cn4 = fma(z2, cn(5), cn(4));
+            let cn6 = cn(6);
+            cn0 = fma(z4, cn2, cn0);
+            cn4 = fma(z4, cn6, cn4);
+            cn0 = fma(z8, cn4, cn0);
+            let mut cd0 = fma(z2, cd(1), cd(0));
+            let cd2 = fma(z2, cd(3), cd(2));
+            let mut cd4 = fma(z2, cd(5), cd(4));
+            let cd6 = cd(6);
+            cd0 = fma(z4, cd2, cd0);
+            cd4 = fma(z4, cd6, cd4);
+            cd0 = fma(z8, cd4, cd0);
+            (cn0 * mn) / (cd0 * md)
+        };
+        if gt {
+            ratio(&C[1], 1.0, z)
+        } else {
+            return ratio(&C[0], z, 1.0) as f32;
+        }
+    };
+    /* for |x| < 1, (float) r is correctly rounded; the reversed evaluation
+    for |x| >= 1 gives the same results as computing 1/x first (checked on
+    all inputs, with and without FMA) */
 
     const PI_OVER2_H: f64 = f64::from_bits(0x3ff9000000000000);
     const PI_OVER2_L: f64 = f64::from_bits(0x3f80fdaa22168c23);
@@ -116,7 +176,10 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     rounding upward.
     With sign(z)*PI - r, where PI is a double approximation of pi to nearest,
     it fails for x=0x1.ddf9f6p+0 and rounding upward. */
-    ((f64::copysign(PI_OVER2_L, z) - r) + f64::copysign(PI_OVER2_H, z)) as f32
+    let q = (f64::copysign(PI_OVER2_L, z) - r) + f64::copysign(PI_OVER2_H, z);
+    #[cfg(target_arch = "aarch64")]
+    let q = if gt { q } else { r };
+    q as f32
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

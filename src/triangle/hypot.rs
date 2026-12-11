@@ -186,10 +186,10 @@ fn hypot_hard(x: f64, y: f64) -> f64 {
     f64::from_bits(xi)
 }
 
-/// Computes hypot
-///
-/// Max ULP 0.5
-pub fn f_hypot(x: f64, y: f64) -> f64 {
+/// hypot for all inputs: special values, subnormals, scaling, and
+/// y/x < 2^-27.
+#[inline(never)]
+fn hypot_general(x: f64, y: f64) -> f64 {
     let xi = x.to_bits();
     let yi = y.to_bits();
     let emsk = 0x7ffu64 << 52;
@@ -276,6 +276,95 @@ pub fn f_hypot(x: f64, y: f64) -> f64 {
         return hypot_overflow();
     }
     f64::from_bits(thd)
+}
+
+/// Fast path: 2^-400 <= max(|x|,|y|) < 2^510 and min >= 2^-27 max, where
+/// nothing needs scaling. `exact_mult` returns a * b exactly, `dd_fma` is an
+/// exact fused multiply-add.
+#[inline(always)]
+fn hypot_gen_impl<M: Fn(f64, f64) -> DoubleDouble, F: Fn(f64, f64, f64) -> f64>(
+    x: f64,
+    y: f64,
+    exact_mult: M,
+    dd_fma: F,
+) -> f64 {
+    let ax = x.to_bits() & 0x7fff_ffff_ffff_ffff;
+    let ay = y.to_bits() & 0x7fff_ffff_ffff_ffff;
+    // On x86 a branch here is mispredicted for random operand order: integer
+    // max/min (cmov) and moves to the FP registers are cheaper.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let (ux, vx, u, v) = {
+        let (ux, vx) = (ax.max(ay), ax.min(ay));
+        (ux, vx, f64::from_bits(ux), f64::from_bits(vx))
+    };
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let (ux, vx, u, v) = if ax >= ay {
+        (ax, ay, x.abs(), y.abs())
+    } else {
+        (ay, ax, y.abs(), x.abs())
+    };
+    const LO: u64 = (1023 - 400) << 52; // 2^-400
+    const HI: u64 = (1023 + 510) << 52; // 2^510
+    // This also excludes Inf, NaN, zeros and subnormals: v >= 2^-427, so
+    // v^2 and its low part are normal, u^2 + v^2 < 2^1021 and 0.5/r2 is normal.
+    if ux.wrapping_sub(LO) < HI - LO && ux - vx <= (27u64 << 52) {
+        let x2 = exact_mult(u, u);
+        let y2 = exact_mult(v, v);
+        let r2 = x2.hi + y2.hi;
+        let ir2 = 0.5 / r2;
+        // x2.hi >= y2.hi: (x2.hi - r2) + y2.hi is the exact error of r2
+        let dr2 = ((x2.hi - r2) + y2.hi) + (x2.lo + y2.lo);
+        let th = r2.sqrt();
+        let rsqrt = th * ir2;
+        // th^2 - r2 is exact: the residual of a correctly rounded square root
+        let dz = dr2 - dd_fma(th, th, -r2);
+        let tl = rsqrt * dz;
+        // Error bound of th + tl, relative to th: r2 + dr2 = u^2 + v^2 up to
+        // 2^-104, so sqrt up to 2^-105; dz rounding 2^-105; tl = dz / (2 th)
+        // with three roundings and |tl| < 1.5 ulp(th), 2^-102.2; the Newton
+        // step drops (dz / th)^2 / 8 < 2^-105. In all < 2^-101.6 th.
+        let err = th * f64::from_bits(0x39b0000000000000); // 2^-100
+        let ub = th + (tl + err);
+        let lb = th + (tl - err);
+        if ub == lb {
+            return ub;
+        }
+    }
+    hypot_general(x, y)
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn hypot_fma_impl(x: f64, y: f64) -> f64 {
+    hypot_gen_impl(x, y, DoubleDouble::from_exact_mult_fma, f64::mul_add)
+}
+
+/// Computes hypot
+///
+/// Max ULP 0.5
+pub fn f_hypot(x: f64, y: f64) -> f64 {
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        hypot_gen_impl(x, y, DoubleDouble::from_exact_mult, dd_fmla)
+    }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f64, f64) -> f64> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                hypot_fma_impl
+            } else {
+                fn def_hypot(x: f64, y: f64) -> f64 {
+                    hypot_gen_impl(x, y, DoubleDouble::from_exact_mult, dd_fmla)
+                }
+                def_hypot
+            }
+        });
+        unsafe { q(x, y) }
+    }
 }
 
 #[cfg(test)]

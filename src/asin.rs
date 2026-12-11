@@ -393,7 +393,7 @@ pub fn f_asin(x: f64) -> f64 {
         let r_lo = r_lo * x_sign;
         let r_hi = r.hi * x_sign;
         r_upper = r_hi + (r_lo + err);
-        r_lower = r.hi + (r_lo - err);
+        r_lower = r_hi + (r_lo - err);
     }
 
     if r_upper == r_lower {

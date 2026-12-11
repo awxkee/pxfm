@@ -58,20 +58,15 @@ pub(crate) fn is_integerf(x: f32) -> bool {
 
 #[inline(always)]
 pub(crate) fn is_odd_integerf(x: f32) -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        (x as i32 & 1) != 0
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let x_u = x.to_bits();
-        let x_e = (x_u & EXP_MASK_F32) >> 23;
-        let lsb = (x_u | EXP_MASK_F32).trailing_zeros();
-        const E_BIAS: u32 = (1u32 << (8 - 1u32)) - 1u32;
+    // A conversion to an integer would saturate above 2^31 (to an odd
+    // value), so test the bit of weight 1 directly.
+    let x_u = x.to_bits();
+    let x_e = (x_u & EXP_MASK_F32) >> 23;
+    let lsb = (x_u | EXP_MASK_F32).trailing_zeros();
+    const E_BIAS: u32 = (1u32 << (8 - 1u32)) - 1u32;
 
-        const UNIT_EXPONENT: u32 = E_BIAS + 23;
-        x_e + lsb == UNIT_EXPONENT
-    }
+    const UNIT_EXPONENT: u32 = E_BIAS + 23;
+    x_e + lsb == UNIT_EXPONENT
 }
 
 #[inline(always)]
@@ -365,17 +360,17 @@ mod tests {
     use super::*;
     #[test]
     fn test_is_integer() {
-        assert_eq!(is_integer(5.), true);
-        assert_eq!(is_integer(6.), true);
-        assert_eq!(is_integer(6.01), false);
-        assert_eq!(is_odd_integer(5.), true);
-        assert_eq!(is_odd_integer(6.), false);
-        assert_eq!(is_odd_integer(6.01), false);
-        assert_eq!(is_integerf(5.), true);
-        assert_eq!(is_integerf(6.), true);
-        assert_eq!(is_integerf(6.01), false);
-        assert_eq!(is_odd_integerf(5.), true);
-        assert_eq!(is_odd_integerf(6.), false);
-        assert_eq!(is_odd_integerf(6.01), false);
+        assert!(is_integer(5.));
+        assert!(is_integer(6.));
+        assert!(!is_integer(6.01));
+        assert!(is_odd_integer(5.));
+        assert!(!is_odd_integer(6.));
+        assert!(!is_odd_integer(6.01));
+        assert!(is_integerf(5.));
+        assert!(is_integerf(6.));
+        assert!(!is_integerf(6.01));
+        assert!(is_odd_integerf(5.));
+        assert!(!is_odd_integerf(6.));
+        assert!(!is_odd_integerf(6.01));
     }
 }

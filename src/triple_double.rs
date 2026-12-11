@@ -299,12 +299,6 @@ impl TripleDouble {
     }
 
     #[inline]
-    pub(crate) fn from_full_exact_add(a: f64, b: f64) -> Self {
-        let DoubleDouble { hi: rh, lo: t1 } = add12(a, b);
-        TripleDouble::new(0., t1, rh).renormalize()
-    }
-
-    #[inline]
     pub(crate) fn renormalize(self) -> Self {
         /*
            double _t1h, _t1l, _t2l;

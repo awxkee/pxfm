@@ -222,36 +222,43 @@ fn atan2f_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32 {
         we get |z| > 2^-277 thus z2 > 2^-554, but z4 and z8 might underflow,
         which might give spurious underflow exceptions. */
 
-        const CN: [u64; 7] = [
+        // Numerator and denominator coefficients, interleaved. On aarch64 they
+        // are read through black_box so that they are loaded from memory:
+        // otherwise each one is built from four mov/movk and an fmov, ~20%
+        // slower on Apple M. x86 already loads them from memory.
+        static C: [u64; 14] = [
+            0x3ff0000000000000,
             0x3ff0000000000000,
             0x40040e0698f94c35,
-            0x400248c5da347f0d,
-            0x3fed873386572976,
-            0x3fc46fa40b20f1d0,
-            0x3f833f5e041eed0f,
-            0x3f1546bbf28667c5,
-        ];
-        const CD: [u64; 7] = [
-            0x3ff0000000000000,
             0x4006b8b143a3f6da,
+            0x400248c5da347f0d,
             0x4008421201d18ed5,
+            0x3fed873386572976,
             0x3ff8221d086914eb,
+            0x3fc46fa40b20f1d0,
             0x3fd670657e3a07ba,
+            0x3f833f5e041eed0f,
             0x3fa0f4951fd1e72d,
+            0x3f1546bbf28667c5,
             0x3f4b3874b8798286,
         ];
+        #[cfg(target_arch = "aarch64")]
+        let c = std::hint::black_box(&C);
+        #[cfg(not(target_arch = "aarch64"))]
+        let c = &C;
+        let c = |i: usize| f64::from_bits(c[i]);
 
-        let mut cn0 = fma(z2, f64::from_bits(CN[1]), f64::from_bits(CN[0]));
-        let cn2 = fma(z2, f64::from_bits(CN[3]), f64::from_bits(CN[2]));
-        let mut cn4 = fma(z2, f64::from_bits(CN[5]), f64::from_bits(CN[4]));
-        let cn6 = f64::from_bits(CN[6]);
+        let mut cn0 = fma(z2, c(2), c(0));
+        let cn2 = fma(z2, c(6), c(4));
+        let mut cn4 = fma(z2, c(10), c(8));
+        let cn6 = c(12);
         cn0 = fma(z4, cn2, cn0);
         cn4 = fma(z4, cn6, cn4);
         cn0 = fma(z8, cn4, cn0);
-        let mut cd0 = fma(z2, f64::from_bits(CD[1]), f64::from_bits(CD[0]));
-        let cd2 = fma(z2, f64::from_bits(CD[3]), f64::from_bits(CD[2]));
-        let mut cd4 = fma(z2, f64::from_bits(CD[5]), f64::from_bits(CD[4]));
-        let cd6 = f64::from_bits(CD[6]);
+        let mut cd0 = fma(z2, c(3), c(1));
+        let cd2 = fma(z2, c(7), c(5));
+        let mut cd4 = fma(z2, c(11), c(9));
+        let cd6 = c(13);
         cd0 = fma(z4, cd2, cd0);
         cd4 = fma(z4, cd6, cd4);
         cd0 = fma(z8, cd4, cd0);
@@ -278,7 +285,6 @@ unsafe fn atan2f_fma_impl(y: f32, x: f32) -> f32 {
 /// Computes atan2
 ///
 /// Max found ULP 0.49999842
-#[inline]
 pub fn f_atan2f(y: f32, x: f32) -> f32 {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {

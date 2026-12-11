@@ -29,12 +29,9 @@
 use crate::common::{dd_fmla, f_fmla};
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
-use crate::exponents::{EXP_REDUCE_T0, EXP_REDUCE_T1, ldexp};
-use crate::exponents::{EXPM1_T0, EXPM1_T1};
-use crate::polyeval::f_polyeval6;
+use crate::exponents::{EXP_REDUCE_T0, EXP_REDUCE_T1};
 use crate::pow_tables::{EXP_T1_2_DYADIC, EXP_T2_2_DYADIC, POW_INVERSE, POW_LOG_INV};
 use crate::rounding::CpuRound;
-use crate::rounding::CpuRoundTiesEven;
 
 #[inline(always)]
 pub(crate) fn log_poly_1(z: f64) -> DoubleDouble {
@@ -70,7 +67,7 @@ pub(crate) fn log_poly_1(z: f64) -> DoubleDouble {
    and  elog = 2^-67.0544 if 1/sqrt(2) < x < sqrt(2)
    (note that x cannot equal 1/sqrt(2) nor sqrt(2)).
 */
-#[inline]
+#[inline(always)]
 pub(crate) fn pow_log_1(x: f64) -> (DoubleDouble, bool) {
     /* for 181 <= i <= 362, r[i] = _INVERSE[i-181] is a 9-bit approximation of
     1/x[i], where i*2^-8 <= x[i] < (i+1)*2^-8.
@@ -168,9 +165,11 @@ fn exp_poly_1(z: f64) -> DoubleDouble {
         0x3fc5555555997996,
         0x3fa5555555849d8d,
     ];
-    let mut q = dd_fmla(f64::from_bits(Q_1[4]), z, f64::from_bits(Q_1[3]));
-    q = dd_fmla(q, z, f64::from_bits(Q_1[2]));
-    let h0 = dd_fmla(q, z, f64::from_bits(Q_1[1]));
+    // Plain multiply-adds without FMA: the extra product roundings add
+    // below 2^-79.7 to the relative error (see notes/pow_bounds.py).
+    let mut q = f_fmla(f64::from_bits(Q_1[4]), z, f64::from_bits(Q_1[3]));
+    q = f_fmla(q, z, f64::from_bits(Q_1[2]));
+    let h0 = f_fmla(q, z, f64::from_bits(Q_1[1]));
 
     let v1 = DoubleDouble::from_exact_mult(z, h0);
     DoubleDouble::f64_add(f64::from_bits(Q_1[0]), v1)
@@ -207,64 +206,20 @@ fn exp_poly_1(z: f64) -> DoubleDouble {
 //     p
 // }
 
-#[inline]
-pub(crate) fn pow_exp_1(r: DoubleDouble, s: f64) -> DoubleDouble {
-    const RHO0: f64 = f64::from_bits(0xc0874910ee4e8a27);
-    // #define RHO1 -0x1.577453f1799a6p+9
-    /* We increase the initial value of RHO1 to avoid spurious underflow in
-    the result value el. However, it is not possible to obtain a lower
-    bound on |el| from the input value rh, thus this modified value of RHO1
-    is obtained experimentally. */
-    const RHO1: f64 = f64::from_bits(0xc08483b8cca421af);
-    const RHO2: f64 = f64::from_bits(0x40862e42e709a95b);
-    const RHO3: f64 = f64::from_bits(0x40862e4316ea5df9);
+/// Lower end of the fast exp domain. Below it, exp(r) < 2^-1075 and the
+/// result rounds to zero.
+pub(crate) const POW_EXP_RHO0: f64 = f64::from_bits(0xc0874910ee4e8a27);
+/// Upper end of the fast exp domain. Above it, exp(r) overflows.
+pub(crate) const POW_EXP_RHO3: f64 = f64::from_bits(0x40862e4316ea5df9);
 
-    // use !(rh <= RHO2) instead of rh < RHO2 to catch rh = NaN too
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(r.hi <= RHO2) {
-        return if r.hi > RHO3 {
-            /* If rh > RHO3, we are sure there is overflow,
-            For s=1 we return eh = el = DBL_MAX, which yields
-            res_min = res_max = +Inf for rounding up or to nearest,
-            and res_min = res_max = DBL_MAX for rounding down or toward zero,
-            which will yield the correct rounding.
-            For s=-1 we return eh = el = -DBL_MAX, which similarly gives
-            res_min = res_max = -Inf or res_min = res_max = -DBL_MAX,
-            which is the correct rounding. */
-            DoubleDouble::new(
-                f64::from_bits(0x7fefffffffffffff) * s,
-                f64::from_bits(0x7fefffffffffffff) * s,
-            )
-        } else {
-            /* If RHO2 < rh <= RHO3, we are in the intermediate region
-            where there might be overflow or not, thus we set eh = el = NaN,
-            which will set res_min = res_max = NaN, the comparison
-            res_min == res_max will fail: we defer to the 2nd phase. */
-            DoubleDouble::new(f64::NAN, f64::NAN)
-        };
-    }
-
-    if r.hi < RHO1 {
-        return if r.hi < RHO0 {
-            /* For s=1, we have eh=el=+0 except for rounding up,
-               thus res_min=+0 or -0, res_max=+0 in the main code,
-               the rounding test succeeds, and we return res_max which is the
-               expected result in the underflow case.
-               For s=1 and rounding up, we have eh=+0, el=2^-1074,
-               thus res_min = res_max = 2^-1074, which is the expected result too.
-               For s=-1, we have eh=el=-0 except for rounding down,
-               thus res_min=-0 or +0, res_max=-0 in the main code,
-               the rounding test succeeds, and we return res_max which is the
-               expected result in the underflow case.
-               For s=-1 and rounding down, we have eh=-0, el=-2^-1074,
-               thus res_min = res_max = -2^-1074, which is the expected result too.
-            */
-            DoubleDouble::new(f64::from_bits(0x0000000000000001) * (0.5 * s), 0.0 * s)
-        } else {
-            /* RHO0 <= rh < RHO1 or s < 0: we defer to the 2nd phase */
-            DoubleDouble::new(f64::NAN, f64::NAN)
-        };
-    }
+/// Computes exp(r) = (hi + lo) * 2^m for POW_EXP_RHO0 <= r.hi <= POW_EXP_RHO3.
+///
+/// The pair is not scaled, so it stays normal across the whole domain:
+/// hi lies between 1 - 2^-12 and 2 + 2^-12, and -1075 <= m <= 1024.
+/// The relative error of the pair is the one of the former scaled version,
+/// so callers run the rounding test here and apply 2^m afterwards.
+#[inline(always)]
+pub(crate) fn pow_exp_core(r: DoubleDouble) -> (DoubleDouble, i64) {
     const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
 
     let k = (r.hi * INVLOG2).cpu_round();
@@ -273,24 +228,75 @@ pub(crate) fn pow_exp_1(r: DoubleDouble, s: f64) -> DoubleDouble {
     const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
 
     let zh = dd_fmla(LOG2H, -k, r.hi);
-    let zl = dd_fmla(LOG2L, -k, r.lo);
+    // Not exact anyway; without FMA the product adds below |r| 2^-107.
+    let zl = f_fmla(LOG2L, -k, r.lo);
 
     let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
-    let mk = (bk >> 12) + 0x3ff;
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
     let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
     let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
-    let mut de = DoubleDouble::quick_mult(t1, t0);
+    let de = DoubleDouble::quick_mult(t1, t0);
     let q = exp_poly_1(zh + zl);
-    de = DoubleDouble::quick_mult(de, q);
-    // The RHO bounds give 75 <= mk <= 2047 and s is either +1 or -1.
-    // Inserting its sign bit gives the same scale, including infinity.
-    let scale = f64::from_bits(((mk as u64) << 52) | (s.to_bits() & (1 << 63)));
-    de.hi *= scale;
-    de.lo *= scale;
-    de
+    (DoubleDouble::quick_mult(de, q), bk >> 12)
+}
+
+/// Rounds s * v * 2^m to binary64 when the rounding is certain, including
+/// results that overflow or are subnormal.
+///
+/// Requires 1 - 2^-12 < v.hi < 2 + 2^-12, |v.lo| <= 2^-52 * v.hi, s = +-1, and
+/// |v - exact| < err * v.hi. Returns None when the error bound straddles a
+/// rounding boundary.
+#[cold]
+#[inline(never)]
+pub(crate) fn round_scaled_dd(v: DoubleDouble, m: i64, err: f64, s: f64) -> Option<f64> {
+    let lo = v.hi + f_fmla(err, -v.hi, v.lo);
+    let hi = v.hi + f_fmla(err, v.hi, v.lo);
+    // In units of v, the smallest normal 2^-1022 is c = 2^(-1022-m). When
+    // the rounded upper bound reaches c and the bounds agree, v rounds to
+    // at least c and the result is normal, or rounds up to 2^-1022.
+    if m > -1022 || hi >= f64::from_bits(((-m - 1022 + 1023) as u64) << 52) {
+        if lo != hi {
+            return None;
+        }
+        // The result is normal or overflows. Rounding v and scaling it is
+        // then the correct rounding: binary64 overflows exactly when the
+        // unbounded rounding reaches 2^1024. Both scalings are exact
+        // unless the final one overflows.
+        let a = m / 2;
+        let b = m - a;
+        let sa = f64::from_bits(((a + 1023) as u64) << 52);
+        let sb = f64::from_bits(((b + 1023) as u64) << 52);
+        return Some(hi * sa * sb * s);
+    }
+    // Here m <= -1022 and v < c (c >= 1). The subnormal grid
+    // 2^-1074 is q = c * 2^-52 in units of v. c + v lies in [c, 2c], where
+    // binary64 has spacing q, so rounding c + v rounds v to the subnormal
+    // grid, with ties to even as well.
+    let c = f64::from_bits(((-m - 1022 + 1023) as u64) << 52);
+    let q = c * f64::from_bits(0x3cb0_0000_0000_0000); // 2^-52
+    // The low parts below are computed with rounding errors under
+    // 2^-54 * q + 2^-103, covered by the extra 2^-50 * q + 2^-100.
+    let e = f_fmla(
+        err,
+        v.hi,
+        f_fmla(
+            q,
+            f64::from_bits(0x3cd0_0000_0000_0000),
+            f64::from_bits(0x39b0_0000_0000_0000),
+        ),
+    );
+    let sum = DoubleDouble::from_full_exact_add(c, v.hi);
+    let lo = sum.hi + (sum.lo + (v.lo - e));
+    let hi = sum.hi + (sum.lo + (v.lo + e));
+    if lo != hi {
+        return None;
+    }
+    // lo - c is an exact multiple of q, at most c. Both scalings are exact,
+    // the last one landing on the subnormal grid.
+    let scale = f64::from_bits(((m + 600 + 1023) as u64) << 52);
+    Some((lo - c) * scale * f64::from_bits(0x1a70_0000_0000_0000) * s) // 2^-600
 }
 
 #[inline]
@@ -407,92 +413,6 @@ pub(crate) fn exp_d_fast(r: f64) -> f64 {
     f_fmla(t, p, t)
 }
 
-#[inline]
-pub(crate) fn pow_exp_dd(r: DoubleDouble, s: f64) -> DoubleDouble {
-    const RHO0: f64 = f64::from_bits(0xc0874910ee4e8a27);
-    // #define RHO1 -0x1.577453f1799a6p+9
-    /* We increase the initial value of RHO1 to avoid spurious underflow in
-    the result value el. However, it is not possible to obtain a lower
-    bound on |el| from the input value rh, thus this modified value of RHO1
-    is obtained experimentally. */
-    const RHO1: f64 = f64::from_bits(0xc08483b8cca421af);
-    const RHO2: f64 = f64::from_bits(0x40862e42e709a95b);
-    const RHO3: f64 = f64::from_bits(0x40862e4316ea5df9);
-
-    // use !(rh <= RHO2) instead of rh < RHO2 to catch rh = NaN too
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(r.hi <= RHO2) {
-        return if r.hi > RHO3 {
-            /* If rh > RHO3, we are sure there is overflow,
-            For s=1 we return eh = el = DBL_MAX, which yields
-            res_min = res_max = +Inf for rounding up or to nearest,
-            and res_min = res_max = DBL_MAX for rounding down or toward zero,
-            which will yield the correct rounding.
-            For s=-1 we return eh = el = -DBL_MAX, which similarly gives
-            res_min = res_max = -Inf or res_min = res_max = -DBL_MAX,
-            which is the correct rounding. */
-            DoubleDouble::new(
-                f64::from_bits(0x7fefffffffffffff) * s,
-                f64::from_bits(0x7fefffffffffffff) * s,
-            )
-        } else {
-            /* If RHO2 < rh <= RHO3, we are in the intermediate region
-            where there might be overflow or not, thus we set eh = el = NaN,
-            which will set res_min = res_max = NaN, the comparison
-            res_min == res_max will fail: we defer to the 2nd phase. */
-            DoubleDouble::new(f64::NAN, f64::NAN)
-        };
-    }
-
-    if r.hi < RHO1 {
-        return if r.hi < RHO0 {
-            /* For s=1, we have eh=el=+0 except for rounding up,
-               thus res_min=+0 or -0, res_max=+0 in the main code,
-               the rounding test succeeds, and we return res_max which is the
-               expected result in the underflow case.
-               For s=1 and rounding up, we have eh=+0, el=2^-1074,
-               thus res_min = res_max = 2^-1074, which is the expected result too.
-               For s=-1, we have eh=el=-0 except for rounding down,
-               thus res_min=-0 or +0, res_max=-0 in the main code,
-               the rounding test succeeds, and we return res_max which is the
-               expected result in the underflow case.
-               For s=-1 and rounding down, we have eh=-0, el=-2^-1074,
-               thus res_min = res_max = -2^-1074, which is the expected result too.
-            */
-            DoubleDouble::new(f64::from_bits(0x0000000000000001) * (0.5 * s), 0.0 * s)
-        } else {
-            /* RHO0 <= rh < RHO1 or s < 0: we defer to the 2nd phase */
-            DoubleDouble::new(f64::NAN, f64::NAN)
-        };
-    }
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
-
-    let k = (r.hi * INVLOG2).cpu_round();
-
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
-
-    let z = DoubleDouble::mul_f64_add(DoubleDouble::new(LOG2L, LOG2H), -k, r);
-
-    let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
-    let mk = (bk >> 12) + 0x3ff;
-    let i2 = (bk >> 6) & 0x3f;
-    let i1 = bk & 0x3f;
-
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
-    let mut de = DoubleDouble::quick_mult(t1, t0);
-    let q = exp_poly_1(z.to_f64());
-    de = DoubleDouble::quick_mult(de, q);
-    /* we should have 1 < M < 2047 here, since we filtered out
-    potential underflow/overflow cases at the beginning of this function */
-
-    let mut du = (mk as u64).wrapping_shl(52);
-    du = (f64::from_bits(du) * s).to_bits();
-    de.hi *= f64::from_bits(du);
-    de.lo *= f64::from_bits(du);
-    de
-}
 /*
 #[inline(always)]
 pub(crate) fn expm1_poly_dd(z: DoubleDouble) -> DoubleDouble {
@@ -554,177 +474,8 @@ pub(crate) fn expm1_poly_dd(z: DoubleDouble) -> DoubleDouble {
     DoubleDouble::quick_mult(p, z)
 }
 */
-#[inline(always)]
-pub(crate) fn expm1_poly_fast(z: DoubleDouble) -> DoubleDouble {
-    // Polynomial generated by Sollya:
-    // d = [-2^-12.905,2^-12.905];
-    // f = expm1(x);
-    // w = 1;
-    // pf = fpminimax(f, [|1,2,3,4,5,6,7|], [|1, 1, D...|], d, absolute, floating);
-    // See ./notes/compound_m1_expm1_fast.sollya
-    let p = f_polyeval6(
-        z.hi,
-        f64::from_bits(0x3fe0000000000000),
-        f64::from_bits(0x3fc5555555555555),
-        f64::from_bits(0x3fa55555555553de),
-        f64::from_bits(0x3f81111144995a9a),
-        f64::from_bits(0x3f56c241f9a791c5),
-        f64::from_bits(0xbfad9209c6d8b9e1),
-    );
-    let px = DoubleDouble::quick_mult_f64(DoubleDouble::from_exact_mult(z.hi, p), z.hi);
-    // expm1(hi + lo) = expm1(hi) + expm1(lo)(1 + expm1(hi)) = expm1(hi) + expm1(lo)expm1(hi) + expm1(lo)
-    // expm1(lo) ~ lo
-    let expm1_hi = DoubleDouble::f64_add(z.hi, px);
-    let mut lowest_part = DoubleDouble::quick_mult_f64(expm1_hi, z.lo);
-    lowest_part = DoubleDouble::full_add_f64(lowest_part, z.lo);
-    DoubleDouble::quick_dd_add(expm1_hi, lowest_part)
-}
-
-/// |z.hi| < 2^-7
-#[inline(always)]
-pub(crate) fn expm1_poly_dd_tiny(z: DoubleDouble) -> DoubleDouble {
-    // Polynomial generated in Sollya
-    // d = [-2^-7,2^-7];
-    // f = expm1(x);
-    // w = 1;
-    // pf = fpminimax(f, [|1,2,3,4,5,6,7,8,9|], [|1, 1, 107...|], d, absolute, floating);
-    // See ./notes/compound_expm1_tiny.sollya
-    const Q: [(u64, u64); 9] = [
-        (0x0000000000000000, 0x3ff0000000000000),
-        (0x0000000000000000, 0x3fe0000000000000),
-        (0x3c6555564150ff16, 0x3fc5555555555555),
-        (0x3c4586275c26f8a5, 0x3fa5555555555555),
-        (0xbc19e6193ac658a6, 0x3f81111111111111),
-        (0xbbf025e72dc21051, 0x3f56c16c16c1500a),
-        (0x3bc2d641a7b7b9b8, 0x3f2a01a01a07dc46),
-        (0xbb42cc8aaeeb3d00, 0x3efa01a29fef3e6f),
-        (0x3b52b1589125ce82, 0x3ec71db6af553255),
-    ];
-    let z = DoubleDouble::from_exact_add(z.hi, z.lo);
-    let [d] = DoubleDouble::horner_pairs_quick(z, [&Q]);
-    DoubleDouble::quick_mult(d, z)
-}
-
-#[inline]
-pub(crate) fn pow_expm1_1(r: DoubleDouble, s: f64) -> DoubleDouble {
-    const RHO0: f64 = f64::from_bits(0xc0874910ee4e8a27);
-    // #define RHO1 -0x1.577453f1799a6p+9
-    /* We increase the initial value of RHO1 to avoid spurious underflow in
-    the result value el. However, it is not possible to obtain a lower
-    bound on |el| from the input value rh, thus this modified value of RHO1
-    is obtained experimentally. */
-    const RHO1: f64 = f64::from_bits(0xc08483b8cca421af);
-    const RHO2: f64 = f64::from_bits(0x40862e42e709a95b);
-    const RHO3: f64 = f64::from_bits(0x40862e4316ea5df9);
-
-    // use !(rh <= RHO2) instead of rh < RHO2 to catch rh = NaN too
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(r.hi <= RHO2) {
-        return if r.hi > RHO3 {
-            /* If rh > RHO3, we are sure there is overflow,
-            For s=1 we return eh = el = DBL_MAX, which yields
-            res_min = res_max = +Inf for rounding up or to nearest,
-            and res_min = res_max = DBL_MAX for rounding down or toward zero,
-            which will yield the correct rounding.
-            For s=-1 we return eh = el = -DBL_MAX, which similarly gives
-            res_min = res_max = -Inf or res_min = res_max = -DBL_MAX,
-            which is the correct rounding. */
-            DoubleDouble::new(
-                f64::from_bits(0x7fefffffffffffff) * s,
-                f64::from_bits(0x7fefffffffffffff) * s,
-            )
-        } else {
-            /* If RHO2 < rh <= RHO3, we are in the intermediate region
-            where there might be overflow or not, thus we set eh = el = NaN,
-            which will set res_min = res_max = NaN, the comparison
-            res_min == res_max will fail: we defer to the 2nd phase. */
-            DoubleDouble::new(f64::NAN, f64::NAN)
-        };
-    }
-
-    if r.hi < RHO1 {
-        if r.hi < RHO0 {
-            /* For s=1, we have eh=el=+0 except for rounding up,
-               thus res_min=+0 or -0, res_max=+0 in the main code,
-               the rounding test succeeds, and we return res_max which is the
-               expected result in the underflow case.
-               For s=1 and rounding up, we have eh=+0, el=2^-1074,
-               thus res_min = res_max = 2^-1074, which is the expected result too.
-               For s=-1, we have eh=el=-0 except for rounding down,
-               thus res_min=-0 or +0, res_max=-0 in the main code,
-               the rounding test succeeds, and we return res_max which is the
-               expected result in the underflow case.
-               For s=-1 and rounding down, we have eh=-0, el=-2^-1074,
-               thus res_min = res_max = -2^-1074, which is the expected result too.
-            */
-            return DoubleDouble::full_add_f64(
-                DoubleDouble::new(f64::from_bits(0x0000000000000001) * (0.5 * s), 0.0 * s),
-                -1.0,
-            );
-        } else {
-            /* RHO0 <= rh < RHO1 or s < 0: we return -1 */
-            return DoubleDouble::new(0., -1.);
-        };
-    }
-
-    let ax = r.hi.to_bits() & 0x7fffffffffffffffu64;
-
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
-
-    if ax <= 0x3f80000000000000 {
-        // |x| < 2^-7
-        if ax < 0x3970000000000000 {
-            // |x| < 2^-104
-            return r;
-        }
-        let d = expm1_poly_dd_tiny(r);
-        return d;
-    }
-
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
-
-    let k = (r.hi * INVLOG2).cpu_round_ties_even();
-
-    let z = DoubleDouble::mul_f64_add(DoubleDouble::new(LOG2L, LOG2H), -k, r);
-
-    let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
-    let mk = (bk >> 12) + 0x3ff;
-    let i2 = (bk >> 6) & 0x3f;
-    let i1 = bk & 0x3f;
-
-    let t0 = DoubleDouble::from_bit_pair(EXPM1_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXPM1_T1[i1 as usize]);
-    let tbh = DoubleDouble::quick_mult(t1, t0);
-    let mut de = tbh;
-    // exp(k)=2^k*exp(r) + (2^k - 1)
-    let q = expm1_poly_fast(z);
-    de = DoubleDouble::quick_mult(de, q);
-    de = DoubleDouble::add(tbh, de);
-
-    let ie = mk - 0x3ff;
-
-    let off: f64 = f64::from_bits((2048i64 + 1023i64).wrapping_sub(ie).wrapping_shl(52) as u64);
-
-    let e: f64 = if ie < 53 {
-        let fhz = DoubleDouble::from_exact_add(off, de.hi);
-        de.hi = fhz.hi;
-        fhz.lo
-    } else if ie < 104 {
-        let fhz = DoubleDouble::from_exact_add(de.hi, off);
-        de.hi = fhz.hi;
-        fhz.lo
-    } else {
-        0.
-    };
-    de.lo += e;
-    de.hi = ldexp(de.to_f64(), ie as i32);
-    de.lo = 0.;
-    de
-}
-
 fn exp_dyadic_poly(x: DyadicFloat128) -> DyadicFloat128 {
-    const Q_2: [DyadicFloat128; 8] = [
+    static Q_2: [DyadicFloat128; 8] = [
         DyadicFloat128 {
             sign: DyadicSign::Pos,
             exponent: -128,
@@ -824,17 +575,9 @@ pub(crate) fn exp_dyadic(x: DyadicFloat128) -> DyadicFloat128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::f_expm1;
     #[test]
     fn test_log() {
         let k = DyadicFloat128::new_from_f64(2.5);
         assert_eq!(exp_dyadic(k).fast_as_f64(), 12.182493960703473);
-    }
-
-    #[test]
-    fn test_exp() {
-        let k = pow_expm1_1(DoubleDouble::new(0., 2.543543543543), 1.);
-        println!("{}", k.to_f64());
-        println!("{}", f_expm1(2.543543543543));
     }
 }

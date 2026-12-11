@@ -4434,10 +4434,6 @@ mod tests {
                         }
                     }
                 }
-                println!(
-                    "{name} scaled={scaled}: worst 2^{:.2} at {wx}",
-                    worst.log2()
-                );
                 assert!(
                     worst < I_LARGE_ERR * 0.25,
                     "{name} {scaled} {worst:e} at {wx}"

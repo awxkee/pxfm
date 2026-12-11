@@ -400,7 +400,6 @@ mod tests {
         let bound = f64::from_bits(0x3b70000000000000); // 2^-72
         let w0 = worst_rel(0.125, I0E_Q, &I0E_HARD);
         let w1 = worst_rel(-0.375, I1E_Q, &I1E_HARD);
-        println!("worst rel: i0e 2^{:.1} i1e 2^{:.1}", w0.log2(), w1.log2());
         assert!(w0 < bound, "i0e worst {w0:e}");
         assert!(w1 < bound, "i1e worst {w1:e}");
     }

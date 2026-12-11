@@ -65,6 +65,14 @@ fn atan2pi_big_exp_difference_hard(
     r.fast_as_f64()
 }
 
+/// The slow path as a separate function returning f64, so that the fast path
+/// needs no stack frame for the DyadicFloat128 result.
+#[cold]
+#[inline(never)]
+fn atan2pi_hard_f64(y: f64, x: f64) -> f64 {
+    (atan2_hard(y, x) * INV_PI_F128).fast_as_f64()
+}
+
 static IS_NEG: [f64; 2] = [1.0, -1.0];
 const ZERO: DoubleDouble = DoubleDouble::new(0.0, 0.0);
 const MZERO: DoubleDouble = DoubleDouble::new(-0.0, -0.0);
@@ -221,29 +229,33 @@ fn atan2pi_gen_impl(y: f64, x: f64) -> f64 {
     // p ~ atan(q)
     let p = atan_eval(q);
 
-    let vl = ATAN_I[idx as usize];
-    let vlo = DoubleDouble::from_bit_pair(vl);
-    let mut r = DoubleDouble::add(const_term, DoubleDouble::add(vlo, p));
+    // idx <= 64 as num <= den.
+    let vlo = DoubleDouble::from_bit_pair(ATAN_I[(idx as usize).min(64)]);
+    // const_term + atan(k/64) does not depend on q, so it overlaps the division
+    // and the polynomial. |s.hi| >= |p.hi| unless s = 0 (no table offset and no
+    // constant term, then r = p), so a fast two-sum is exact here.
+    let s = DoubleDouble::add(const_term, vlo);
+    let rh = DoubleDouble::from_exact_add(s.hi, p.hi);
+    let r = DoubleDouble::new(rh.lo + (s.lo + p.lo), rh.hi);
 
-    r = DoubleDouble::quick_mult(r, INV_PI_DD);
+    let r = DoubleDouble::quick_mult(r, INV_PI_DD);
 
-    let err = f_fmla(
-        p.hi,
-        f64::from_bits(0x3bd0000000000000),
-        f64::from_bits(0x3c00000000000000),
-    );
+    // p = atan(q) has relative error below 2^-66 (atan_eval), and |p| <= |r|:
+    // r = p without table offset and constant term, |atan(k/64)| >= 2^-6 > 2^-7
+    // >= |p| otherwise, and |r| >= pi/4 with a constant term. The table, the
+    // constants, the double-double division and additions add less than 2^-97
+    // relative, so the total stays below 2^-65.9 |r|.
+    let err = r.hi.abs() * f64::from_bits(0x3be0000000000000);
 
     let ub = r.hi + (r.lo + err);
     let lb = r.hi + (r.lo - err);
 
     if ub == lb {
-        r.hi *= final_sign;
-        r.lo *= final_sign;
-
-        return r.to_f64();
+        // then r.hi + r.lo also rounds to lb
+        return lb * final_sign;
     }
 
-    (atan2_hard(y, x) * INV_PI_F128).fast_as_f64()
+    atan2pi_hard_f64(y, x)
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -369,29 +381,33 @@ unsafe fn atan2pi_fma_impl(y: f64, x: f64) -> f64 {
     use crate::tangent::atan2::atan_eval_fma;
     let p = atan_eval_fma(q);
 
-    let vl = ATAN_I[idx as usize];
-    let vlo = DoubleDouble::from_bit_pair(vl);
-    let mut r = DoubleDouble::add(const_term, DoubleDouble::add(vlo, p));
+    // idx <= 64 as num <= den.
+    let vlo = DoubleDouble::from_bit_pair(ATAN_I[(idx as usize).min(64)]);
+    // const_term + atan(k/64) does not depend on q, so it overlaps the division
+    // and the polynomial. |s.hi| >= |p.hi| unless s = 0 (no table offset and no
+    // constant term, then r = p), so a fast two-sum is exact here.
+    let s = DoubleDouble::add(const_term, vlo);
+    let rh = DoubleDouble::from_exact_add(s.hi, p.hi);
+    let r = DoubleDouble::new(rh.lo + (s.lo + p.lo), rh.hi);
 
-    r = DoubleDouble::quick_mult_fma(r, INV_PI_DD);
+    let r = DoubleDouble::quick_mult_fma(r, INV_PI_DD);
 
-    let err = f64::mul_add(
-        p.hi,
-        f64::from_bits(0x3bd0000000000000),
-        f64::from_bits(0x3c00000000000000),
-    );
+    // p = atan(q) has relative error below 2^-66 (atan_eval), and |p| <= |r|:
+    // r = p without table offset and constant term, |atan(k/64)| >= 2^-6 > 2^-7
+    // >= |p| otherwise, and |r| >= pi/4 with a constant term. The table, the
+    // constants, the double-double division and additions add less than 2^-97
+    // relative, so the total stays below 2^-65.9 |r|.
+    let err = r.hi.abs() * f64::from_bits(0x3be0000000000000);
 
     let ub = r.hi + (r.lo + err);
     let lb = r.hi + (r.lo - err);
 
     if ub == lb {
-        r.hi *= final_sign;
-        r.lo *= final_sign;
-
-        return r.to_f64();
+        // then r.hi + r.lo also rounds to lb
+        return lb * final_sign;
     }
 
-    (atan2_hard(y, x) * INV_PI_F128).fast_as_f64()
+    atan2pi_hard_f64(y, x)
 }
 
 /// Computes atan(x)/PI
@@ -450,5 +466,14 @@ mod tests {
         ), 4.249573987697093e-307);
         assert_eq!(f_atan2pi(-5., 2.), -0.3788810584091566);
         assert_eq!(f_atan2pi(2., -5.), 0.8788810584091566);
+    }
+    #[test]
+    fn test_atan2pi_small_angles() {
+        // these used to fall back to the slow path: the bound was absolute
+        assert_eq!(f_atan2pi(1e-5, 1.5), 2.1220659078605e-6);
+        assert_eq!(f_atan2pi(-3e-10, 1.25), -7.639437268410976e-11);
+        assert_eq!(f_atan2pi(2.5e-14, -0.75), 0.9999999999999893);
+        assert_eq!(f_atan2pi(7e-3, 0.9), 0.0024756936386181928);
+        assert_eq!(f_atan2pi(1e-200, 3e-190), 1.0610329539459689e-11);
     }
 }

@@ -466,14 +466,31 @@ fn expm1_gen<B: ExpfBackend>(x: f64, backend: B) -> f64 {
         let mut fh = bt.hi;
         let tx = bt.hi * dx;
         let mut fl = backend.fma(tx, p, bt.lo);
-        let eps = f64::from_bits(0x3c0833beace2b6fe) * bt.hi;
-
         let off: u64 = ((2048i64 + 1023i64).wrapping_sub(ie) as u64).wrapping_shl(52);
+        // With ie < 53, fl + e below rounds with error up to 2^-107 2^-ie
+        // (|e| <= ulp(fh)/2 <= 2^-54 2^-ie), more than the 2^-62.4 bt.hi
+        // bound once ie < -44 (x < -30.5).
+        // On aarch64 the bound is max(2^-62.4, 2^(-ie-102)) bt.hi: with
+        // bt.hi >= 1 it covers 2^-62.4 bt.hi + 2^(-ie-104) for ie <= -40, and
+        // leaves at most 2^-68 for ie > -40. Integer ops are free there:
+        // positive doubles order as their bits, and 921 - ie < 0 (ie > 920)
+        // loses the max.
+        #[cfg(target_arch = "aarch64")]
+        let eps =
+            f64::from_bits(0x3c0833beace2b6fei64.max((921 - ie).wrapping_shl(52)) as u64) * bt.hi;
+        // Elsewhere 2^-104 2^-ie is added below, which is cheaper on x86.
+        #[cfg(not(target_arch = "aarch64"))]
+        let mut eps = f64::from_bits(0x3c0833beace2b6fe) * bt.hi;
         let e: f64;
         if ie < 53 {
             let flz = DoubleDouble::from_exact_add(f64::from_bits(off), fh);
             e = flz.lo;
             fh = flz.hi;
+            // eps += 2^-104 2^-ie, off = -2^-ie
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                eps = backend.fma(f64::from_bits(off), f64::from_bits(0xb970000000000000), eps);
+            }
         } else if ie < 75 {
             let flz = DoubleDouble::from_exact_add(fh, f64::from_bits(off));
             e = flz.lo;
@@ -536,6 +553,15 @@ mod tests {
                    0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000028321017343872864 );
         assert_eq!(f_expm1(36.52188110363568), 7265264535836525.);
         assert_eq!(f_expm1(2.), 6.38905609893065);
+        // x < -30.5, where the fast path's bound needed the e rounding term
+        assert_eq!(
+            f_expm1(f64::from_bits(0xc0417363f7180f69)).to_bits(),
+            0xbfeffffffffffffa
+        );
+        assert_eq!(
+            f_expm1(f64::from_bits(0xc04082ab727fc7d5)).to_bits(),
+            0xbfefffffffffffd7
+        );
         assert_eq!(f_expm1(0.4321321), 0.5405386068701713);
         assert_eq!(f_expm1(-0.0000004321321), -4.321320066309375e-7);
     }

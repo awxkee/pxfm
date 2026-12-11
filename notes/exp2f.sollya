@@ -1,15 +1,7 @@
-pretty = proc(u) {
-  return ~(floor(u*1000)/1000);
-};
-
-d = [-1/64, 1/64];
-f_exp2f = (2^y - 1)/y;
-Q = fpminimax(f_exp2f, 4, [|D...|], d, relative, floating);
-
-err_p = -log2(dirtyinfnorm(Q-f_exp2f, d));
+// exp2f: 2^x = 2^(k/128) 2^dx, |dx| <= 1/256, see src/exponents/exp2f.rs
+prec = 200;
+d = [-1/256; 1/256];
+P = fpminimax(2^x, [|0,1,2,3,4|], [|1,D...|], d, relative, floating);
 display = decimal;
-print (Q);
-display = decimal;
-print ("absolute error:",pretty(err_p));
-
-for i from 0 to degree(Q) by 1 do printdouble(coeff(Q, i));
+print("relative error 2^", log2(dirtyinfnorm(P/2^x - 1, d)));
+for i from 1 to degree(P) by 1 do printdouble(coeff(P, i));

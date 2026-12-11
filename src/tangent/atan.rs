@@ -259,6 +259,31 @@ fn atan_refine(x: f64, a: f64) -> f64 {
     v1.hi + v0.hi
 }
 
+/// Constants of the atan fast path: degree 7 odd polynomial for the reduced
+/// argument, degree 9 odd polynomial for |x| < 0x1.b21c475e6362ap-8, rounding
+/// test bounds, pi/2 and pi/256 (two words). On aarch64 they are read
+/// through black_box so that they are loaded from memory: otherwise each one
+/// is built from four mov/movk and an fmov.
+static ATAN_K: [u64; 17] = [
+    0x3ff0000000000000,
+    0xbfd555555555552b,
+    0x3fc9999999069c20,
+    0xbfc248d2c8444ac6,
+    0xbfd5555555555555,
+    0x3fc99999999998c1,
+    0xbfc249249176aec0,
+    0x3fbc711fd121ae80,
+    0x3cd2000000000000,
+    0x3cc4000000000000,
+    0x3ff921fb54442d18,
+    0x3c91a62633145c07,
+    0x3c88469898cc5170,
+    0x3f8921fb54442d00,
+    0x3bf0000000000000,
+    0x3a10000000000000,
+    0x3ccf800000000000,
+];
+
 /// fma - fma
 /// dd_fma - DD fma fallback
 /// dyad_fma - mandatory fma fallback
@@ -273,12 +298,11 @@ fn atan_gen_impl<
     dd_fma: F,
     dyad_fma: D,
 ) -> f64 {
-    const CH: [u64; 4] = [
-        0x3ff0000000000000,
-        0xbfd555555555552b,
-        0x3fc9999999069c20,
-        0xbfc248d2c8444ac6,
-    ];
+    #[cfg(target_arch = "aarch64")]
+    let k = std::hint::black_box(&ATAN_K);
+    #[cfg(not(target_arch = "aarch64"))]
+    let k = &ATAN_K;
+    let k = |i: usize| f64::from_bits(k[i]);
     let t = x.to_bits();
     let at = t & 0x7fffffffffffffff; // at encodes |x|
     let mut i = (at.wrapping_shr(51) as i64).wrapping_sub(2030i64); // -2030 <= i <= 2065
@@ -287,12 +311,6 @@ fn atan_gen_impl<
         if at == 0 {
             return x;
         } // atan(+/-0) = +/-0
-        const CH2: [u64; 4] = [
-            0xbfd5555555555555,
-            0x3fc99999999998c1,
-            0xbfc249249176aec0,
-            0x3fbc711fd121ae80,
-        ];
         if at < 0x3e40000000000000u64 {
             // |x| < 0x1p-27
             /* underflow when 0 < |x| < 2^-1022 or when |x| = 2^-1022
@@ -303,25 +321,24 @@ fn atan_gen_impl<
         let x3 = x * x2;
         let x4 = x2 * x2;
 
-        let w0 = fma(x2, f64::from_bits(CH2[3]), f64::from_bits(CH2[2]));
-        let w1 = fma(x2, f64::from_bits(CH2[1]), f64::from_bits(CH2[0]));
+        let w0 = fma(x2, k(7), k(6));
+        let w1 = fma(x2, k(5), k(4));
 
         let f = x3 * fma(x4, w0, w1);
-        let ub = fma(f, f64::from_bits(0x3cd2000000000000), f) + x;
-        let lb = fma(-f, f64::from_bits(0x3cc4000000000000), f) + x;
+        let ub = fma(f, k(8), f) + x;
+        let lb = fma(-f, k(9), f) + x;
         // Ziv's accuracy test
         if ub != lb {
             return atan_refine(x, ub);
         }
         return ub;
     }
-    let h;
-    let ah;
-    let mut al;
+    // atan(x) = ah + al + atan(q) with q = h + hl, |q| <= 0.006638.
+    let (h, hl, ah, al);
     if at > 0x4062ded8e34a9035u64 {
         // |x| > 0x4062ded8e34a9035
-        ah = f64::copysign(f64::from_bits(0x3ff921fb54442d18), x);
-        al = f64::copysign(f64::from_bits(0x3c91a62633145c07), x);
+        ah = f64::copysign(k(10), x);
+        al = f64::copysign(k(11), x);
         if at >= 0x434d02967c31cdb5u64 {
             // |x| >= 1.63312e+16
             if at > (0x7ffu64 << 52) {
@@ -330,6 +347,23 @@ fn atan_gen_impl<
             return ah + al;
         }
         h = -1.0 / x;
+        // First the cheaper evaluation with the original error bound
+        // (|h| 2^-50): here it fails only for about 1% of inputs, as ah = pi/2
+        // is large compared with |h|.
+        let h2 = h * h;
+        let h4 = h2 * h2;
+        let f0 = fma(h2, k(3), k(2));
+        let f1 = fma(h2, k(1), k(0));
+        let f = fma(h4, f0, f1);
+        let a = dd_fma(h, f, al);
+        let ub = fma(h, k(16), a) + ah;
+        let lb = fma(-h, k(16), a) + ah;
+        if ub == lb {
+            return ub;
+        }
+        // q = -1/x. The division residual e = 1 + h x is exact, and
+        // -1/x = h / (1 - e) = h (1 + e) up to 2^-105 relative.
+        hl = h * dd_fma(h, x, 1.0);
     } else {
         // now 0.006624 <= |x| <= 150.964 thus 1<=i<=30
         let u: u64 = t & 0x0007ffffffffffff;
@@ -344,24 +378,38 @@ fn atan_gen_impl<
         let la = ATAN_REDUCE[i as usize];
         let ta = f64::copysign(1.0, x) * f64::from_bits(la.0);
         let id = f64::copysign(1.0, x) * i as f64;
-        al = dd_fma(
-            f64::copysign(1.0, x),
-            f64::from_bits(la.1),
-            f64::from_bits(0x3c88469898cc5170) * id,
-        );
-        h = (x - ta) / fma(x, ta, 1.0);
-        ah = f64::from_bits(0x3f8921fb54442d00) * id;
+        al = dd_fma(f64::copysign(1.0, x), f64::from_bits(la.1), k(12) * id);
+        ah = k(13) * id;
+        // q = (x - ta) / (1 + x ta). x - ta is exact: x/ta is in [0.54, 1.85]
+        // for every x reaching this path (Sterbenz). d + d_lo = 1 + x ta,
+        // where 1 - d is exact. With r = 1/d and h = (x - ta) r, the residual
+        // gives hl = (x - ta - h d - h d_lo) / d up to 2^-102 |q|.
+        let n = x - ta;
+        let d = fma(x, ta, 1.0);
+        let d_lo = dd_fma(x, ta, 1.0 - d);
+        let r = 1.0 / d;
+        h = n / d;
+        hl = fma(-h, d_lo, dd_fma(-h, d, n)) * r;
     }
+    // atan(q) = q + q^3 g(q^2), where g is the degree 4 tail of the
+    // polynomial below (relative error 2^-67.04 for |q| <= 0.006638).
     let h2 = h * h;
-    let h4 = h2 * h2;
-
-    let f0 = fma(h2, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
-    let f1 = fma(h2, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
-
-    let f = fma(h4, f0, f1);
-    al = dd_fma(h, f, al);
-    let ub = fma(h, f64::from_bits(0x3ccf800000000000), al) + ah;
-    let lb = fma(-h, f64::from_bits(0x3ccf800000000000), al) + ah;
+    let h3 = h * h2;
+    let f0 = fma(h2, k(3), k(2));
+    let g = fma(h2, f0, k(1));
+    let t = h3 * g;
+    // ah + h is exact as a double-double: |ah| >= pi/256 > |h|.
+    let s = DoubleDouble::from_exact_add(ah, h);
+    // s.lo + al does not depend on the polynomial
+    let lo = (s.lo + al) + (hl + t);
+    // Error bound, absolute: polynomial 2^-67.04 |q|, evaluation of t
+    // 2^-66 |q| (|q^3 g| <= 2^-16.05 |q| with 2^-50 relative error), q
+    // itself 2^-102 |q|, the roundings of the sums 2 * 2^-69 |q| + 2^-100,
+    // and the dropped third word of pi/256 (2^-96): less than
+    // 2^-65.1 |q| + 2^-95.8. We use |h| 2^-64 + 2^-94.
+    let err = fma(h.abs(), k(14), k(15));
+    let ub = s.hi + (lo + err);
+    let lb = s.hi + (lo - err);
     // Ziv's accuracy test
     if lb != ub {
         return atan_refine(x, ub);

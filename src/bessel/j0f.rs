@@ -411,7 +411,6 @@ mod tests {
 
     #[test]
     fn test_j0f() {
-        println!("0x{:8x}", f32::EPSILON.to_bits().wrapping_shl(1));
         assert_eq!(f_j0f(-3123.), 0.012329336);
         assert_eq!(f_j0f(-0.1), 0.99750155);
         assert_eq!(f_j0f(-15.1), -0.03456193);

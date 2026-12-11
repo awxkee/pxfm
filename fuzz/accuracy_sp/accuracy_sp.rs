@@ -5,12 +5,12 @@ use libfuzzer_sys::fuzz_target;
 use num_complex::Complex;
 use pxfm::{
     f_acosf, f_acoshf, f_acospif, f_asinf, f_asinhf, f_asinpif, f_atan2f, f_atan2pif, f_atanhf,
-    f_atanpif, f_cathetusf, f_cbrtf, f_cosf, f_coshf, f_cospif, f_cotf, f_cotpif, f_cscf,
-    f_digammaf, f_erfcf, f_erff, f_exp2f, f_exp2m1f, f_exp10f, f_exp10m1f, f_expf, f_expm1f,
-    f_hypotf, f_i0f, f_i1f, f_j0f, f_j1f, f_jincpif, f_k0f, f_k1f, f_lgammaf, f_log1pf, f_log1pmxf,
-    f_log2f, f_log2p1f, f_log10f, f_log10p1f, f_logf, f_powf, f_powm1f, f_rcbrtf, f_rerff,
-    f_rsqrtf, f_secf, f_sincf, f_sincpif, f_sinf, f_sinhf, f_sinmxf, f_sinpif, f_tanf, f_tanhf,
-    f_tanpif, f_tgammaf, f_y0f, f_y1f,
+    f_atanpif, f_cathetusf, f_cbrtf, f_compound_m1f, f_compound_rootn_m1f, f_compoundf, f_cosf,
+    f_coshf, f_cospif, f_cotf, f_cotpif, f_cscf, f_digammaf, f_erfcf, f_erff, f_exp2f, f_exp2m1f,
+    f_exp10f, f_exp10m1f, f_expf, f_expm1f, f_hypotf, f_i0f, f_i1f, f_j0f, f_j1f, f_jincpif, f_k0f,
+    f_k1f, f_lgammaf, f_log1pf, f_log1pmxf, f_log2f, f_log2p1f, f_log10f, f_log10p1f, f_logf,
+    f_powf, f_powm1f, f_rcbrtf, f_rerff, f_rsqrtf, f_secf, f_sincf, f_sincpif, f_sinf, f_sinhf,
+    f_sinmxf, f_sinpif, f_tanf, f_tanhf, f_tanpif, f_tgammaf, f_y0f, f_y1f,
 };
 use rug::float::Constant;
 use rug::ops::Pow;
@@ -193,12 +193,31 @@ fn test_method_2vals(
     );
 }
 
-fn compound_m1_mpfr(x: f32, y: f32) -> Float {
-    let mpfr_x0 = Float::with_val(70, x);
-    let mpfr_x1 = Float::with_val(70, y);
-    let log1p = mpfr_x0.log2_1p().mul(&mpfr_x1);
-    let exp = log1p.exp2_m1();
-    exp
+/// (1 + x)^y, or (1 + x)^y - 1. 1 + x is exact at 300 bits and MPFR pow is
+/// correctly rounded, so exact powers and midpoints stay exact. 1000 bits
+/// for the m1 variant cover the cancellation down to 2^-150 and the x^2
+/// distance to a rounding boundary that tiny x can produce.
+fn compound_mpfr(x: f32, y: f32, m1: bool) -> Float {
+    let base = Float::with_val(300, x) + 1u32;
+    let p = Float::with_val(1000, (&base).pow(&Float::with_val(24, y)));
+    if m1 && !p.is_infinite() {
+        Float::with_val(1000, p - 1u32)
+    } else {
+        p
+    }
+}
+
+/// (1 + x)^(1/n) - 1: 1 + x is exact at 300 bits and mpfr_rootn_ui is
+/// correctly rounded at 1000 bits.
+fn rootn_m1_mpfr(x: f32, n: i32) -> Float {
+    let base = Float::with_val(300, x) + 1u32;
+    let root = Float::with_val(1000, base.root_ref(n.unsigned_abs()));
+    let p = if n < 0 {
+        Float::with_val(1000, 1u32) / root
+    } else {
+        root
+    };
+    Float::with_val(1000, p - 1u32)
 }
 
 fn jincf(x: f32) -> Float {
@@ -218,25 +237,29 @@ fuzz_target!(|data: (f32, f32)| {
     let mpfr_x0 = Float::with_val(80, x0);
     let mpfr_x1 = Float::with_val(80, x1);
 
-    // let compound_m1_mpfr = compound_m1_mpfr(x0, x1);
-    //
-    // test_method_2vals_ignore_nan(
-    //     x0,
-    //     x1,
-    //     f_compound_m1f,
-    //     &compound_m1_mpfr.clone(),
-    //     "f_compoundm1f".to_string(),
-    // );
-
-    // let compound_mpfr = mpfr_x0.clone().add(&Float::with_val(70, 1.)).pow(&mpfr_x1);
-    //
-    // test_method_2vals_ignore_nan(
-    //     x0,
-    //     x1,
-    //     f_compoundf,
-    //     &compound_mpfr.clone(),
-    //     "f_compoundf".to_string(),
-    // );
+    let n = x1.to_bits() as i32;
+    if x0 > -1.0 && x0.is_finite() && n != 0 {
+        let xr = f_compound_rootn_m1f(x0, n);
+        let ulp = count_ulp(xr, &rootn_m1_mpfr(x0, n));
+        assert!(
+            ulp <= 0.5 || !ulp.is_finite(),
+            "ULP should be less than 0.5, but it was {ulp}, using f_compound_rootn_m1f on x: {x0}, n: {n}, value {xr}"
+        );
+    }
+    test_method_2vals_ignore_nan(
+        x0,
+        x1,
+        f_compound_m1f,
+        &compound_mpfr(x0, x1, true),
+        "f_compound_m1f".to_string(),
+    );
+    test_method_2vals_ignore_nan(
+        x0,
+        x1,
+        f_compoundf,
+        &compound_mpfr(x0, x1, false),
+        "f_compoundf".to_string(),
+    );
 
     if x0.abs() < 10000. {
         test_method_u(x0, f_jincpif, &jincf(x0), "f_jincpif".to_string(), 0.5);

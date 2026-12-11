@@ -26,405 +26,216 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::*;
+use crate::common::{f_fmla, is_integer};
+use crate::compound::compound_core::{
+    COMPOUND_LOG_ERR, Exponent, compound_exact, compound_is_special, compound_log1p,
+    compound_log1p_dyadic, compound_m1_small_dyadic, compound_special, one_plus,
+    rootn_m1_subnormal_midpoint,
+};
+use crate::compound::powm1::{
+    EXPM1_LOWER, expm1_dyadic_f64, expm1_poly, powm1_expm1_core, powm1_powi,
+};
 use crate::double_double::DoubleDouble;
-use crate::dyadic_float::{DyadicFloat128, DyadicSign};
-use crate::logs::log1p_fast_dd;
-use crate::pow_exec::pow_expm1_1;
+use crate::pow::POWI_MAX_POS;
+use crate::pow_exec::{POW_EXP_RHO3, round_scaled_dd};
+
+/// The relative error of w is below ERR_SLOPE * (1 + |r|): the log and
+/// the product with y (COMPOUND_LOG_ERR) plus the expm1 evaluation
+/// (see notes/compound_bounds.py).
+static ERR_SLOPE: [u64; 2] = [0x3b60_8000_0000_0000, 0x3bbf_8000_0000_0000];
 
 /// Computes (1+x)^y - 1
 ///
-/// max found ULP 0.56
+/// Correctly rounded. Special cases are those of [crate::f_compound] minus 1.
 pub fn f_compound_m1(x: f64, y: f64) -> f64 {
-    /*
-       Rules from IEEE 754-2019 for compound (x, n) with n integer:
-           (a) compound (x, 0) is 1 for x >= -1 or quiet NaN
-           (b) compound (-1, n) is +Inf and signals the divideByZero exception for n < 0
-           (c) compound (-1, n) is +0 for n > 0
-           (d) compound (+/-0, n) is 1
-           (e) compound (+Inf, n) is +Inf for n > 0
-           (f) compound (+Inf, n) is +0 for n < 0
-           (g) compound (x, n) is qNaN and signals the invalid exception for x < -1
-           (h) compound (qNaN, n) is qNaN for n <> 0.
-    */
-
-    let x_sign = x.is_sign_negative();
-    let y_sign = y.is_sign_negative();
-
-    let x_abs = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let y_abs = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-
-    const MANTISSA_MASK: u64 = (1u64 << 52) - 1;
-
-    let y_mant = y.to_bits() & MANTISSA_MASK;
-    let x_u = x.to_bits();
-    let x_a = x_abs;
-    let y_a = y_abs;
-
-    // If x or y is signaling NaN
-    if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+    if compound_is_special(x, y) {
+        return compound_special(x, y) - 1.0;
     }
-
-    let mut s = 1.0;
-
-    // The double precision number that is closest to 1 is (1 - 2^-53), which has
-    //   log2(1 - 2^-53) ~ -1.715...p-53.
-    // So if |y| > |1075 / log2(1 - 2^-53)|, and x is finite:
-    //   |y * log2(x)| = 0 or > 1075.
-    // Hence, x^y will either overflow or underflow if x is not zero.
-    if y_mant == 0
-        || y_a > 0x43d7_4910_d52d_3052
-        || x_u == 1f64.to_bits()
-        || x_u >= f64::INFINITY.to_bits()
-        || x_u < f64::MIN.to_bits()
-    {
-        // Exceptional exponents.
-        if y == 0.0 {
-            return 0.0;
-        }
-
-        // (h) compound(qNaN, n) is qNaN for n ≠ 0
-        if x.is_nan() {
-            if y != 0. {
-                return x;
-            } // propagate qNaN
-            return 0.0;
-        }
-
-        // (d) compound(±0, n) is 1
-        if x == 0.0 {
-            return 0.0;
-        }
-
-        // (e, f) compound(+Inf, n)
-        if x.is_infinite() && x > 0.0 {
-            return if y > 0. { x } else { -1.0 };
-        }
-
-        // (g) compound(x, n) is qNaN and signals invalid for x < -1
-        if x < -1.0 {
-            // Optional: raise invalid explicitly
-            return f64::NAN;
-        }
-
-        // (b, c) compound(-1, n)
-        if x == -1.0 {
-            return if y < 0. { f64::INFINITY } else { -1.0 };
-        }
-
-        match y_a {
-            // 0x3fe0_0000_0000_0000 => {
-            //     if x == 0.0 {
-            //         return 0.0;
-            //     }
-            //     let z = Dekker::from_full_exact_add(x, 1.0).sqrt();
-            //     if y_sign {
-            //         const M_ONES: DyadicFloat128 = DyadicFloat128 {
-            //             sign: DyadicSign::Neg,
-            //             exponent: -127,
-            //             mantissa: 0x80000000_00000000_00000000_00000000_u128,
-            //         };
-            //         let z = DyadicFloat128::new_from_f64(z.to_f64());
-            //         (z.reciprocal() + M_ONES).fast_as_f64()
-            //     } else {
-            //         const M_ONES: DyadicFloat128 = DyadicFloat128 {
-            //             sign: DyadicSign::Neg,
-            //             exponent: -127,
-            //             mantissa: 0x80000000_00000000_00000000_00000000_u128,
-            //         };
-            //         let z = DyadicFloat128::new_from_f64(z.to_f64());
-            //         (z + M_ONES).fast_as_f64()
-            //     };
-            // }
-            0x3ff0_0000_0000_0000 => {
-                return if y_sign {
-                    let z = DyadicFloat128::new_from_f64(x);
-                    const ONES: DyadicFloat128 = DyadicFloat128 {
-                        sign: DyadicSign::Pos,
-                        exponent: -127,
-                        mantissa: 0x80000000_00000000_00000000_00000000_u128,
-                    };
-                    const M_ONES: DyadicFloat128 = DyadicFloat128 {
-                        sign: DyadicSign::Neg,
-                        exponent: -127,
-                        mantissa: 0x80000000_00000000_00000000_00000000_u128,
-                    };
-                    let p = (z + ONES).reciprocal() + M_ONES;
-                    p.fast_as_f64()
-                } else {
-                    x
-                };
-            }
-            0x4000_0000_0000_0000 => {
-                const ONES: DyadicFloat128 = DyadicFloat128 {
-                    sign: DyadicSign::Pos,
-                    exponent: -127,
-                    mantissa: 0x80000000_00000000_00000000_00000000_u128,
-                };
-                let z0 = DyadicFloat128::new_from_f64(x) + ONES;
-                let z = z0 * z0;
-                const M_ONES: DyadicFloat128 = DyadicFloat128 {
-                    sign: DyadicSign::Neg,
-                    exponent: -127,
-                    mantissa: 0x80000000_00000000_00000000_00000000_u128,
-                };
-                return if y_sign {
-                    (z.reciprocal() + M_ONES).fast_as_f64()
-                } else {
-                    f64::copysign((z + M_ONES).fast_as_f64(), x)
-                };
-            }
-            _ => {}
-        }
-
-        // |y| > |1075 / log2(1 - 2^-53)|.
-        if y_a >= 0x7ff0_0000_0000_0000 {
-            // y is inf or nan
-            if y_mant != 0 {
-                // y is NaN
-                // pow(1, NaN) = 1
-                // pow(x, NaN) = NaN
-                return if x_u == 1f64.to_bits() { 1.0 } else { y };
-            }
-
-            // Now y is +-Inf
-            if f64::from_bits(x_abs).is_nan() {
-                // pow(NaN, +-Inf) = NaN
-                return x;
-            }
-
-            if x_a == 0x3ff0_0000_0000_0000 {
-                // pow(+-1, +-Inf) = 1.0
-                return 0.0;
-            }
-
-            if x == 0.0 && y_sign {
-                // pow(+-0, -Inf) = +inf and raise FE_DIVBYZERO
-                return f64::INFINITY;
-            }
-            // pow (|x| < 1, -inf) = +inf
-            // pow (|x| < 1, +inf) = 0.0
-            // pow (|x| > 1, -inf) = 0.0
-            // pow (|x| > 1, +inf) = +inf
-            return if (x_a < 1f64.to_bits()) == y_sign {
-                f64::INFINITY
-            } else {
-                -1.0
-            };
-        }
-
-        // y is finite and non-zero.
-
-        if x_u == 1f64.to_bits() {
-            // pow(1, y) = 1
-            return 0.0;
-        }
-
-        if x == 0.0 {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                // pow(0, negative number) = inf
-                return if out_is_neg {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-            }
-            // pow(0, positive number) = 0
-            return -1.0;
-        }
-
-        if x_a == f64::INFINITY.to_bits() {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                return if out_is_neg { -1.0 } else { 1.0 };
-            }
-            return if out_is_neg {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-
-        if x_a > f64::INFINITY.to_bits() {
-            // x is NaN.
-            // pow (aNaN, 0) is already taken care above.
-            return x;
-        }
-
-        // x is finite and negative, and y is a finite integer.
-        if x_sign {
-            if is_integer(y) {
-                if is_odd_integer(y) {
-                    // sign = -1.0;
-                    static CS: [f64; 2] = [1.0, -1.0];
-
-                    // set sign to 1 for y even, to -1 for y odd
-                    let y_parity = if (y.abs()) >= f64::from_bits(0x4340000000000000) {
-                        0usize
-                    } else {
-                        (y as i64 & 0x1) as usize
-                    };
-                    s = CS[y_parity];
-                }
-            } else {
-                // pow( negative, non-integer ) = NaN
-                return f64::NAN;
+    let u = one_plus(x);
+    if u.lo == 0.0 {
+        // 1 + x is exact: compound(x, y) - 1 = powm1(1 + x, y). Small
+        // integer y with 1 + x >= 2 squares instead.
+        if y.to_bits() <= POWI_MAX_POS && u.hi >= 2.0 && is_integer(y) {
+            if let Some(result) = powm1_powi(u.hi, y) {
+                return result;
             }
         }
-
-        // y is finite and non-zero.
-
-        if x_u == 1f64.to_bits() {
-            // pow(1, y) = 1
-            return 0.0;
-        }
-
-        if x == 0.0 {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                // pow(0, negative number) = inf
-                return if out_is_neg {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-            }
-            // pow(0, positive number) = 0
-            return if out_is_neg { -0.0 } else { 0.0 };
-        }
-
-        if x_a == f64::INFINITY.to_bits() {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                return -1.;
-            }
-            return if out_is_neg {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-
-        if x_a > f64::INFINITY.to_bits() {
-            // x is NaN.
-            // pow (aNaN, 0) is already taken care above.
-            return x;
-        }
+        return crate::f_powm1(u.hi, y);
     }
-
-    // evaluate (1+x)^y explicitly for integer y in [-1024,1024] range and |x|<2^64
-
-    #[cfg(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    ))]
-    let straight_path_precondition: bool = true;
-    #[cfg(not(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    )))]
-    let straight_path_precondition: bool = y.is_sign_positive();
-    // this is correct only for positive exponent number without FMA,
-    // otherwise reciprocal may overflow.
-    if is_integer(y)
-        && y_a <= 0x4059800000000000u64
-        && x_a <= 0x4090000000000000u64
-        && x_a > 0x3cc0_0000_0000_0000
-        && straight_path_precondition
-    {
-        let mut s = DoubleDouble::from_full_exact_add(1.0, x);
-        let mut iter_count = unsafe { y.abs().to_int_unchecked::<usize>() };
-
-        // exponentiation by squaring: O(log(y)) complexity
-        let mut acc = if iter_count % 2 != 0 {
-            s
-        } else {
-            DoubleDouble::new(0., 1.)
-        };
-
-        while {
-            iter_count >>= 1;
-            iter_count
-        } != 0
-        {
-            s = DoubleDouble::mult(s, s);
-            if iter_count % 2 != 0 {
-                acc = DoubleDouble::mult(acc, s);
-            }
-        }
-
-        let mut dz = if y.is_sign_negative() {
-            acc.recip()
-        } else {
-            acc
-        };
-
-        dz = DoubleDouble::full_add_f64(dz, -1.);
-        let ub = dz.hi + f_fmla(f64::from_bits(0x3c40000000000000), -dz.hi, dz.lo); // 2^-59
-        let lb = dz.hi + f_fmla(f64::from_bits(0x3c40000000000000), dz.hi, dz.lo); // 2^-59
-        if ub == lb {
-            return dz.to_f64();
-        }
-        return mul_fixed_power_hard(x, y);
+    if y == 1.0 {
+        return x;
     }
-
-    // approximate log1p(x)
-    let l = log1p_fast_dd(x);
-
-    let ey = ((y.to_bits() >> 52) & 0x7ff) as i32;
-    if ey < 0x36 || ey >= 0x7f5 {
-        return 0.;
-    }
-
+    let (l, cancel) = compound_log1p(x, u);
     let r = DoubleDouble::quick_mult_f64(l, y);
-    let res = pow_expm1_1(r, s);
+    compound_m1_core(x, Exponent::Real(y), u, l, r, cancel)
+}
 
-    res.to_f64()
+/// expm1(r) for r = e log(1 + x) with the error bound ERR_SLOPE, shared by
+/// f_compound_m1 (e = y) and f_compound_rootn_m1 (e = 1/n, where r is
+/// l / n rounded as l y is: see notes/compound_bounds.py).
+#[inline(always)]
+pub(crate) fn compound_m1_core(
+    x: f64,
+    e: Exponent,
+    u: DoubleDouble,
+    l: DoubleDouble,
+    r: DoubleDouble,
+    cancel: bool,
+) -> f64 {
+    let a = f64::from_bits(ERR_SLOPE[cancel as usize]);
+
+    let ar = r.hi.abs();
+    if ar < f64::from_bits(0x3b30_0000_0000_0000) {
+        // |r| < 2^-76: expm1(r) = r * (1 + r/2 + ...), and r/2 is below
+        // 2^-77, inside the error bound.
+        if ar < f64::from_bits(0x0360_0000_0000_0000) {
+            return compound_m1_tiny(x, e, u, l, cancel);
+        }
+        let w = DoubleDouble::from_exact_add(r.hi, r.lo);
+        let res_min = w.hi + f_fmla(a, -w.hi, w.lo);
+        let res_max = w.hi + f_fmla(a, w.hi, w.lo);
+        if res_min == res_max {
+            // |w| > 2^-970: normal.
+            return res_max;
+        }
+        if let Exponent::Real(y) = e {
+            if let Some(result) = compound_m1_midpoint(x, y) {
+                return result;
+            }
+        }
+        return compound_m1_slow(x, e, u, w, 0, a);
+    }
+
+    if !(r.hi >= EXPM1_LOWER && r.hi <= POW_EXP_RHO3) {
+        // Overflow, or (1 + x)^y < 2^-54 and the result rounds to -1.
+        return if r.hi > 0.0 { f64::INFINITY } else { -1.0 };
+    }
+
+    let (w, m) = if ar < f64::from_bits(0x3f10_0000_0000_0000) {
+        // |r| < 2^-14: the reduction would give k = 0 anyway. Normalize r.
+        (expm1_poly(DoubleDouble::from_exact_add(r.hi, r.lo)), 0)
+    } else {
+        powm1_expm1_core(r)
+    };
+    let err = f_fmla(a, ar, a);
+    let res_min = w.hi + f_fmla(err, -w.hi, w.lo);
+    let res_max = w.hi + f_fmla(err, w.hi, w.lo);
+    if res_min == res_max && m < 1024 {
+        // -55 <= m <= 1023 and the scaled result is normal or overflows.
+        return res_max * f64::from_bits(((m + 1023) as u64) << 52);
+    }
+    compound_m1_slow(x, e, u, w, m, err)
+}
+
+/// For |x| < 2^-12 and |x (y - 1)| < 2^-55: when y x is a binary64
+/// midpoint, the result rounds by the sign of t = (1 + x)^y - 1 - y x, which
+/// is that of y (y - 1) since t = y (y - 1) x^2/2 (1 + (y - 2) x/3 + ...)
+/// with |(y - 2) x| < 2^-11. Then |t| < 2^-55.9 |y x|, less than the
+/// distance 2^-54 |y x| from the midpoint to the binary64 numbers next to
+/// it. Returns None otherwise.
+#[inline(never)]
+fn compound_m1_midpoint(x: f64, y: f64) -> Option<f64> {
+    // 2^-900 < |x| < 2^-12 and |y| < 2^900 keep the product exact, also
+    // with Dekker's splitting, once |y x| > 2^-900.
+    let (ax, ay) = (x.abs(), y.abs());
+    if !(ax < f64::from_bits(0x3f30_0000_0000_0000)
+        && ax > f64::from_bits(0x07b0_0000_0000_0000)
+        && ay < f64::from_bits(0x7830_0000_0000_0000)
+        && (x * (y - 1.0)).abs() < f64::from_bits(0x3c80_0000_0000_0000))
+    {
+        return None;
+    }
+    let p = DoubleDouble::from_exact_mult(y, x);
+    if p.hi.abs() < f64::from_bits(0x07b0_0000_0000_0000) {
+        return None;
+    }
+    let p = DoubleDouble::from_exact_add(p.hi, p.lo);
+    if p.lo == 0.0 {
+        return None;
+    }
+    // p.hi + 2 p.lo is the other neighbour exactly when p is a midpoint.
+    let s = p.hi + 2.0 * p.lo;
+    if s - p.hi != 2.0 * p.lo {
+        return None;
+    }
+    let t_positive = (y > 1.0) || (y < 0.0);
+    Some(if t_positive == (p.lo > 0.0) { s } else { p.hi })
+}
+
+/// |y log(1 + x)| < 2^-969: the result is r rounded, possibly subnormal.
+#[cold]
+#[inline(never)]
+fn compound_m1_tiny(x: f64, e: Exponent, u: DoubleDouble, l: DoubleDouble, cancel: bool) -> f64 {
+    // Recompute r scaled by 2^200, which keeps its low part normal.
+    const S: f64 = f64::from_bits(0x4c70_0000_0000_0000);
+    let (rs, negative_e) = match e {
+        Exponent::Real(y) => (DoubleDouble::quick_mult_f64(l, y * S), y < 0.0),
+        Exponent::InvN(n) => (
+            DoubleDouble::div_dd_f64(DoubleDouble::new(l.lo * S, l.hi * S), n as f64),
+            n < 0,
+        ),
+    };
+    let rs = DoubleDouble::from_exact_add(rs.hi, rs.lo);
+    if rs.hi.abs() < f64::from_bits(0x0010_0000_0000_0000) {
+        // |r| < 2^-1222 (1 + 2^-70): the result rounds to zero, with the
+        // sign of e log(1 + x).
+        return if (x < 0.0) != negative_e { -0.0 } else { 0.0 };
+    }
+    let ex = ((rs.hi.to_bits() >> 52) & 0x7ff) as i64 - 1023;
+    let norm = f64::from_bits(((1023 - ex) as u64) << 52);
+    let v = DoubleDouble::new(rs.lo.abs() * norm, rs.hi.abs() * norm);
+    let v = if rs.hi.is_sign_negative() == rs.lo.is_sign_negative() {
+        v
+    } else {
+        DoubleDouble::new(-v.lo, v.hi)
+    };
+    // expm1(r) = r (1 + r/2 + ...) with |r| < 2^-969.
+    let err =
+        f64::from_bits(COMPOUND_LOG_ERR[cancel as usize]) + f64::from_bits(0x3a50_0000_0000_0000);
+    let s = if rs.hi.is_sign_negative() { -1.0 } else { 1.0 };
+    if let Some(result) = round_scaled_dd(v, ex - 200, err, s) {
+        return result;
+    }
+    compound_m1_slow(x, e, u, rs, 0, 0.0)
 }
 
 #[cold]
 #[inline(never)]
-fn mul_fixed_power_hard(x: f64, y: f64) -> f64 {
-    const ONE: DyadicFloat128 = DyadicFloat128 {
-        sign: DyadicSign::Pos,
-        exponent: -127,
-        mantissa: 0x80000000_00000000_00000000_00000000_u128,
-    };
-    const M_ONE: DyadicFloat128 = DyadicFloat128 {
-        sign: DyadicSign::Neg,
-        exponent: -127,
-        mantissa: 0x80000000_00000000_00000000_00000000_u128,
-    };
-    let mut s = DyadicFloat128::new_from_f64(x) + ONE;
-    let mut iter_count = unsafe { y.abs().to_int_unchecked::<usize>() };
-
-    // exponentiation by squaring: O(log(y)) complexity
-    let mut acc = if iter_count % 2 != 0 { s } else { ONE };
-
-    while {
-        iter_count >>= 1;
-        iter_count
-    } != 0
-    {
-        s = s * s;
-        if iter_count % 2 != 0 {
-            acc = acc * s;
+fn compound_m1_slow(
+    x: f64,
+    e: Exponent,
+    u: DoubleDouble,
+    w: DoubleDouble,
+    m: i64,
+    err: f64,
+) -> f64 {
+    if m == 1024 && w.hi.abs() >= 0.5 {
+        // Results above 2^1023: scale in two steps.
+        if let Some(result) = round_scaled_dd(w, m, err, 1.0) {
+            return result;
         }
     }
-
-    if y.is_sign_negative() {
-        (acc.reciprocal() + M_ONE).fast_as_f64()
-    } else {
-        (acc + M_ONE).fast_as_f64()
+    match e {
+        Exponent::Real(y) => {
+            if let Some(result) = compound_exact(u, y, true) {
+                return result.fast_as_f64();
+            }
+            if x.abs() < f64::from_bits(0x3f30_0000_0000_0000)
+                && (x * y).abs() < f64::from_bits(0x3f80_0000_0000_0000)
+            {
+                return compound_m1_small_dyadic(x, y).fast_as_f64();
+            }
+        }
+        Exponent::InvN(n) => {
+            // Exact results are binary64 numbers, which the 128-bit value
+            // rounds to; only x/n on a subnormal midpoint needs care.
+            if let Some(result) = rootn_m1_subnormal_midpoint(x, n, -1075) {
+                return result;
+            }
+        }
     }
+    let l = compound_log1p_dyadic(x, u) * e.to_dyadic();
+    expm1_dyadic_f64(l)
 }
 
 #[cfg(test)]
@@ -527,7 +338,7 @@ mod tests {
         );
         assert_eq!(
             f_compound_m1(5.8639503496997932E-148, -7.1936801558778956E+305),
-            0.0
+            -1.0
         );
         assert_eq!(
             f_compound_m1(0.9908447265624999,
@@ -562,7 +373,8 @@ mod tests {
         assert_eq!(f_compound_m1(2.4324324, 1.4324324), 4.850778380908823);
         assert_eq!(f_compound_m1(2., 5.), 242.);
         assert_eq!(f_compound_m1(0.4324324, 126.4324324), 5.40545942023447e19);
-        assert!(f_compound_m1(-0.4324324, 126.4324324).is_nan());
+        assert_eq!(f_compound_m1(-0.4324324, 126.4324324), -1.0);
+        assert!(f_compound_m1(-1.4324324, 126.4324324).is_nan());
         assert_eq!(f_compound_m1(0.0, 0.0), 0.0);
         assert_eq!(f_compound_m1(0.0, -1. / 2.), 0.0);
         assert_eq!(f_compound_m1(-1., -1. / 2.), f64::INFINITY);
