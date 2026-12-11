@@ -26,96 +26,16 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dd_fmla, is_integerf};
-use crate::double_double::DoubleDouble;
+use crate::common::{f_fmla, is_integerf};
+use crate::compound::compound_core::{
+    Exponent, compound_f32_slow, compound_special, f32_round_ulps,
+};
 use crate::rounding::CpuRoundTiesEven;
-use std::hint::black_box;
 
 #[cold]
 #[inline(never)]
 fn as_compoundf_special(x: f32, y: f32) -> f32 {
-    let nx = x.to_bits();
-    let ny = y.to_bits();
-    let ax: u32 = nx.wrapping_shl(1);
-    let ay: u32 = ny.wrapping_shl(1);
-
-    if ax == 0 || ay == 0 {
-        // x or y is 0
-        if ax == 0 {
-            // compound(0,y) = 1 except for y = sNaN
-            return if y.is_nan() { x + y } else { 1.0 };
-        }
-
-        if ay == 0 {
-            // compound (x, 0)
-            if x.is_nan() {
-                return x + y;
-            } // x = sNaN
-            return if x < -1.0 {
-                f32::NAN // rule (g)
-            } else {
-                1.0
-            }; // rule (a)
-        }
-    }
-
-    let mone = (-1.0f32).to_bits();
-    if ay >= 0xffu32 << 24 {
-        // y=Inf/NaN
-        // the case x=0 was already checked above
-        if ax > 0xffu32 << 24 {
-            return x + y;
-        } // x=NaN
-        if ay == 0xffu32 << 24 {
-            // y = +/-Inf
-            if nx > mone {
-                return f32::NAN;
-            } // rule (g)
-            let sy = ny >> 31; // sign bit of y
-            if nx == mone {
-                return if sy == 0 {
-                    0.0 // Rule (c)
-                } else {
-                    f32::INFINITY // Rule (b)
-                };
-            }
-            if x < 0.0 {
-                return if sy == 0 { 0.0 } else { f32::INFINITY };
-            }
-            if x > 0.0 {
-                return if sy != 0 { 0.0 } else { f32::INFINITY };
-            }
-            return 1.0;
-        }
-        return x + y; // case y=NaN
-    }
-
-    if nx >= mone || nx >= 0xffu32 << 23 {
-        // x is Inf, NaN or <= -1
-        if ax == 0xffu32 << 24 {
-            // x is +Inf or -Inf
-            if (nx >> 31) != 0 {
-                return f32::NAN;
-            } // x = -Inf, rule (g)
-            // (1 + Inf)^y = +Inf for y > 0, +0 for y < 0
-            return if (ny >> 31) != 0 { 1.0 / x } else { x };
-        }
-        if ax > 0xffu32 << 24 {
-            return x + y;
-        } // x is NaN
-        if nx > mone {
-            return f32::NAN; // x < -1.0: rule (g)
-        }
-        // now x = -1
-        return if (ny >> 31) != 0 {
-            // y < 0
-            f32::INFINITY
-        } else {
-            // y > 0
-            0.0
-        };
-    }
-    0.0
+    compound_special(x as f64, y as f64) as f32
 }
 
 #[inline]
@@ -134,15 +54,49 @@ pub(crate) fn log2p1_polyeval_1(z: f64) -> f64 {
         0x3fca645337c29e27,
     ];
 
+    // Plain multiply-adds without FMA: the extra product roundings add
+    // below 2^-59 to the relative error (see notes/compound_bounds.py).
     let z2 = z * z;
-    let mut c5 = dd_fmla(f64::from_bits(P[6]), z, f64::from_bits(P[5]));
-    let c3 = dd_fmla(f64::from_bits(P[4]), z, f64::from_bits(P[3]));
-    let mut c1 = dd_fmla(f64::from_bits(P[2]), z, f64::from_bits(P[1]));
+    let mut c5 = f_fmla(f64::from_bits(P[6]), z, f64::from_bits(P[5]));
+    let c3 = f_fmla(f64::from_bits(P[4]), z, f64::from_bits(P[3]));
+    let mut c1 = f_fmla(f64::from_bits(P[2]), z, f64::from_bits(P[1]));
     let z4 = z2 * z2;
-    c5 = dd_fmla(f64::from_bits(P[7]), z2, c5);
-    c1 = dd_fmla(c3, z2, c1);
-    c1 = dd_fmla(c5, z4, c1);
+    c5 = f_fmla(f64::from_bits(P[7]), z2, c5);
+    c1 = f_fmla(c3, z2, c1);
+    c1 = f_fmla(c5, z4, c1);
     z * c1
+}
+
+/// r t - 1 for r = LOG2P1_COMPOUNDF_INV[i] and 1/sqrt(2) < t < sqrt(2),
+/// rounded once: the fused multiply-add, or without FMA, r th - 1 and r tl
+/// for t = th + tl with th holding all but the 8 low bits of t. The table
+/// entries have at most 8 significant bits, so r th (53 bits), r th - 1
+/// (Sterbenz, as |r t - 1| <= 1/64) and r tl are exact, and the sum rounds
+/// the same exact value.
+#[inline(always)]
+pub(crate) fn log2p1_reduce(r: f64, t: f64) -> f64 {
+    #[cfg(any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "fma"
+        ),
+        target_arch = "aarch64"
+    ))]
+    {
+        f_fmla(r, t, -1.0)
+    }
+    #[cfg(not(any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "fma"
+        ),
+        target_arch = "aarch64"
+    )))]
+    {
+        let th = f64::from_bits(t.to_bits() & !0xff);
+        let tl = t - th;
+        (r * th - 1.0) + r * tl
+    }
 }
 
 // for 0<=i<46, inv[i] approximates 1/t for 1/2+(i+13)/64 <= t < 1/2+(i+14)/64
@@ -260,11 +214,13 @@ fn compoundf_expf_poly(z: f64) -> f64 {
         0x3fac6b167e579bee,
         0x3f83b2b3428d06de,
     ];
+    // Plain multiply-adds without FMA: the extra product roundings add
+    // below 2^-59 to the absolute error (see notes/compound_bounds.py).
     let z2 = z * z;
-    let c3 = dd_fmla(f64::from_bits(Q[4]), z, f64::from_bits(Q[3]));
-    let c0 = dd_fmla(f64::from_bits(Q[1]), z, f64::from_bits(Q[0]));
-    let c2 = dd_fmla(c3, z, f64::from_bits(Q[2]));
-    dd_fmla(c2, z2, c0)
+    let c3 = f_fmla(f64::from_bits(Q[4]), z, f64::from_bits(Q[3]));
+    let c0 = f_fmla(f64::from_bits(Q[1]), z, f64::from_bits(Q[0]));
+    let c2 = f_fmla(c3, z, f64::from_bits(Q[2]));
+    f_fmla(c2, z2, c0)
 }
 
 pub(crate) fn compoundf_log2p1_fast(x: f64) -> f64 {
@@ -290,7 +246,7 @@ pub(crate) fn compoundf_log2p1_fast(x: f64) -> f64 {
     v = (f64::from_bits(v) + 2.0).to_bits(); // add 2 so that v.f is always in the binade [2, 4)
     let i = (v >> 45) as i32 - 0x2002d; // 0 <= i <= 45
     let r = f64::from_bits(LOG2P1_COMPOUNDF_INV[i as usize]);
-    let z = dd_fmla(r, t, -1.0); // exact, -1/64 <= z <= 1/64
+    let z = log2p1_reduce(r, t); // exact, -1/64 <= z <= 1/64
     // we approximates log2(t) by -log2(r) + log2(r*t)
     let p = log2p1_polyeval_1(z);
     // p approximates log2(r*t) with rel. error < 2^-49.642, and |p| < 2^-5.459
@@ -376,7 +332,7 @@ pub(crate) static COMPOUNDF_EXP2_U: [(u64, u64); 33] = [
 where t is an approximation of y*log2(1+x) with absolute error < 2^-40.680,
 assuming 0x1.7154759a0df53p-24 <= |t| <= 150
 exact is non-zero iff (1+x)^y is exact or midpoint */
-fn exp2_fast(t: f64) -> f64 {
+fn exp2_fast(t: f64) -> Option<f32> {
     let k = t.cpu_round_ties_even(); // 0 <= |k| <= 150
     let mut r = t - k; // |r| <= 1/2, exact
     let mut v: u64 = (3.015625 + r).to_bits(); // 2.5 <= v <= 3.5015625
@@ -394,589 +350,104 @@ fn exp2_fast(t: f64) -> f64 {
     2^u = 2^t * (1 + eps) with eps < 2^(2^-40.680)-1 < 2^-41.208.
     The total absolute error is thus bounded by 2^-43.035 + 2^-41.208
     < 2^-40.849. */
-    let mut err: u64 = 0x3d61d00000000000; // 2^-40.849 < 0x1.1dp-41
-    let ik = k as i64;
-    v = v.wrapping_add(ik.wrapping_shl(52) as u64); // scale v by 2^k, k is already integer
-
-    // in case of potential underflow, we defer to the accurate path
-    if f64::from_bits(v) < f64::from_bits(0x38100000000008e2) {
-        return -1.0;
-    }
-    err = err.wrapping_add((ik << 52) as u64); // scale the error by 2^k too
-    let lb = (f64::from_bits(v) - f64::from_bits(err)) as f32;
-    let rb = (f64::from_bits(v) + f64::from_bits(err)) as f32;
-    if lb != rb {
-        return -1.0;
-    } // rounding test failed
-
-    f64::from_bits(v)
+    // With |t| < 151 the error on t is below 2^-40.671, and the bound
+    // becomes 2^-40.843 < 0x1.2p-41 (see notes/compound_bounds.py). Since
+    // 0.69 < v < 1.44, that is below 4608 units of the binade of v.
+    // Scale v by 2^k: -151 <= k <= 128 keeps it normal.
+    v = v.wrapping_add((k as i64).wrapping_shl(52) as u64);
+    f32_round_ulps::<4800>(f64::from_bits(v))
 }
 
-// 2^e/sqrt(2) < h < 2^e*sqrt(2), with -29 <= e <= 128
-// divide h, l by 2^e
-pub(crate) static LOG2P1_SCALE: [u64; 158] = [
-    0x41c0000000000000,
-    0x41b0000000000000,
-    0x41a0000000000000,
-    0x4190000000000000,
-    0x4180000000000000,
-    0x4170000000000000,
-    0x4160000000000000,
-    0x4150000000000000,
-    0x4140000000000000,
-    0x4130000000000000,
-    0x4120000000000000,
-    0x4110000000000000,
-    0x4100000000000000,
-    0x40f0000000000000,
-    0x40e0000000000000,
-    0x40d0000000000000,
-    0x40c0000000000000,
-    0x40b0000000000000,
-    0x40a0000000000000,
-    0x4090000000000000,
-    0x4080000000000000,
-    0x4070000000000000,
-    0x4060000000000000,
-    0x4050000000000000,
-    0x4040000000000000,
-    0x4030000000000000,
-    0x4020000000000000,
-    0x4010000000000000,
-    0x4000000000000000,
-    0x3ff0000000000000,
-    0x3fe0000000000000,
-    0x3fd0000000000000,
-    0x3fc0000000000000,
-    0x3fb0000000000000,
-    0x3fa0000000000000,
-    0x3f90000000000000,
-    0x3f80000000000000,
-    0x3f70000000000000,
-    0x3f60000000000000,
-    0x3f50000000000000,
-    0x3f40000000000000,
-    0x3f30000000000000,
-    0x3f20000000000000,
-    0x3f10000000000000,
-    0x3f00000000000000,
-    0x3ef0000000000000,
-    0x3ee0000000000000,
-    0x3ed0000000000000,
-    0x3ec0000000000000,
-    0x3eb0000000000000,
-    0x3ea0000000000000,
-    0x3e90000000000000,
-    0x3e80000000000000,
-    0x3e70000000000000,
-    0x3e60000000000000,
-    0x3e50000000000000,
-    0x3e40000000000000,
-    0x3e30000000000000,
-    0x3e20000000000000,
-    0x3e10000000000000,
-    0x3e00000000000000,
-    0x3df0000000000000,
-    0x3de0000000000000,
-    0x3dd0000000000000,
-    0x3dc0000000000000,
-    0x3db0000000000000,
-    0x3da0000000000000,
-    0x3d90000000000000,
-    0x3d80000000000000,
-    0x3d70000000000000,
-    0x3d60000000000000,
-    0x3d50000000000000,
-    0x3d40000000000000,
-    0x3d30000000000000,
-    0x3d20000000000000,
-    0x3d10000000000000,
-    0x3d00000000000000,
-    0x3cf0000000000000,
-    0x3ce0000000000000,
-    0x3cd0000000000000,
-    0x3cc0000000000000,
-    0x3cb0000000000000,
-    0x3ca0000000000000,
-    0x3c90000000000000,
-    0x3c80000000000000,
-    0x3c70000000000000,
-    0x3c60000000000000,
-    0x3c50000000000000,
-    0x3c40000000000000,
-    0x3c30000000000000,
-    0x3c20000000000000,
-    0x3c10000000000000,
-    0x3c00000000000000,
-    0x3bf0000000000000,
-    0x3be0000000000000,
-    0x3bd0000000000000,
-    0x3bc0000000000000,
-    0x3bb0000000000000,
-    0x3ba0000000000000,
-    0x3b90000000000000,
-    0x3b80000000000000,
-    0x3b70000000000000,
-    0x3b60000000000000,
-    0x3b50000000000000,
-    0x3b40000000000000,
-    0x3b30000000000000,
-    0x3b20000000000000,
-    0x3b10000000000000,
-    0x3b00000000000000,
-    0x3af0000000000000,
-    0x3ae0000000000000,
-    0x3ad0000000000000,
-    0x3ac0000000000000,
-    0x3ab0000000000000,
-    0x3aa0000000000000,
-    0x3a90000000000000,
-    0x3a80000000000000,
-    0x3a70000000000000,
-    0x3a60000000000000,
-    0x3a50000000000000,
-    0x3a40000000000000,
-    0x3a30000000000000,
-    0x3a20000000000000,
-    0x3a10000000000000,
-    0x3a00000000000000,
-    0x39f0000000000000,
-    0x39e0000000000000,
-    0x39d0000000000000,
-    0x39c0000000000000,
-    0x39b0000000000000,
-    0x39a0000000000000,
-    0x3990000000000000,
-    0x3980000000000000,
-    0x3970000000000000,
-    0x3960000000000000,
-    0x3950000000000000,
-    0x3940000000000000,
-    0x3930000000000000,
-    0x3920000000000000,
-    0x3910000000000000,
-    0x3900000000000000,
-    0x38f0000000000000,
-    0x38e0000000000000,
-    0x38d0000000000000,
-    0x38c0000000000000,
-    0x38b0000000000000,
-    0x38a0000000000000,
-    0x3890000000000000,
-    0x3880000000000000,
-    0x3870000000000000,
-    0x3860000000000000,
-    0x3850000000000000,
-    0x3840000000000000,
-    0x3830000000000000,
-    0x3820000000000000,
-    0x3810000000000000,
-    0x3800000000000000,
-    0x37f0000000000000,
-];
-
-/* put in h+l an approximation of log2(1+zh+zl)
-   for |zh| <= 1/64 + 2^-51.508, |zl| < 2^-58 and |zl| < ulp(zh).
-   We have |h|, |h+l| < 2^-5.459, |l| < 2^-56.162,
-   the relative error is bounded by 2^-91.196,
-   and |l| < 2^-50.523 |h| (see analyze_p2() in compoundf.sage).
-*/
-
-/* degree-13 polynomial generated by Sollya which approximates
-   log2(1+z) for |z| <= 1/64 with relative error < 2^-93.777
-   (cf file p2.sollya)
-*/
-static LOG2P1_LOG2_POLY: [u64; 18] = [
-    0x3ff71547652b82fe,
-    0x3c7777d0ffda0d80,
-    0xbfe71547652b82fe,
-    0xbc6777d0fd20b49c,
-    0x3fdec709dc3a03fd,
-    0x3c7d27f05171b74a,
-    0xbfd71547652b82fe,
-    0xbc57814e70b828b0,
-    0x3fd2776c50ef9bfe,
-    0x3c7e4f63e12bff83,
-    0xbfcec709dc3a03f4,
-    0x3fca61762a7adecc,
-    0xbfc71547652d8849,
-    0x3fc484b13d7e7029,
-    0xbfc2776c1b2a40fd,
-    0x3fc0c9a80f9b7c1c,
-    0xbfbecc6801121200,
-    0x3fbc6e4b91fd10e5,
-];
-
-fn log2_poly2(z: DoubleDouble) -> DoubleDouble {
-    /* since we can't expect a relative accuracy better than 2^-93.777,
-    the lower part of the double-double approximation only needs to
-    have about 94-53 = 41 accurate bits. Since |p7*z^7/p1| < 2^-44,
-    we evaluate terms of degree 7 or more in double precision only. */
-    let mut h = f64::from_bits(LOG2P1_LOG2_POLY[4 + 13]); // degree 13
-
-    for i in 7..=12 {
-        h = dd_fmla(z.hi, z.hi, f64::from_bits(LOG2P1_LOG2_POLY[4 + i]));
-    }
-
-    let mut v = DoubleDouble::quick_mult_f64(z, h);
-    let t = DoubleDouble::from_exact_add(v.hi, f64::from_bits(LOG2P1_LOG2_POLY[10]));
-    v.hi = t.hi;
-    v.lo += t.lo;
-
-    v = DoubleDouble::quick_mult(v, z);
-
-    let t = DoubleDouble::from_exact_add(v.hi, f64::from_bits(LOG2P1_LOG2_POLY[8]));
-    v.hi = t.hi;
-    v.lo += t.lo + f64::from_bits(LOG2P1_LOG2_POLY[9]);
-
-    v = DoubleDouble::quick_mult(v, z);
-
-    let t = DoubleDouble::from_exact_add(v.hi, f64::from_bits(LOG2P1_LOG2_POLY[6]));
-    v.hi = t.hi;
-    v.lo += t.lo + f64::from_bits(LOG2P1_LOG2_POLY[7]);
-
-    v = DoubleDouble::quick_mult(v, z);
-
-    let t = DoubleDouble::from_exact_add(v.hi, f64::from_bits(LOG2P1_LOG2_POLY[4]));
-    v.hi = t.hi;
-    v.lo += t.lo + f64::from_bits(LOG2P1_LOG2_POLY[5]);
-
-    v = DoubleDouble::quick_mult(v, z);
-
-    let t = DoubleDouble::from_exact_add(v.hi, f64::from_bits(LOG2P1_LOG2_POLY[2]));
-    v.hi = t.hi;
-    v.lo += t.lo + f64::from_bits(LOG2P1_LOG2_POLY[3]);
-
-    v = DoubleDouble::quick_mult(v, z);
-
-    let t = DoubleDouble::from_exact_add(v.hi, f64::from_bits(LOG2P1_LOG2_POLY[0]));
-    v.hi = t.hi;
-    v.lo += t.lo + f64::from_bits(LOG2P1_LOG2_POLY[1]);
-
-    v = DoubleDouble::quick_mult(v, z);
-
-    v
-}
-
-/* assuming -1 < x < 2^128, and x is representable in binary32,
-put in h+l a double-double approximation of log2(1+x),
-with relative error bounded by 2^-91.123, and |l| < 2^-48.574 |h|
-(see analyze_log2p1_accurate() in compoundf.sage) */
-pub(crate) fn compoundf_log2p1_accurate(x: f64) -> DoubleDouble {
-    let mut v_dd = if 1.0 >= x {
-        // then 1.0 >= |x| since x > -1
-        if (x as f32).abs() >= f32::from_bits(0x25000000) {
-            DoubleDouble::from_exact_add(1.0, x)
-        } else {
-            DoubleDouble::new(x, 1.0)
-        }
+/// log2(1 + x) for x > -1, x != 0, with relative error below 2^-47.997.
+#[inline(always)]
+pub(crate) fn compoundf_log2p1(x: f64) -> f64 {
+    if x.abs() < f64::from_bits(0x3e20_0000_0000_0000) {
+        // |x| < 2^-29: 1 + x is not exact.
+        /* |log2(1+x) - 1/log(2) * (x - x^2/2)| < 2^-59.584 * |log2(1+x)|
+        (cf compoundf.sollya). x * x is exact for binary32 x, so the
+        only roundings are those of the difference and the product:
+        the relative error is below 2^-50.950. */
+        const INVLOG2: f64 = f64::from_bits(0x3ff71547652b82fe);
+        INVLOG2 * (x - (x * x) * 0.5)
     } else {
-        // fast_two_sum() is exact when |x| < 2^54 by Lemma 1 condition (ii) of [1]
-        DoubleDouble::from_exact_add(x, 1.0)
-    };
-
-    // now h + l = 1 + x + eps with |eps| <= 2^-105 |h| and |l| <= ulp(h)
-    let mut v = v_dd.hi.to_bits();
-    let m = v & 0xfffffffffffffu64;
-    let e: i64 = (v >> 52) as i64 - 0x3ff + (m >= 0x6a09e667f3bcdu64) as i64;
-
-    let scale = f64::from_bits(LOG2P1_SCALE[e.wrapping_add(29) as usize]);
-    v_dd.hi *= scale;
-    v_dd.lo *= scale;
-
-    // now |h| < sqrt(2) and |l| <= ulp(h) <= 2^-52
-
-    // now 1 + x ~ 2^e * (h + l) thus log2(1+x) ~ e + log2(h+l)
-
-    v = (2.0 + v_dd.hi).to_bits(); // add 2 so that v.f is always in the binade [2, 4)
-    let i: i32 = (v >> 45) as i32 - 0x2002d; // h is near 1/2+(i+13)/64
-    let r = f64::from_bits(LOG2P1_COMPOUNDF_INV[i as usize]);
-    let mut z_dd = DoubleDouble::new(r * v_dd.lo, dd_fmla(r, v_dd.hi, -1.0)); // exact, -1/64 <= zh <= 1/64
-    // since |r| <= 0x1.68p+0 and |l| <= 2^-52, |zl| <= 2^-51.508
-    // zh + zl = r*(h+l)-1
-    // log2(h+l) = -log2(r) + log2(r*(h+l)) = -log2(r) + log2(1+zh+zl)
-    z_dd = DoubleDouble::from_exact_add(z_dd.hi, z_dd.lo);
-    // now |zh| <= 1/64 + 2^-51.508 and |zl| < 2^-58
-    /* the relative error of fast_two_sum() is bounded by 2^-105,
-    this amplified the relative error on p2() as follows:
-    (1+2^-91.196)*(1+2^-105)-1 < 2^-91.195. */
-
-    // now |zh| <= 1/64 + 2^-51.508 and |zl| < 2^-58
-    /* the relative error of fast_two_sum() is bounded by 2^-105,
-    this amplified the relative error on p2() as follows:
-    (1+2^-91.196)*(1+2^-105)-1 < 2^-91.195. */
-    let log_p = log2_poly2(z_dd);
-    // ph + pl approximates log2(1+zh+zl) with relative error < 2^-93.471
-
-    /* since |log2inv[i][0]| < 1 and e is integer, the precondition of
-    fast_two_sum is fulfilled: either |e| >= 1, or e=0 and fast_two_sum
-    is exact */
-    let log2_inv = LOG2P1_COMPOUNDF_LOG2_INV[i as usize];
-    v_dd = DoubleDouble::from_exact_add(e as f64, f64::from_bits(log2_inv.1));
-    v_dd.lo += f64::from_bits(log2_inv.0);
-    let mut p = DoubleDouble::from_exact_add(v_dd.hi, log_p.hi);
-    p.lo += v_dd.lo + log_p.lo;
-    p
+        compoundf_log2p1_fast(x)
+    }
 }
 
-pub(crate) fn compoundf_exp2_poly2(z: DoubleDouble) -> DoubleDouble {
-    /* Q2 is a degree-8 polynomial generated by Sollya (cf q2.sollya)
-    with absolute error < 2^-85.218 */
-
-    static Q2: [u64; 12] = [
-        0x3ff0000000000000,
-        0x3fe62e42fefa39ef,
-        0x3c7abc9d45534d06,
-        0x3fcebfbdff82c58f,
-        0xbc65e4383cf9ddf7,
-        0x3fac6b08d704a0c0,
-        0xbc46cbc55586c8f1,
-        0x3f83b2ab6fba4e77,
-        0x3f55d87fe789aec5,
-        0x3f2430912f879daa,
-        0x3eeffcc774b2367a,
-        0x3eb62c017b9bdfe6,
-    ];
-    let h2 = z.hi * z.hi;
-    let c7 = dd_fmla(f64::from_bits(Q2[11]), z.hi, f64::from_bits(Q2[10]));
-    let mut c5 = dd_fmla(f64::from_bits(Q2[9]), z.hi, f64::from_bits(Q2[8]));
-    c5 = dd_fmla(c7, h2, c5);
-    // since ulp(c5*h^5) <= 2^-86, we still compute c5*z as double
-    let z_vqh = c5 * z.hi;
-    let mut q = DoubleDouble::from_exact_add(f64::from_bits(Q2[7]), z_vqh);
-    // multiply by z
-    q = DoubleDouble::quick_mult(q, z);
-    // add coefficient of degree 3
-    let t = DoubleDouble::from_exact_add(f64::from_bits(Q2[5]), q.hi);
-    q.hi = t.hi;
-    q.lo += t.lo + f64::from_bits(Q2[6]);
-    // multiply by z and add coefficient of degree 2
-    q = DoubleDouble::quick_mult(q, z);
-    let t = DoubleDouble::from_exact_add(f64::from_bits(Q2[3]), q.hi);
-    q.hi = t.hi;
-    q.lo += t.lo + f64::from_bits(Q2[4]);
-    // multiply by h+l and add coefficient of degree 1
-    q = DoubleDouble::quick_mult(q, z);
-    let t = DoubleDouble::from_exact_add(f64::from_bits(Q2[1]), q.hi);
-    q.hi = t.hi;
-    q.lo += t.lo + f64::from_bits(Q2[2]);
-    // multiply by h+l and add coefficient of degree 0
-    q = DoubleDouble::quick_mult(q, z);
-    let t = DoubleDouble::from_exact_add(f64::from_bits(Q2[0]), q.hi);
-    q.hi = t.hi;
-    q.lo += t.lo;
-    q
-}
-
-/* return the correct rounding of (1+x)^y or -1 if the rounding test failed,
-where t is an approximation of y*log2(1+x).
-We assume |h+l| < 150, |l/h| < 2^-48.445 |h|,
-and the relative error between h+l and y*log2(1+x) is < 2^-91.120.
-x and y are the original inputs of compound. */
-fn compoundf_exp2_accurate(x_dd: DoubleDouble, x: f32, y: f32) -> f32 {
-    if y == 1.0 {
-        let res = 1.0 + x;
-        return res;
-    }
-    let k = x_dd.hi.cpu_round_ties_even(); // |k| <= 150
-
-    // check easy cases h+l is tiny thus 2^(h+l) rounds to 1, 1- or 1+
-    if k == 0. && x_dd.hi.abs() <= f64::from_bits(0x3e6715476af0d4c8) {
-        /* the relative error between h and y*log2(1+x) is bounded by
-        (1 + 2^-48.445) * (1 + 2^-91.120) - 1 < 2^-48.444.
-        2^h rounds to 1 to nearest for |h| <= H0 := 0x1.715476af0d4d9p-25.
-        The above threshold is such that h*(1+2^-48.444) < H0. */
-        return (1.0 + x_dd.hi * 0.5) as f32;
-    }
-
-    let r = x_dd.hi - k; // |r| <= 1/2, exact
-    // since r is an integer multiple of ulp(h), fast_two_sum() below is exact
-    let mut v_dd = DoubleDouble::from_exact_add(r, x_dd.lo);
-    let mut v = (3.015625 + v_dd.hi).to_bits(); // 2.5 <= v <= 3.5015625
-    // we add 2^-6 so that i is rounded to nearest
-    let i: i32 = ((v >> 46) as i32).wrapping_sub(0x10010); // 0 <= i <= 32
-    // h is near (i-16)/2^5
-    v_dd.hi -= f64::from_bits(COMPOUNDF_EXP2_T[i as usize]); // exact
-
-    // now |h| <= 2^-6
-    // 2^(h+l) = 2^k * exp2_U[i] * 2^(h+l)
-    v_dd = DoubleDouble::from_exact_add(v_dd.hi, v_dd.lo);
-    let q = compoundf_exp2_poly2(v_dd);
-
-    /* we have 0.989 < qh < 1.011, |ql| < 2^-51.959, and
-    |qh + ql - 2^(h+l)| < 2^-85.210 */
-    let exp2u = DoubleDouble::from_bit_pair(COMPOUNDF_EXP2_U[i as usize]);
-    let mut q = DoubleDouble::quick_mult(exp2u, q);
-    q = DoubleDouble::from_exact_add(q.hi, q.lo);
-    /* Total error:
-    * at input we have a relative error between h+l and y*log2(1+x) bounded
-      by 2^-91.120: h + l = y*log2(1+x) * (1 + eps1) with |eps1| < 2^-91.120.
-      Since |h+l| <= 150, this yields an absolute error bounded
-      by 150*2^-91.120 < 2^-83.891:
-      h + l = y*log2(1+x) + eps2 with |eps2| <= 150*2^-91.120 < 2^-83.891.
-    * the absolute error in q2() is bounded by 2^-85.210
-      and is multiplied by exp2_U[i] < 1.415
-    * the absolute d_mul() error is bounded by 2^-102.199
-    * the fast_two_sum() error is bounded by 2^-105
-    All this yields an absolute error on qh+ql bounded by:
-      2^-83.891 + 2^-85.210*1.415 + 2^-102.199 + 2^-105 < 2^-83.242.
-
-    We distinguish the "small" case when at input |h+l| <= 2^-9.
-    In this case k=0, i=16, thus exp2_T[i]=0, exp2_U[i]=1,
-    and absolute error in q2() is bounded by 2^-102.646,
-    and remains unchanged since the d_mul() call does not change qh, ql.
-    */
-
-    /* Rounding test: since |ql| < ulp(qh), and the error is less than ulp(qh),
-    the rounding test can fail only when the last 53-25 = 28 bits of qh
-    represent a signed number in [-1,1] (when it is -2 or 2, adding ql and
-    the error cannot cross a rounding boundary). */
-    let mut w = q.hi.to_bits();
-    if ((w.wrapping_add(1)) & 0xfffffffu64) <= 2 {
-        static ERR: [u64; 2] = [0x3abb100000000000, 0x3a2d800000000000];
-        let small: bool = k == 0. && i == 16 && x_dd.hi <= f64::from_bits(0x3f60000000000000);
-        let err = f64::from_bits(ERR[small as usize]);
-
-        w = (q.hi + (q.lo + err)).to_bits();
-        w = unsafe { w.wrapping_add(k.to_int_unchecked::<i64>().wrapping_shl(52) as u64) };
-    }
-
-    /* multiply qh+ql by 2^k: since 0.989 < qh_in < 1.011 and
-    0.707 < exp2_U[i] < 1.415, we have 0.69 < qh+ql < 1.44 */
-    v = (q.hi + q.lo).to_bits();
-    /* For RNDN, if qh fits exactly in 25 bits, and ql is tiny, so that
-    qh + ql rounds to qh, then we might have a double-rounding issue. */
-    if (w.wrapping_shl(36)) == 0 && f64::from_bits(v) == q.hi && q.lo != 0. {
-        v = v.wrapping_add((if q.lo > 0. { 1i64 } else { -1i64 }) as u64); // simulate round to odd
-    }
-    v = unsafe { v.wrapping_add(k.to_int_unchecked::<i64>().wrapping_shl(52) as u64) };
-    // there is no underflow/overflow in the scaling by 2^k since |k| <= 150
-    f64::from_bits(v) as f32
-}
-
-// at input, exact is non-zero iff (1+x)^y is exact
-// x,y=0x1.0f6f1ap+1,0x1.c643bp+5: 49 identical bits after round bit
-// x,y=0x1.ef272cp+15,-0x1.746ab2p+1: 55 identical bits after round bit
-// x,y=0x1.07ffcp+0,-0x1.921a8ap+4: 47 identical bits after round bit
-#[cold]
-#[inline(never)]
-fn compoundf_accurate(x: f32, y: f32) -> f32 {
-    let mut v = compoundf_log2p1_accurate(x as f64);
-    /* h + l is a double-double approximation of log(1+x),
-    with relative error bounded by 2^-91.123,
-    and |l| < 2^-48.574 |h| */
-    v = DoubleDouble::quick_mult_f64(v, y as f64);
-    /* h + l is a double-double approximation of y*log(1+x).
-    Since 2^-149 <= |h_in+l_in| < 128 and 2^-149 <= |y| < 2^128, we have
-    2^-298 <= |h+l| < 2^135, thus no underflow/overflow in double is possible.
-    The s_mul() error is bounded by ulp(l). Since |l_in| < 2^-48.574 |h_in|,
-    and the intermediate variable lo in s_mul() satisfies |lo| < ulp(h),
-    we have |l| < ulp(h) + |y l_in| <= ulp(h) + 2^-48.574 |y h_in|
-    < (2^-52 + 2^-48.574) |h| < 2^-48.445 |h|. The s_mul() error is thus
-    bounded by 2^-48.445*2^-52 = 2^-100.445 |h|. This yields a total relative
-    error bounded by (1+2^-91.123)*(1+2^-100.445)-1 < 2^-91.120. */
-    compoundf_exp2_accurate(v, x, y)
-}
-
-/// Computes compound function (1.0 + x)^y
+/// Computes (1+x)^y
 ///
-/// Max ULP 0.5
-#[inline]
+/// Correctly rounded. Special cases are those of [crate::f_compound]: NaN
+/// for x < -1, 1 for y = 0 (x >= -1 or NaN) and for x = +-0.
 pub fn f_compoundf(x: f32, y: f32) -> f32 {
-    /* Rules from IEEE 754-2019 for compound (x, n) with n integer:
-       (a) compound (x, 0) is 1 for x >= -1 or quiet NaN
-       (b) compound (-1, n) is +Inf and signals the divideByZero exception for n < 0
-       (c) compound (-1, n) is +0 for n > 0
-       (d) compound (+/-0, n) is 1
-       (e) compound (+Inf, n) is +Inf for n > 0
-       (f) compound (+Inf, n) is +0 for n < 0
-       (g) compound (x, n) is qNaN and signals the invalid exception for x < -1
-       (h) compound (qNaN, n) is qNaN for n <> 0.
-    */
     let mone = (-1.0f32).to_bits();
     let nx = x.to_bits();
     let ny = y.to_bits();
-    if nx >= mone {
-        return as_compoundf_special(x, y);
-    } // x <= -1 
-    // now x > -1
-
     let ax: u32 = nx.wrapping_shl(1);
     let ay: u32 = ny.wrapping_shl(1);
-    if ax == 0 || ax >= 0xffu32 << 24 || ay == 0 || ay >= 0xffu32 << 24 {
+    // x <= -1, x or y zero, infinite or NaN
+    if nx >= mone
+        || ax.wrapping_sub(1) >= (0xffu32 << 24) - 1
+        || ay.wrapping_sub(1) >= (0xffu32 << 24) - 1
+    {
         return as_compoundf_special(x, y);
-    } // x=+-0 || x=+-inf/nan || y=+-0 || y=+-inf/nan
+    }
 
-    // evaluate (1+x)^y explicitly for integer y in [-16,16] range and |x|<2^64
-    if is_integerf(y) && ay <= 0x83000000u32 && ax <= 0xbefffffeu32 {
-        if ax <= 0x62000000u32 {
-            return 1.0 + y * x;
-        } // does it work for |x|<2^-29 and |y|<=16?
-        let mut s = x as f64 + 1.;
+    let xd = x as f64;
+    let yd = y as f64;
+
+    // Integer |y| <= 16 and 2^-29 <= |x| < 2^64: 1 + x has relative error
+    // below 2^-53 (it is exact for x < 2^53), and the power by squaring and
+    // reciprocal add at most 16 roundings: the relative error is below
+    // 32 * 2^-53 = 2^-48.
+    if is_integerf(y) && ay <= 0x83000000u32 && ax <= 0xbefffffeu32 && ax >= 0x62000000u32 {
+        if y == 1.0 {
+            // 1 + x is exact for x < 2^53, and rounds to x for larger x as
+            // binary32 does: a single rounding.
+            return (xd + 1.0) as f32;
+        }
+        let mut s = xd + 1.;
         let mut iter_count = unsafe { y.abs().to_int_unchecked::<usize>() };
-
-        // exponentiation by squaring: O(log(y)) complexity
         let mut acc = if iter_count % 2 != 0 { s } else { 1. };
-
         while {
             iter_count >>= 1;
             iter_count
         } != 0
         {
-            s = s * s;
+            s *= s;
             if iter_count % 2 != 0 {
                 acc *= s;
             }
         }
-
+        // Overflows (also in binary64) give +inf.
         let dz = if y.is_sign_negative() { 1. / acc } else { acc };
-        return dz as f32;
-    }
-
-    let xd = x as f64;
-    let yd = y as f64;
-    let tx = xd.to_bits();
-    let ty = yd.to_bits();
-
-    let l: f64 = compoundf_log2p1_fast(f64::from_bits(tx));
-
-    /* l approximates log2(1+x) with relative error < 2^-47.997,
-    and 2^-149 <= |l| < 128 */
-
-    let t: u64 = (l * f64::from_bits(ty)).to_bits();
-    /* since 2^-149 <= |l| < 128 and 2^-149 <= |y| < 2^128, we have
-    2^-298 <= |t| < 2^135, thus no underflow/overflow in double is possible.
-    The relative error is bounded by (1+2^-47.997)*(1+2^-52)-1 < 2^-47.909 */
-
-    // detect overflow/underflow
-    if (t.wrapping_shl(1)) >= (0x406u64 << 53) {
-        // |t| >= 128
-        if t >= 0x3018bu64 << 46 {
-            // t <= -150
-            return black_box(f32::from_bits(0x00800000)) * black_box(f32::from_bits(0x00800000));
-        } else if (t >> 63) == 0 {
-            // t >= 128: overflow
-            return black_box(f32::from_bits(0x7e800000)) * black_box(f32::from_bits(0x7e800000));
+        // Relative error below 2^-47, that is 64 units of the binade.
+        if let Some(r) = f32_round_ulps::<128>(dz) {
+            return r;
         }
+        return compound_f32_slow(xd, Exponent::Real(yd), false);
     }
 
-    /* since |t| < 150, the absolute error on t is bounded by
-    150*2^-47.909 < 2^-40.680 */
+    // l approximates log2(1+x) with relative error < 2^-47.997, and
+    // 2^-149 <= |l| < 128; t has relative error < 2^-47.909.
+    let l = compoundf_log2p1(xd);
+    let t = l * yd;
 
-    // 2^t rounds to 1 to nearest when |t| <= 0x1.715476ba97f14p-25
-    if (t.wrapping_shl(1)) <= 0x3e6715476ba97f14u64 {
-        return if (t >> 63) != 0 {
-            black_box(1.0) - black_box(f32::from_bits(0x33000000))
-        } else {
-            black_box(1.0) + black_box(f32::from_bits(0x33000000))
-        };
+    if !(t < 128.0 && t > -151.0) {
+        // Overflow, or 2^t < 2^-150.99 rounds to +0.
+        return if t > 0.0 { f32::INFINITY } else { 0.0 };
     }
 
-    let res = exp2_fast(f64::from_bits(t));
-    if res != -1.0 {
-        return res as f32;
+    // |t| <= 0x1.715476af0d47cp-25 (with its error) gives 2^t in
+    // [1 - 2^-25, 1 + 2^-24], which rounds to 1 (ties to even). The bound
+    // sits just below -log2(1 - 2^-25).
+    if t.abs() <= f64::from_bits(0x3e6715476af0d47c) {
+        return 1.0;
     }
-    compoundf_accurate(x, y)
+
+    if let Some(r) = exp2_fast(t) {
+        return r;
+    }
+    compound_f32_slow(xd, Exponent::Real(yd), false)
 }
 
 #[cfg(test)]
@@ -990,12 +461,20 @@ mod tests {
                 0.000000000000000000000000000000000000011754944,
                 -170502050000000000000000000000000000000.
             ),
-            1.
+            0.13476242
         );
         assert_eq!(f_compoundf(1.235, 1.432), 3.1634824);
         assert_eq!(f_compoundf(2., 3.0), 27.);
         assert!(f_compoundf(-2., 5.0).is_nan());
         assert_eq!(f_compoundf(1., f32::INFINITY), f32::INFINITY);
         assert_eq!(f_compoundf(1., f32::NEG_INFINITY), 0.0);
+        // exact midpoint
+        assert_eq!(f_compoundf(-0.8818359375, 3.5), 0.00056715135);
+        assert_eq!(f_compoundf(0.91123, -16.), 3.1549513e-05);
+        // (1 + x)^y just below 1 - 2^-25.
+        assert_eq!(f_compoundf(-9.093063e-13, 32774.79), 0.99999994);
+        assert_eq!(f_compoundf(f32::NAN, 0.), 1.);
+        assert_eq!(f_compoundf(0., f32::NAN), 1.);
+        assert_eq!(f_compoundf(-1., -1.), f32::INFINITY);
     }
 }

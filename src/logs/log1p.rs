@@ -29,9 +29,7 @@
 use crate::bits::{EXP_MASK, get_exponent_f64};
 use crate::common::{dyad_fmla, f_fmla};
 use crate::double_double::DoubleDouble;
-use crate::dyadic_float::DyadicFloat128;
 use crate::logs::log1p_dd::log1p_dd;
-use crate::logs::log1p_dyadic::log1p_accurate;
 use crate::polyeval::f_polyeval4;
 
 // R1[i] = 2^-8 * nearestint( 2^8 / (1 + i * 2^-7) )
@@ -442,112 +440,6 @@ pub(crate) static LOG_R1_DD: [(u64, u64); 129] = [
     (0x3d2202380cda46be, 0x3fe5ee82aa241800),
     (0x0000000000000000, 0x0000000000000000),
 ];
-
-#[inline]
-pub(crate) fn log1p_f64_dyadic(x: f64) -> DyadicFloat128 {
-    let mut x_u = x.to_bits();
-
-    let mut x_dd = DoubleDouble::default();
-
-    let x_exp: u16 = ((x_u >> 52) & 0x7ff) as u16;
-
-    if x_exp >= EXP_BIAS {
-        // |x| >= 1
-        if x_u >= 0x4650_0000_0000_0000u64 {
-            x_dd.hi = x;
-        } else {
-            x_dd = DoubleDouble::from_exact_add(x, 1.0);
-        }
-    } else {
-        // |x| < 1
-        x_dd = DoubleDouble::from_exact_add(1.0, x);
-    }
-
-    const EXP_BIAS: u16 = (1u16 << (11 - 1u16)) - 1u16;
-
-    // At this point, x_dd is the exact sum of 1 + x:
-    //   x_dd.hi + x_dd.lo = x + 1.0 exactly.
-    //   |x_dd.hi| >= 2^-54
-    //   |x_dd.lo| < ulp(x_dd.hi)
-
-    let xhi_bits = x_dd.hi.to_bits();
-    let xhi_frac = xhi_bits & ((1u64 << 52) - 1);
-    x_u = xhi_bits;
-    // Range reduction:
-    // Find k such that |x_hi - k * 2^-7| <= 2^-8.
-    let idx: i32 = ((xhi_frac.wrapping_add(1u64 << (52 - 8))) >> (52 - 7)) as i32;
-    let x_e = (get_exponent_f64(f64::from_bits(xhi_bits)) as i32).wrapping_add(idx >> 7);
-
-    // Scale x_dd by 2^(-xh_bits.get_exponent()).
-    let s_u: i64 = (x_u & EXP_MASK) as i64 - (EXP_BIAS as i64).wrapping_shl(52);
-    // Normalize arguments:
-    //   1 <= m_dd.hi < 2
-    //   |m_dd.lo| < 2^-52.
-    // This is exact.
-    let m_hi = 1f64.to_bits() | xhi_frac;
-
-    let m_lo = if x_dd.lo.abs() > x_dd.hi * f64::from_bits(0x3800000000000000) {
-        (x_dd.lo.to_bits() as i64).wrapping_sub(s_u)
-    } else {
-        0
-    };
-
-    let m_dd = DoubleDouble::new(f64::from_bits(m_lo as u64), f64::from_bits(m_hi));
-
-    // Perform range reduction:
-    //   r * m - 1 = r * (m_dd.hi + m_dd.lo) - 1
-    //             = (r * m_dd.hi - 1) + r * m_dd.lo
-    //             = v_hi + (v_lo.hi + v_lo.lo)
-    // where:
-    //   v_hi = r * m_dd.hi - 1          (exact)
-    //   v_lo.hi + v_lo.lo = r * m_dd.lo (exact)
-    // Bounds on the values:
-    //   -0x1.69000000000edp-8 < r * m - 1 < 0x1.7f00000000081p-8
-    //   |v_lo.hi| <= |r| * |m_dd.lo| < 2^-52
-    //   |v_lo.lo| < ulp(v_lo.hi) <= 2^(-52 - 53) = 2^(-105)
-    let r = R1[idx as usize];
-    let v_hi;
-    let v_lo = DoubleDouble::from_exact_mult(m_dd.lo, f64::from_bits(r));
-
-    #[cfg(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    ))]
-    {
-        v_hi = f_fmla(f64::from_bits(r), m_dd.hi, -1.0); // Exact.
-    }
-
-    #[cfg(not(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    )))]
-    {
-        let c = f64::from_bits(
-            (idx as u64)
-                .wrapping_shl(52 - 7)
-                .wrapping_add(0x3FF0_0000_0000_0000u64),
-        );
-        v_hi = f_fmla(
-            f64::from_bits(r),
-            m_dd.hi - c,
-            f64::from_bits(RCM1[idx as usize]),
-        ); // Exact
-    }
-
-    // Range reduction output:
-    //   -0x1.69000000000edp-8 < v_hi + v_lo < 0x1.7f00000000081p-8
-    //   |v_dd.lo| < ulp(v_dd.hi) <= 2^(-7 - 53) = 2^-60
-    let mut v_dd = DoubleDouble::from_exact_add(v_hi, v_lo.hi);
-    v_dd.lo += v_lo.lo;
-
-    log1p_accurate(x_e, idx as usize, v_dd)
-}
 
 /// Computes log(x+1)
 ///

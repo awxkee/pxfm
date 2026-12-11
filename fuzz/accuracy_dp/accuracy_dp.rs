@@ -240,11 +240,18 @@ fn track_ulp(
     // );
 }
 
+/// Rounds to the nearest double, with subnormals rounded once.
+fn round_f64(v: &Float) -> f64 {
+    let (mut f, o) = Float::with_val_round(53, v, rug::float::Round::Nearest);
+    f.subnormalize_ieee_round(o, rug::float::Round::Nearest);
+    f.to_f64()
+}
+
+/// sqrt(x^2 - y^2): the squares are exact at 106 bits, and their difference
+/// is exact at 4400 bits for any exponents.
 fn cathethus(x: f64, y: f64) -> Float {
-    Float::with_val(200, x)
-        .mul(Float::with_val(200, x))
-        .sub(Float::with_val(200, y).mul(Float::with_val(200, y)))
-        .sqrt()
+    let d = Float::with_val(4400, Float::with_val(106, x) * x) - Float::with_val(106, y) * y;
+    Float::with_val(300, d.sqrt_ref())
 }
 
 fn sinc(x: f64) -> Float {
@@ -268,41 +275,37 @@ pub(crate) fn is_odd_integer(x: f64) -> bool {
     x_e + lsb as u64 == UNIT_EXPONENT
 }
 
-fn compound_m1_mpfr(x: f64, y: f64) -> Float {
-    let mpfr_x0 = Float::with_val(150, x);
-    let mpfr_x1 = Float::with_val(150, y);
-    let log1p = mpfr_x0.log2_1p().mul(&mpfr_x1);
-    let ln1pf = log1p.clone().to_f64();
-    // if ln1pf < -745.0 {
-    //     return Float::with_val(70, -1.0);
-    // } else if ln1pf > 709.0 {
-    //     return Float::with_val(69, f64::INFINITY);
-    // }
-    let exp = log1p.exp2_m1();
-    exp
-}
-
 fn powm1(x: f64, y: f64) -> Float {
     Float::with_val(200, x)
         .pow(&Float::with_val(200, y))
         .sub(&Float::with_val(200, 1))
 }
 
-fn compound_mpfr(x: f64, y: f64) -> Float {
-    let mpfr_x0 = Float::with_val(150, x);
-    let mpfr_x1 = Float::with_val(150, y);
-    let ln1p = mpfr_x0.ln_1p().mul(&mpfr_x1);
-    if x == 1. {
-        return Float::with_val(70, f64::INFINITY);
-    }
-    let ln1pf = ln1p.clone().to_f64();
-    if ln1pf < -745.0 {
-        Float::with_val(70, 1.0)
-    } else if ln1pf > 709.0 {
-        return Float::with_val(69, f64::INFINITY);
+/// (1 + x)^y, or (1 + x)^y - 1. 1 + x is exact at 2400 bits and MPFR pow is
+/// correctly rounded, so exact powers and midpoints stay exact. 4000 bits
+/// for the m1 variant cover the cancellation down to 2^-1075 and the x^2
+/// distance to a rounding boundary that tiny x can produce.
+fn compound_mpfr(x: f64, y: f64, m1: bool) -> Float {
+    let base = Float::with_val(2400, x) + 1u32;
+    let p = Float::with_val(4000, (&base).pow(&Float::with_val(53, y)));
+    if m1 && !p.is_infinite() {
+        Float::with_val(4000, p - 1u32)
     } else {
-        return ln1p.exp();
+        p
     }
+}
+
+/// (1 + x)^(1/n) - 1: 1 + x is exact at 2400 bits and mpfr_rootn_ui is
+/// correctly rounded at 4000 bits.
+fn rootn_m1_mpfr(x: f64, n: i32) -> Float {
+    let base = Float::with_val(2400, x) + 1u32;
+    let root = Float::with_val(4000, base.root_ref(n.unsigned_abs()));
+    let p = if n < 0 {
+        Float::with_val(4000, 1u32) / root
+    } else {
+        root
+    };
+    Float::with_val(4000, p - 1u32)
 }
 
 fn mpfr_cosm1(x: f64) -> Float {
@@ -334,31 +337,43 @@ fuzz_target!(|data: (f64, f64)| {
     } else {
         mpfr_x0.clone().sin().div(&mpfr_x0)
     };
-    // let compound_m1_mpfr = compound_m1_mpfr(x0, x1);
-    //
-    // //TODO: MPFR computes wrong values on subnormals.
-    // if x0.abs() > 0.000000000000000001 {
-    //     test_method_2vals_ignore_nan1(
-    //         x0,
-    //         x1,
-    //         f_compound_m1,
-    //         &compound_m1_mpfr,
-    //         "f_compound_m1".to_string(),
-    //         0.56,
-    //     );
-    // }
+    let n = x1.to_bits() as i32;
+    if x0 > -1.0 && x0.is_finite() && n != 0 {
+        let xr = f_compound_rootn_m1(x0, n);
+        let ulp = count_ulp_f64(xr, &rootn_m1_mpfr(x0, n));
+        assert!(
+            ulp <= 0.5 || !ulp.is_finite(),
+            "ULP should be less than 0.5, but it was {ulp}, using f_compound_rootn_m1 on x: {x0}, n: {n}, value {xr}"
+        );
+    }
+
+    // IEEE 754 compound is NaN for x < -1, where MPFR pow gives real values
+    // for integer y.
+    if x0 >= -1.0 {
+        test_method_2vals_ignore_nan(
+            x0,
+            x1,
+            f_compound_m1,
+            &compound_mpfr(x0, x1, true),
+            "f_compound_m1".to_string(),
+            0.5,
+        );
+    }
 
     // mpfr computes wrong values
     test_method(x0, f_sincpi, &sinc(x0), "f_sincpi".to_string(), 0.6);
 
-    test_method_2vals_ignore_nan(
-        x0,
-        x1,
-        f_cathetus,
-        &cathethus(x0, x1),
-        "f_cathethus".to_string(),
-        1.1,
-    );
+    // Compared bitwise: count_ulp_f64 measures in the ulp of the reference's
+    // binade, which overstates results just below a power of two.
+    if x0.is_finite() && x1.is_finite() && x0.abs() >= x1.abs() {
+        let xr = f_cathetus(x0, x1);
+        let want = round_f64(&cathethus(x0, x1));
+        assert_eq!(
+            xr.to_bits(),
+            want.to_bits(),
+            "f_cathetus is not correctly rounded on x: {x0:e}, y: {x1:e}, value {xr:e}, MPFR {want:e}"
+        );
+    }
 
     if x0.abs() > 2e-12 && x0.abs() < 1e10 {
         test_method(x0, f_jincpi, &jinc(x0), "f_jincpi".to_string(), 1.0);
@@ -702,17 +717,16 @@ fuzz_target!(|data: (f64, f64)| {
         "f_pow".to_string(),
         0.5,
     );
-    // let compound_mpfr = compound_mpfr(x0, x1);
-
-    // //TODO: MPFR computes wrong values on subnormals.
-    // if x0 > 0.000000000000000001 {
-    //     test_method_2vals_ignore_nan1(
-    //         x0,
-    //         x1,
-    //         f_compound,
-    //         &compound_mpfr,
-    //         "f_compound".to_string(),
-    //         0.5,
-    //     );
-    // }
+    // IEEE 754 compound is NaN for x < -1, where MPFR pow gives real values
+    // for integer y.
+    if x0 >= -1.0 {
+        test_method_2vals_ignore_nan(
+            x0,
+            x1,
+            f_compound,
+            &compound_mpfr(x0, x1, false),
+            "f_compound".to_string(),
+            0.5,
+        );
+    }
 });

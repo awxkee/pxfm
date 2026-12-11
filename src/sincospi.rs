@@ -212,10 +212,11 @@ pub(crate) fn reduce_pi_64_even_fma(x: f64) -> (f64, i64) {
 }
 
 pub(crate) trait SinCosPiBackend {
+    /// Whether `fma` is a fused multiply-add instruction.
+    const HAS_FMA: bool;
     fn fma(&self, x: f64, y: f64, z: f64) -> f64;
     fn dyad_fma(&self, x: f64, y: f64, z: f64) -> f64;
     fn polyeval3(&self, x: f64, a0: f64, a1: f64, a2: f64) -> f64;
-    fn arg_reduce_pi_64(&self, x: f64) -> (f64, i64);
     fn arg_reduce_pi_64_even(&self, x: f64) -> (f64, i64);
     fn quick_mult_f64(&self, x: DoubleDouble, y: f64) -> DoubleDouble;
     fn quick_mult(&self, x: DoubleDouble, y: DoubleDouble) -> DoubleDouble;
@@ -231,6 +232,13 @@ pub(crate) trait SinCosPiBackend {
 pub(crate) struct GenSinCosPiBackend {}
 
 impl SinCosPiBackend for GenSinCosPiBackend {
+    const HAS_FMA: bool = cfg!(any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "fma"
+        ),
+        target_arch = "aarch64"
+    ));
     #[inline(always)]
     fn fma(&self, x: f64, y: f64, z: f64) -> f64 {
         f_fmla(x, y, z)
@@ -243,10 +251,6 @@ impl SinCosPiBackend for GenSinCosPiBackend {
     fn polyeval3(&self, x: f64, a0: f64, a1: f64, a2: f64) -> f64 {
         use crate::polyeval::f_polyeval3;
         f_polyeval3(x, a0, a1, a2)
-    }
-    #[inline(always)]
-    fn arg_reduce_pi_64(&self, x: f64) -> (f64, i64) {
-        reduce_pi_64(x)
     }
     #[inline(always)]
     fn arg_reduce_pi_64_even(&self, x: f64) -> (f64, i64) {
@@ -292,6 +296,7 @@ pub(crate) struct FmaSinCosPiBackend {}
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 impl SinCosPiBackend for FmaSinCosPiBackend {
+    const HAS_FMA: bool = true;
     #[inline(always)]
     fn fma(&self, x: f64, y: f64, z: f64) -> f64 {
         f64::mul_add(x, y, z)
@@ -304,10 +309,6 @@ impl SinCosPiBackend for FmaSinCosPiBackend {
     fn polyeval3(&self, x: f64, a0: f64, a1: f64, a2: f64) -> f64 {
         use crate::polyeval::d_polyeval3;
         d_polyeval3(x, a0, a1, a2)
-    }
-    #[inline(always)]
-    fn arg_reduce_pi_64(&self, x: f64) -> (f64, i64) {
-        reduce_pi_64_fma(x)
     }
     #[inline(always)]
     fn arg_reduce_pi_64_even(&self, x: f64) -> (f64, i64) {

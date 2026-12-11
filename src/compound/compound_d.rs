@@ -26,409 +26,73 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, is_integer, is_odd_integer};
+use crate::common::f_fmla;
+use crate::compound::compound_core::{
+    compound_exact, compound_is_special, compound_log1p, compound_log1p_dyadic, compound_special,
+    one_plus,
+};
 use crate::double_double::DoubleDouble;
-use crate::dyadic_float::{DyadicFloat128, DyadicSign};
-use crate::logs::{log1p_f64_dyadic, log1p_fast_dd};
-use crate::pow_exec::{exp_dyadic, pow_exp_dd};
-use crate::triple_double::TripleDouble;
+use crate::dyadic_float::DyadicFloat128;
+use crate::pow_exec::{POW_EXP_RHO0, POW_EXP_RHO3, exp_dyadic, pow_exp_core, round_scaled_dd};
+
+/// Relative error of the exp evaluation in `pow_exp_core` for an exact
+/// argument, 1.25 * 2^-64 (see notes/compound_bounds.py).
+const ERR_EXP: f64 = f64::from_bits(0x3bf4_0000_0000_0000);
+
+/// Relative error per unit of |r| (the log, the product with y and the
+/// reduction), without and with cancellation: 2^-73 and 1.96875 * 2^-68.
+static ERR_SLOPE: [u64; 2] = [0x3b60_0000_0000_0000, 0x3bbf_8000_0000_0000];
 
 /// Computes (1+x)^y
 ///
+/// Correctly rounded. Follows IEEE 754-2019 compound for integer y, and
+/// CORE-MATH compoundf for the rest: NaN for x < -1, 1 for y = 0 (x >= -1 or
+/// NaN) and for x = +-0.
 pub fn f_compound(x: f64, y: f64) -> f64 {
-    /*
-       Rules from IEEE 754-2019 for compound (x, n) with n integer:
-           (a) compound (x, 0) is 1 for x >= -1 or quiet NaN
-           (b) compound (-1, n) is +Inf and signals the divideByZero exception for n < 0
-           (c) compound (-1, n) is +0 for n > 0
-           (d) compound (+/-0, n) is 1
-           (e) compound (+Inf, n) is +Inf for n > 0
-           (f) compound (+Inf, n) is +0 for n < 0
-           (g) compound (x, n) is qNaN and signals the invalid exception for x < -1
-           (h) compound (qNaN, n) is qNaN for n <> 0.
-    */
-
-    let x_sign = x.is_sign_negative();
-    let y_sign = y.is_sign_negative();
-
-    let x_abs = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let y_abs = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-
-    const MANTISSA_MASK: u64 = (1u64 << 52) - 1;
-
-    let y_mant = y.to_bits() & MANTISSA_MASK;
-    let x_u = x.to_bits();
-    let x_a = x_abs;
-    let y_a = y_abs;
-
-    // If x or y is signaling NaN
-    if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+    if compound_is_special(x, y) {
+        return compound_special(x, y);
     }
-
-    let mut s = 1.0;
-
-    let ax = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let ay = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-
-    // The double precision number that is closest to 1 is (1 - 2^-53), which has
-    //   log2(1 - 2^-53) ~ -1.715...p-53.
-    // So if |y| > |1075 / log2(1 - 2^-53)|, and x is finite:
-    //   |y * log2(x)| = 0 or > 1075.
-    // Hence, x^y will either overflow or underflow if x is not zero.
-    if y_mant == 0
-        || y_a > 0x43d7_4910_d52d_3052
-        || x_u == 1f64.to_bits()
-        || x_u >= f64::INFINITY.to_bits()
-        || x_u < f64::MIN.to_bits()
-    {
-        // Exceptional exponents.
-        if y == 0.0 {
-            return 1.0;
-        }
-
-        // (h) compound(qNaN, n) is qNaN for n ≠ 0
-        if x.is_nan() {
-            if y != 0. {
-                return x;
-            } // propagate qNaN
-            return 1.0;
-        }
-
-        // (d) compound(±0, n) is 1
-        if x == 0.0 {
-            return 1.0;
-        }
-
-        // (e, f) compound(+Inf, n)
-        if x.is_infinite() && x > 0.0 {
-            return if y > 0. { x } else { 0.0 };
-        }
-
-        // (g) compound(x, n) is qNaN and signals invalid for x < -1
-        if x < -1.0 {
-            // Optional: raise invalid explicitly
-            return f64::NAN;
-        }
-
-        // (b, c) compound(-1, n)
-        if x == -1.0 {
-            return if y < 0. { f64::INFINITY } else { 0.0 };
-        }
-
-        match y_a {
-            0x3fe0_0000_0000_0000 => {
-                // TODO: speed up x^(-1/2) with rsqrt(x) when available.
-                if x == 0.0 {
-                    return 1.0;
-                }
-                let z = DoubleDouble::from_full_exact_add(x, 1.0).sqrt();
-                return if y_sign {
-                    z.recip().to_f64()
-                } else {
-                    z.to_f64()
-                };
-            }
-            0x3ff0_0000_0000_0000 => {
-                return if y_sign {
-                    const ONES: DyadicFloat128 = DyadicFloat128 {
-                        sign: DyadicSign::Pos,
-                        exponent: -127,
-                        mantissa: 0x80000000_00000000_00000000_00000000_u128,
-                    };
-                    let z = DyadicFloat128::new_from_f64(x) + ONES;
-                    z.reciprocal().fast_as_f64()
-                } else {
-                    DoubleDouble::from_full_exact_add(x, 1.0).to_f64()
-                };
-            }
-            0x4000_0000_0000_0000 => {
-                let z0 = DoubleDouble::from_full_exact_add(x, 1.0);
-                let z = DoubleDouble::quick_mult(z0, z0);
-                return if y_sign {
-                    z.recip().to_f64()
-                } else {
-                    f64::copysign(z.to_f64(), x)
-                };
-            }
-            _ => {}
-        }
-
-        // |y| > |1075 / log2(1 - 2^-53)|.
-        if y_a >= 0x7ff0_0000_0000_0000 {
-            // y is inf or nan
-            if y_mant != 0 {
-                // y is NaN
-                // pow(1, NaN) = 1
-                // pow(x, NaN) = NaN
-                return if x_u == 1f64.to_bits() { 1.0 } else { y };
-            }
-
-            // Now y is +-Inf
-            if f64::from_bits(x_abs).is_nan() {
-                // pow(NaN, +-Inf) = NaN
-                return x;
-            }
-
-            if x == 0.0 && y_sign {
-                // pow(+-0, -Inf) = +inf and raise FE_DIVBYZERO
-                return f64::INFINITY;
-            }
-            // pow (|x| < 1, -inf) = +inf
-            // pow (|x| < 1, +inf) = 0.0
-            // pow (|x| > 1, -inf) = 0.0
-            // pow (|x| > 1, +inf) = +inf
-            return if (x_a < 1f64.to_bits()) == y_sign {
-                f64::INFINITY
-            } else {
-                0.0
-            };
-        }
-
-        // y is finite and non-zero.
-
-        if x == 0.0 {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                // pow(0, negative number) = inf
-                return if out_is_neg {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-            }
-            // pow(0, positive number) = 0
-            return if out_is_neg { -0.0 } else { 0.0 };
-        }
-
-        if x_a == f64::INFINITY.to_bits() {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                return if out_is_neg { -0.0 } else { 0.0 };
-            }
-            return if out_is_neg {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-
-        if x_a > f64::INFINITY.to_bits() {
-            // x is NaN.
-            // pow (aNaN, 0) is already taken care above.
-            return x;
-        }
-
-        // x is finite and negative, and y is a finite integer.
-        if x_sign {
-            if is_integer(y) {
-                if is_odd_integer(y) {
-                    // sign = -1.0;
-                    static CS: [f64; 2] = [1.0, -1.0];
-
-                    // set sign to 1 for y even, to -1 for y odd
-                    let y_parity = if (y.abs()) >= f64::from_bits(0x4340000000000000) {
-                        0usize
-                    } else {
-                        (y as i64 & 0x1) as usize
-                    };
-                    s = CS[y_parity];
-                }
-            } else {
-                // pow( negative, non-integer ) = NaN
-                return f64::NAN;
-            }
-        }
-
-        // y is finite and non-zero.
-
-        if x_u == 1f64.to_bits() {
-            // compound(1, y) = 1
-            return 2.0;
-        }
-
-        if x == 0.0 {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                // pow(0, negative number) = inf
-                return if out_is_neg {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-            }
-            // pow(0, positive number) = 0
-            return if out_is_neg { -0.0 } else { 0.0 };
-        }
-
-        if x_a == f64::INFINITY.to_bits() {
-            let out_is_neg = x_sign && is_odd_integer(y);
-            if y_sign {
-                return if out_is_neg { -0.0 } else { 0.0 };
-            }
-            return if out_is_neg {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-
-        if x_a > f64::INFINITY.to_bits() {
-            // x is NaN.
-            // pow (aNaN, 0) is already taken care above.
-            return x;
-        }
-
-        let min_abs = f64::min(f64::from_bits(ax), f64::from_bits(ay)).to_bits();
-        let max_abs = f64::max(f64::from_bits(ax), f64::from_bits(ay)).to_bits();
-        let min_exp = min_abs.wrapping_shr(52);
-        let max_exp = max_abs.wrapping_shr(52);
-
-        if max_exp > 0x7ffu64 - 128u64 || min_exp < 128u64 {
-            let scale_up = min_exp < 128u64;
-            let scale_down = max_exp > 0x7ffu64 - 128u64;
-            // At least one input is denormal, multiply both numerator and denominator
-            // then will go with hard path
-            if scale_up || scale_down {
-                return compound_accurate(x, y, s);
-            }
-        }
+    let u = one_plus(x);
+    if u.lo == 0.0 {
+        // 1 + x is exact: compound(x, y) = pow(1 + x, y).
+        return crate::f_pow(u.hi, y);
     }
-
-    #[cfg(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    ))]
-    let straight_path_precondition: bool = true;
-    #[cfg(not(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    )))]
-    let straight_path_precondition: bool = y.is_sign_positive();
-    // this is correct only for positive exponent number without FMA,
-    // otherwise reciprocal may overflow.
-    // y is integer and in [-102;102] and |x|<2^10
-    if is_integer(y)
-        && y_a <= 0x4059800000000000u64
-        && x_a <= 0x4090000000000000u64
-        && x_a > 0x3cc0_0000_0000_0000
-        && straight_path_precondition
-    {
-        let mut s = DoubleDouble::from_full_exact_add(1.0, x);
-        let mut iter_count = unsafe { y.abs().to_int_unchecked::<usize>() };
-
-        // exponentiation by squaring: O(log(y)) complexity
-        let mut acc = if iter_count % 2 != 0 {
-            s
-        } else {
-            DoubleDouble::new(0., 1.)
-        };
-
-        while {
-            iter_count >>= 1;
-            iter_count
-        } != 0
-        {
-            s = DoubleDouble::mult(s, s);
-            if iter_count % 2 != 0 {
-                acc = DoubleDouble::mult(acc, s);
-            }
-        }
-
-        let dz = if y.is_sign_negative() {
-            acc.recip()
-        } else {
-            acc
-        };
-        let ub = dz.hi + f_fmla(f64::from_bits(0x3c40000000000000), -dz.hi, dz.lo); // 2^-59
-        let lb = dz.hi + f_fmla(f64::from_bits(0x3c40000000000000), dz.hi, dz.lo); // 2^-59
-        if ub == lb {
-            return dz.to_f64();
-        }
-        return mul_fixed_power_hard(x, y);
+    if y == 1.0 {
+        return u.hi;
     }
-
-    let l = log1p_fast_dd(x);
-    let ey = ((y.to_bits() >> 52) & 0x7ff) as i32;
-    if ey < 0x36 || ey >= 0x7f5 {
-        return compound_accurate(x, y, s);
-    }
-
+    let (l, cancel) = compound_log1p(x, u);
     let r = DoubleDouble::quick_mult_f64(l, y);
-    let res = pow_exp_dd(r, s);
-    let res_min = res.hi + f_fmla(f64::from_bits(0x3bf0000000000000), -res.hi, res.lo);
-    let res_max = res.hi + f_fmla(f64::from_bits(0x3bf0000000000000), res.hi, res.lo);
+    if !(r.hi >= POW_EXP_RHO0 && r.hi <= POW_EXP_RHO3) {
+        // (1 + x)^y overflows, or is below 2^-1075 and rounds to +0.
+        return if r.hi > 0.0 { f64::INFINITY } else { 0.0 };
+    }
+    let (res, m) = pow_exp_core(r);
+    let err = f_fmla(
+        f64::from_bits(ERR_SLOPE[cancel as usize]),
+        r.hi.abs(),
+        ERR_EXP,
+    );
+    let res_min = res.hi + f_fmla(err, -res.hi, res.lo);
+    let res_max = res.hi + f_fmla(err, res.hi, res.lo);
     if res_min == res_max {
-        return res_max;
+        if m.unsigned_abs() <= 1021 {
+            return f64::from_bits(res_max.to_bits().wrapping_add((m as u64) << 52));
+        }
+        if let Some(result) = round_scaled_dd(res, m, err, 1.0) {
+            return result;
+        }
     }
-
-    compound_accurate(x, y, s)
-}
-
-#[cold]
-fn compound_accurate(x: f64, y: f64, s: f64) -> f64 {
-    /* the idea of returning res_max instead of res_min is due to Laurent
-    Théry: it is better in case of underflow since res_max = +0 always. */
-
-    let f_y = DyadicFloat128::new_from_f64(y);
-
-    let r = log1p_f64_dyadic(x) * f_y;
-    let mut result = exp_dyadic(r);
-
-    // 2^R.ex <= R < 2^(R.ex+1)
-
-    /* case R < 2^-1075: underflow case */
-    if result.exponent < -1075 {
-        return 0.5 * (s * f64::from_bits(0x0000000000000001));
-    }
-    if result.exponent >= 1025 {
-        return 1.0;
-    }
-
-    result.sign = if s == -1.0 {
-        DyadicSign::Neg
-    } else {
-        DyadicSign::Pos
-    };
-
-    result.fast_as_f64()
+    compound_slow(x, y, u)
 }
 
 #[cold]
 #[inline(never)]
-fn mul_fixed_power_hard(x: f64, y: f64) -> f64 {
-    let mut s = TripleDouble::from_full_exact_add(1.0, x);
-    let mut iter_count = unsafe { y.abs().to_int_unchecked::<usize>() };
-
-    // exponentiation by squaring: O(log(y)) complexity
-    let mut acc = if iter_count % 2 != 0 {
-        s
-    } else {
-        TripleDouble::new(0., 0., 1.)
-    };
-
-    while {
-        iter_count >>= 1;
-        iter_count
-    } != 0
-    {
-        s = TripleDouble::quick_mult(s, s);
-        if iter_count % 2 != 0 {
-            acc = TripleDouble::quick_mult(acc, s);
-        }
+fn compound_slow(x: f64, y: f64, u: DoubleDouble) -> f64 {
+    if let Some(result) = compound_exact(u, y, false) {
+        return result.fast_as_f64();
     }
-
-    if y.is_sign_negative() {
-        acc.recip().to_f64()
-    } else {
-        acc.to_f64()
-    }
+    let l = compound_log1p_dyadic(x, u) * DyadicFloat128::new_from_f64(y);
+    exp_dyadic(l).fast_as_f64()
 }
 
 #[cfg(test)]
@@ -454,7 +118,8 @@ mod tests {
         assert_eq!(f_compound(2., 5.), 243.);
         assert_eq!(f_compound(126.4324324, 126.4324324), 1.4985383310514043e266);
         assert_eq!(f_compound(0.4324324, 126.4324324), 5.40545942023447e19);
-        assert!(f_compound(-0.4324324, 126.4324324).is_nan());
+        assert_eq!(f_compound(-0.4324324, 126.4324324), 7.94047109949906e-32);
+        assert!(f_compound(-1.4324324, 126.4324324).is_nan());
         assert_eq!(f_compound(0.0, 0.0), 1.0);
         assert_eq!(f_compound(0.0, -1. / 2.), 1.0);
         assert_eq!(f_compound(-1., -1. / 2.), f64::INFINITY);
@@ -475,7 +140,7 @@ mod tests {
                    1616461095392737200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.);
         assert_eq!(f_compound( 1.0000002381857613, 960.8218657970428),
                    17228671476562465000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.);
-        assert_eq!(f_compound(1., 1.0000000000000284), 2.);
+        assert_eq!(f_compound(1., 1.0000000000000284), 2.0000000000000395);
         assert_eq!(f_compound(1., f64::INFINITY), f64::INFINITY);
         assert_eq!(
             f_compound(10.000000000000007, -8.),

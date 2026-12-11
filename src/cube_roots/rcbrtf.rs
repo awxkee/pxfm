@@ -27,6 +27,7 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::common::f_fmla;
+use crate::cube_roots::rcbrt::rcbrt_coeffs;
 
 // // y1 = y0 * (2+x*y0^3)/(1+2*x*y0^3)
 // #[inline(always)]
@@ -36,96 +37,62 @@ use crate::common::f_fmla;
 // }
 
 #[inline(always)]
-fn rapshon_refine_inv_cbrt(x: f64, a: f64) -> f64 {
-    x * f_fmla(-1. / 3. * a, x * x * x, 4. / 3.)
-}
-
-#[inline(always)]
-#[allow(unused)]
-fn rapshon_refine_inv_cbrt_fma(x: f64, a: f64) -> f64 {
-    x * f64::mul_add(-1. / 3. * a, x * x * x, 4. / 3.)
-}
-
-// y1 = y0(k1 − c(k2 − k3c), c = x*y0*y0*y0
-// k1 = 14/9 , k2 = 7/9 , k3 = 2/9
-#[inline(always)]
-fn halleys_div_free(x: f64, a: f64) -> f64 {
-    const K3: f64 = 2. / 9.;
-    const K2: f64 = 7. / 9.;
-    const K1: f64 = 14. / 9.;
-    let c = a * x * x * x;
-    let mut y = f_fmla(-K3, c, K2);
-    y = f_fmla(-c, y, K1);
-    y * x
-}
-
-#[inline(always)]
-#[allow(unused)]
-fn halleys_div_free_fma(x: f64, a: f64) -> f64 {
-    const K3: f64 = 2. / 9.;
-    const K2: f64 = 7. / 9.;
-    const K1: f64 = 14. / 9.;
-    let c = a * x * x * x;
-    let mut y = f64::mul_add(-K3, c, K2);
-    y = f64::mul_add(-c, y, K1);
-    y * x
-}
-
-#[inline(always)]
-fn rcbrtf_gen_impl<Halley: Fn(f64, f64) -> f64, NewtonRaphson: Fn(f64, f64) -> f64>(
-    x: f32,
-    halley: Halley,
-    rapshon: NewtonRaphson,
-) -> f32 {
+fn rcbrtf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     let u = x.to_bits();
     let au = u.wrapping_shl(1);
-    if au < (1u32 << 24) || au >= (0xffu32 << 24) {
-        if x.is_infinite() {
-            return if x.is_sign_negative() { -0.0 } else { 0.0 };
+    if au.wrapping_sub(1) >= (0xffu32 << 24) - 1 {
+        // +-0, +-inf, nan
+        if au == 0 {
+            return f32::copysign(f32::INFINITY, x);
         }
-        if au >= (0xffu32 << 24) {
-            return x + x; /* inf, nan */
+        if au == 0xffu32 << 24 {
+            return f32::copysign(0.0, x);
         }
-        if x == 0. {
-            return if x.is_sign_positive() {
-                f32::INFINITY
-            } else {
-                f32::NEG_INFINITY
-            }; /* +-inf */
-        }
+        return x + x;
     }
+    // |x| = m 2^e with m in [1, 2); f32 subnormals are normal as f64
+    let xb = (x as f64).to_bits();
+    let e = ((xb >> 52) & 0x7ff) as i32 - 1023;
+    // e = 3 q + r, r in {0, 1, 2}; e >= -149
+    let eb = (e + 150) as u32;
+    let q = (eb / 3) as i32 - 50;
+    let r = eb - (eb / 3) * 3;
+    let m = f64::from_bits((xb & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
 
-    let mut ui: u32 = x.to_bits();
-    let mut hx: u32 = ui & 0x7fffffff;
+    // x^(-1/3) on [1, 2] with relative error 2^-17.4, then 2^(-r/3)
+    let c = rcbrt_coeffs();
+    let c = |i: usize| f64::from_bits(c[i]);
+    let m2 = m * m;
+    let p0 = fma(m, c(1), c(0));
+    let p1 = fma(m, c(3), c(2));
+    let p2 = fma(m, c(5), c(4));
+    let p = fma(m2, fma(m2, p2, p1), p0);
+    // z = p 2^(-r/3) 2^-q approximates |x|^(-1/3); the power of two is exact
+    // as |q| <= 50, and the scale is ready before p
+    let sc = c(6 + r as usize) * f64::from_bits(((1023 - q) as u64) << 52);
+    let z = p * sc;
 
-    if hx < 0x00800000 {
-        /* zero or subnormal? */
-        if hx == 0 {
-            return x; /* cbrt(+-0) is itself */
-        }
-        const TWO_EXP_24: f32 = f32::from_bits(0x4b800000);
-        ui = (x * TWO_EXP_24).to_bits();
-        hx = ui & 0x7fffffff;
-        const B: u32 = 0x54a21d2au32 + (8u32 << 23);
-        hx = B.wrapping_sub(hx / 3);
-    } else {
-        hx = 0x54a21d2au32.wrapping_sub(hx / 3);
-    }
-    ui &= 0x80000000;
-    ui |= hx;
-
-    let t = f32::from_bits(ui) as f64;
-    let dx = x as f64;
-    let mut t = halley(t, dx);
-    t = halley(t, dx);
-    t = rapshon(t, dx);
-    t as f32
+    // One division-free Halley step: with h = m p^3 = 1 + d,
+    // (1 + d)^(-1/3) = 1 - d/3 + 2d^2/9 - 14d^3/81 + ..., so the error
+    // becomes 14/81 (3 * 2^-17.4)^3 ~ 2^-50 relative. h uses m and p rather
+    // than x and z: the two differ only by the rounding of 2^(-r/3).
+    // The result was checked exhaustively with exact integer arithmetic
+    // (y is correctly rounded iff (y - ulp/2)^3 |x| < 1 < (y + ulp/2)^3 |x|):
+    // correctly rounded for every input, with and without FMA.
+    const K3: f64 = 2. / 9.;
+    const K2: f64 = 7. / 9.;
+    const K1: f64 = 14. / 9.;
+    let h = (p * p) * (p * m);
+    let w = fma(-K3, h, K2);
+    let w = fma(-h, w, K1);
+    let y = w * z;
+    f32::copysign(y as f32, x)
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx", enable = "fma")]
 unsafe fn rcbrtf_fma_impl(x: f32) -> f32 {
-    rcbrtf_gen_impl(x, halleys_div_free_fma, rapshon_refine_inv_cbrt_fma)
+    rcbrtf_gen_impl(x, f64::mul_add)
 }
 
 /// Computes 1/cbrt(x)
@@ -135,7 +102,7 @@ unsafe fn rcbrtf_fma_impl(x: f32) -> f32 {
 pub fn f_rcbrtf(x: f32) -> f32 {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        rcbrtf_gen_impl(x, halleys_div_free, rapshon_refine_inv_cbrt)
+        rcbrtf_gen_impl(x, f_fmla)
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -148,7 +115,7 @@ pub fn f_rcbrtf(x: f32) -> f32 {
                 rcbrtf_fma_impl
             } else {
                 fn def_rcbrtf(x: f32) -> f32 {
-                    rcbrtf_gen_impl(x, halleys_div_free, rapshon_refine_inv_cbrt)
+                    rcbrtf_gen_impl(x, f_fmla)
                 }
                 def_rcbrtf
             }

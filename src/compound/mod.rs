@@ -26,9 +26,13 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+mod bigint;
+mod compound_core;
 mod compound_d;
 mod compound_m1;
 mod compound_m1f;
+mod compound_rootn_m1;
+mod compound_rootn_m1f;
 mod compoundf;
 mod powm1;
 mod powm1f;
@@ -36,6 +40,8 @@ mod powm1f;
 pub use compound_d::f_compound;
 pub use compound_m1::f_compound_m1;
 pub use compound_m1f::f_compound_m1f;
+pub use compound_rootn_m1::f_compound_rootn_m1;
+pub use compound_rootn_m1f::f_compound_rootn_m1f;
 pub use compoundf::f_compoundf;
 pub use powm1::f_powm1;
 pub use powm1f::f_powm1f;

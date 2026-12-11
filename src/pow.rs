@@ -32,7 +32,9 @@ use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use crate::exponents::exp;
 use crate::logs::log_dyadic;
-use crate::pow_exec::{exp_dyadic, pow_exp_1, pow_log_1};
+use crate::pow_exec::{
+    POW_EXP_RHO0, POW_EXP_RHO3, exp_dyadic, pow_exp_core, pow_log_1, round_scaled_dd,
+};
 use crate::triple_double::TripleDouble;
 use crate::{f_exp2, f_exp10, log};
 
@@ -45,8 +47,24 @@ const POWI_HAS_RECIP: bool = cfg!(any(
     target_arch = "aarch64"
 ));
 
+// Largest |y| sent to the integer fast path. With hardware FMA the general
+// log/exp path is faster from 16 (positive y) and 8 (negative y) on, since
+// squaring needs one more level there. Without FMA the general path is
+// several times slower and squaring wins up to 102. The non-FMA reciprocal
+// can overflow in intermediate operations, so negative y is excluded there.
+pub(crate) const POWI_MAX_POS: u64 = if POWI_HAS_RECIP {
+    0x402e_0000_0000_0000 // 15
+} else {
+    0x4059_8000_0000_0000 // 102
+};
+const POWI_MAX_NEG: u64 = if POWI_HAS_RECIP {
+    0x401c_0000_0000_0000 // 7
+} else {
+    0
+};
+
 #[inline]
-fn is_odd_exponent(y_abs: u64) -> bool {
+pub(crate) fn is_odd_exponent(y_abs: u64) -> bool {
     let exponent = y_abs >> 52;
     // OR-ing in bit 52 accounts for the implicit bit when the fraction is zero.
     // An odd integer's least significant set bit has place value 2^0.
@@ -64,7 +82,6 @@ fn pow_exp2_fallback(x: f64) -> f64 {
     f_exp2(x)
 }
 
-#[cold]
 #[inline(never)]
 fn f_powi(x: f64, y: f64) -> f64 {
     // The caller checks that |y| is an integer in 1..=102.
@@ -446,12 +463,10 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     let is_y_integer = is_integer(y);
     // y is integer and in [-102;102] and |x|<2^10
 
-    // The non-FMA reciprocal can overflow in intermediate operations.
     if is_y_integer
-        && y_a <= 0x4059800000000000u64
+        && y_a <= if y_sign { POWI_MAX_NEG } else { POWI_MAX_POS }
         && x_a <= 0x4090000000000000u64
         && x_a > 0x3cc0_0000_0000_0000
-        && (POWI_HAS_RECIP || !y_sign)
     {
         return f_powi(x, y);
     }
@@ -476,18 +491,48 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
 
     let (l, cancel) = pow_log_1(x);
     let r = DoubleDouble::quick_mult_f64(l, y);
-    let res = pow_exp_1(r, s);
-    static ERR: [u64; 2] = [0x3bf2700000000000, 0x3c55700000000000];
-    let res_min = res.hi + f_fmla(f64::from_bits(ERR[cancel as usize]), -res.hi, res.lo);
-    let res_max = res.hi + f_fmla(f64::from_bits(ERR[cancel as usize]), res.hi, res.lo);
+    if !(r.hi >= POW_EXP_RHO0 && r.hi <= POW_EXP_RHO3) {
+        return pow_out_of_range(x, y, r.hi, s);
+    }
+    let (res, m) = pow_exp_core(r);
+    // Relative error bounds of exp(r), without and with cancellation in
+    // log(x): 0x1.27p-64 and 0x1.57p-58 hold for |r| <= 709.79. The fast
+    // path now also covers r down to RHO0 = -745.14, so both bounds are
+    // scaled by 1.05 > 745.14/709.79.
+    static ERR: [u64; 2] = [0x3bf3700000000000, 0x3c56900000000000];
+    let err = f64::from_bits(ERR[cancel as usize]);
+    let res_min = res.hi + f_fmla(err, -res.hi, res.lo);
+    let res_max = res.hi + f_fmla(err, res.hi, res.lo);
     if res_min == res_max {
-        return res_max;
+        // 1 - 2^-12 < res_max < 2 + 2^-12, so for |m| <= 1021 the scaled
+        // result is normal and finite, and adding m to its exponent is exact.
+        if m.unsigned_abs() <= 1021 {
+            let sign = s.to_bits() & (1 << 63);
+            return f64::from_bits(res_max.to_bits().wrapping_add((m as u64) << 52) | sign);
+        }
+        if let Some(result) = round_scaled_dd(res, m, err, s) {
+            return result;
+        }
+    }
+    pow_rational128(x, y, s)
+}
+
+#[cold]
+#[inline(never)]
+fn pow_out_of_range(x: f64, y: f64, r: f64, s: f64) -> f64 {
+    if r > POW_EXP_RHO3 {
+        // x^y overflows.
+        return f64::INFINITY * s;
+    }
+    if r < POW_EXP_RHO0 {
+        // x^y < 2^-1075 rounds to zero.
+        return 0.0 * s;
     }
     pow_rational128(x, y, s)
 }
 
 // Nonzero finite input, with its sign handled by the caller.
-fn odd_parts(x: f64) -> (u64, i32) {
+pub(crate) fn odd_parts(x: f64) -> (u64, i32) {
     let bits = x.to_bits();
     let exp = ((bits >> 52) & 0x7ff) as i32;
     let mantissa = (bits & 0x000f_ffff_ffff_ffff) | (u64::from(exp != 0) << 52);

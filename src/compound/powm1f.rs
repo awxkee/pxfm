@@ -27,12 +27,18 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::common::*;
+use crate::compound::bigint::{Offset, dyadic_to_f32};
+use crate::compound::compound_core::{f32_round_ulps, f32_round_ulps_normal};
 use crate::compound::compound_m1f::compoundf_expf_poly;
 use crate::compound::compoundf::{
     COMPOUNDF_EXP2_T, COMPOUNDF_EXP2_U, LOG2P1_COMPOUNDF_INV, LOG2P1_COMPOUNDF_LOG2_INV,
+    log2p1_reduce,
 };
+use crate::compound::powm1::{expm1_dyadic, pow_exact_dyadic};
+use crate::dyadic_float::DyadicFloat128;
+use crate::logs::log_dyadic;
+use crate::pow_exec::exp_dyadic;
 use crate::rounding::CpuRoundTiesEven;
-use std::hint::black_box;
 
 #[inline]
 fn powm1f_log2_fast(x: f64) -> f64 {
@@ -57,145 +63,123 @@ fn powm1f_log2_fast(x: f64) -> f64 {
     v = (f64::from_bits(v) + 2.0).to_bits(); // add 2 so that v.f is always in the binade [2, 4)
     let i = (v >> 45) as i32 - 0x2002d; // 0 <= i <= 45
     let r = f64::from_bits(LOG2P1_COMPOUNDF_INV[i as usize]);
-    let z = dd_fmla(r, t, -1.0); // exact, -1/64 <= z <= 1/64
+    let z = log2p1_reduce(r, t); // exact, -1/64 <= z <= 1/64
     // we approximates log2(t) by -log2(r) + log2(r*t)
     let p = crate::compound::compoundf::log2p1_polyeval_1(z);
     // p approximates log2(r*t) with rel. error < 2^-49.642, and |p| < 2^-5.459
     e as f64 + (f64::from_bits(LOG2P1_COMPOUNDF_LOG2_INV[i as usize].1) + p)
 }
 
+/// The fast path has relative error below 1.5 * 2^-41 (see
+/// notes/compound_bounds.py), that is below 6144 units of the binade of the
+/// result, and the rounding test allows for 6400.
+pub(crate) const POWM1F_ULPS: u64 = 6400;
+
 /// Computes x^y - 1
+///
+/// Correctly rounded. Special cases follow [crate::f_powm1].
 pub fn f_powm1f(x: f32, y: f32) -> f32 {
     let ax: u32 = x.to_bits().wrapping_shl(1);
     let ay: u32 = y.to_bits().wrapping_shl(1);
 
-    // filter out exceptional cases
-    if ax == 0 || ax >= 0xffu32 << 24 || ay == 0 || ay >= 0xffu32 << 24 {
-        if x.is_nan() || y.is_nan() {
+    // x or y is zero, infinite or NaN.
+    if (ax.wrapping_sub(1) >= (0xffu32 << 24) - 1) | (ay.wrapping_sub(1) >= (0xffu32 << 24) - 1) {
+        return powm1f_special(x, y);
+    }
+
+    // x^y = -|x|^y for negative x and odd integer y.
+    let mut negate = false;
+    if x < 0.0 {
+        if !is_integerf(y) {
             return f32::NAN;
         }
-
-        // Handle infinities
-        if x.is_infinite() {
-            return if x.is_sign_positive() {
-                if y.is_infinite() {
-                    return f32::INFINITY;
-                } else if y > 0.0 {
-                    f32::INFINITY // inf^positive -> inf
-                } else if y < 0.0 {
-                    -1.0 // inf^negative -> 0, so powm1 = -1
-                } else {
-                    f32::NAN // inf^0 -> NaN (0^0 conventionally 1, inf^0 = NaN)
-                }
-            } else {
-                // x = -inf
-                if y.is_infinite() {
-                    return -1.0;
-                }
-                if is_integerf(y) {
-                    // Negative base: (-inf)^even = +inf, (-inf)^odd = -inf
-                    let pow = if y as i32 % 2 == 0 {
-                        f32::INFINITY
-                    } else {
-                        f32::NEG_INFINITY
-                    };
-                    pow - 1.0
-                } else {
-                    f32::NAN // Negative base with non-integer exponent
-                }
-            };
-        }
-
-        // Handle y infinite
-        if y.is_infinite() {
-            return if x.abs() > 1.0 {
-                if y.is_sign_positive() {
-                    f32::INFINITY
-                } else {
-                    -1.0
-                }
-            } else if x.abs() < 1.0 {
-                if y.is_sign_positive() {
-                    -1.0
-                } else {
-                    f32::INFINITY
-                }
-            } else {
-                // |x| == 1
-                f32::NAN // 1^inf or -1^inf is undefined
-            };
-        }
-
-        // Handle zero base
-        if x == 0.0 {
-            return if y > 0.0 {
-                -1.0 // 0^positive -> 0, powm1 = -1
-            } else if y < 0.0 {
-                f32::INFINITY // 0^negative -> inf
-            } else {
-                0.0 // 0^0 -> conventionally 1, powm1 = 0
-            };
-        }
+        negate = is_odd_integerf(y);
     }
 
-    let y_integer = is_integerf(y);
-
-    let mut negative_parity: bool = false;
-
-    let mut x = x;
-
-    // Handle negative base with non-integer exponent
-    if x < 0.0 {
-        if !y_integer {
-            return f32::NAN; // x < 0 and non-integer y
-        }
-        x = x.abs();
-        if is_odd_integerf(y) {
-            negative_parity = true;
-        }
-    }
-
-    let xd = x as f64;
+    let xd = x.abs() as f64;
     let yd = y as f64;
-    let tx = xd.to_bits();
-    let ty = yd.to_bits();
+    // l approximates log2(|x|) with relative error < 2^-47.997 (l = 0 for
+    // |x| = 1), and t approximates y log2(|x|) with relative error
+    // < 2^-47.909, without underflow.
+    let l = powm1f_log2_fast(xd);
+    let t = l * yd;
 
-    let l: f64 = powm1f_log2_fast(f64::from_bits(tx));
+    // One branch for 2^-100 <= |t| < 128: |x^y - 1| > 2^-101, far from the
+    // binary32 subnormal range.
+    const T_MIN: u64 = 0x39b0_0000_0000_0000; // 2^-100
+    const T_MAX: u64 = 0x4060_0000_0000_0000; // 128
+    if (t.to_bits() << 1).wrapping_sub(T_MIN << 1) >= (T_MAX << 1) - (T_MIN << 1) {
+        return powm1f_edge(xd, yd, t, negate);
+    }
 
-    /* l approximates log2(1+x) with relative error < 2^-47.997,
-    and 2^-149 <= |l| < 128 */
+    let v = powm1_exp2m1_fast(t);
+    let w = if negate { -v - 2.0 } else { v };
+    if let Some(r) = f32_round_ulps_normal::<POWM1F_ULPS>(w) {
+        return r;
+    }
+    powm1f_slow(xd, yd, negate)
+}
 
-    let dt = l * f64::from_bits(ty);
-    let t: u64 = dt.to_bits();
-
-    // detect overflow/underflow
-    if (t.wrapping_shl(1)) >= (0x406u64 << 53) {
-        // |t| >= 128
-        if t >= 0x3018bu64 << 46 {
-            // t <= -150
-            return -1.;
-        } else if (t >> 63) == 0 {
-            // t >= 128: overflow
-            return black_box(f32::from_bits(0x7e800000)) * black_box(f32::from_bits(0x7e800000));
+/// f_powm1f for |t| < 2^-100 or |t| >= 128.
+#[cold]
+#[inline(never)]
+fn powm1f_edge(x: f64, y: f64, t: f64, negate: bool) -> f32 {
+    if t.abs() >= 128.0 {
+        if t > 0.0 {
+            // |x|^y >= 2^128 (1 - 2^-40) overflows.
+            return if negate {
+                f32::NEG_INFINITY
+            } else {
+                f32::INFINITY
+            };
         }
+        // |x|^y < 2^-127.9: x^y - 1 rounds to -1.
+        return -1.0;
     }
+    if t == 0.0 {
+        // |x| = 1
+        return if negate { -2.0 } else { 0.0 };
+    }
+    let v = powm1_exp2m1_fast(t);
+    let w = if negate { -v - 2.0 } else { v };
+    if let Some(r) = f32_round_ulps::<POWM1F_ULPS>(w) {
+        return r;
+    }
+    powm1f_slow(x, y, negate)
+}
 
-    let res = powm1_exp2m1_fast(f64::from_bits(t));
-    // For x < 0 and integer y = n:
-    // if n is even: x^n = |x|^n → powm1 = |x|^n - 1 (same sign as res).
-    // if n is odd: x^n = -|x|^n → powm1 = -|x|^n - 1 = - (|x|^n + 1).
-    if negative_parity {
-        (-res - 2.) as f32
+#[cold]
+#[inline(never)]
+fn powm1f_special(x: f32, y: f32) -> f32 {
+    crate::f_powm1(x as f64, y as f64) as f32
+}
+
+#[cold]
+#[inline(never)]
+fn powm1f_slow(x: f64, y: f64, negate: bool) -> f32 {
+    let offset = if negate {
+        Offset::NegPlusOne
     } else {
-        res as f32
+        Offset::MinusOne
+    };
+    if let Some(d) = pow_exact_dyadic(x, y, offset) {
+        return dyadic_to_f32(d);
     }
+    // |y log(x)| < 128 log(2).
+    let l = log_dyadic(x) * DyadicFloat128::new_from_f64(y);
+    let d = if negate {
+        (exp_dyadic(l) + DyadicFloat128::new_from_f64(1.0)).negated()
+    } else {
+        expm1_dyadic(l)
+    };
+    dyadic_to_f32(d)
 }
 
 #[inline]
 pub(crate) fn powm1_exp2m1_fast(t: f64) -> f64 {
     let k = t.cpu_round_ties_even(); // 0 <= |k| <= 150
     let mut r = t - k; // |r| <= 1/2, exact
-    let mut v: f64 = 3.015625 + r; // 2.5 <= v <= 3.5015625
+    let v: f64 = 3.015625 + r; // 2.5 <= v <= 3.5015625
     // we add 2^-6 so that i is rounded to nearest
     let i: i32 = (v.to_bits() >> 46) as i32 - 0x10010; // 0 <= i <= 32
     r -= f64::from_bits(COMPOUNDF_EXP2_T[i as usize]); // exact
@@ -205,33 +189,9 @@ pub(crate) fn powm1_exp2m1_fast(t: f64) -> f64 {
     let su = (k as i64).wrapping_shl(52);
     s = f64::from_bits(s.to_bits().wrapping_add(su as u64));
     let q_poly = compoundf_expf_poly(r);
-    v = q_poly;
-
-    #[cfg(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    ))]
-    {
-        v = f_fmla(v, s, s - 1f64);
-    }
-    #[cfg(not(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        target_arch = "aarch64"
-    )))]
-    {
-        use crate::double_double::DoubleDouble;
-        let p0 = DoubleDouble::from_full_exact_add(s, -1.);
-        let z = DoubleDouble::from_exact_mult(v, s);
-        v = DoubleDouble::add(z, p0).to_f64();
-    }
-
-    v
+    // Without FMA, the rounding of q s adds below 2^-53 |q s|, with
+    // |q| < 0.011, to the error (see notes/compound_bounds.py).
+    f_fmla(q_poly, s, s - 1.0)
 }
 
 #[cfg(test)]
@@ -254,5 +214,10 @@ mod tests {
         );
         assert!(f_powm1f(f32::NAN, f32::INFINITY).is_nan());
         assert!(f_powm1f(f32::INFINITY, f32::NAN).is_nan());
+        assert_eq!(f_powm1f(1., 3.5), 0.);
+        assert_eq!(f_powm1f(-1., 3.), -2.);
+        assert_eq!(f_powm1f(-1., 4.), 0.);
+        // y odd above 2^31
+        assert_eq!(f_powm1f(-2.160937e27, 4.0188344e25), f32::INFINITY);
     }
 }

@@ -27,16 +27,14 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::double_double::DoubleDouble;
+use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use crate::exponents::expf::{ExpfBackend, GenericExpfBackend};
 use crate::exponents::fast_ldexp;
+use crate::pow_exec::exp_dyadic;
+use crate::rounding::CpuRoundTiesEven;
 
 const LN2H: f64 = f64::from_bits(0x3fe62e42fefa39ef);
 const LN2L: f64 = f64::from_bits(0x3c7abc9e3b39803f);
-
-struct Exp2m1 {
-    exp: DoubleDouble,
-    err: f64,
-}
 
 /* For 0 <= i < 64, T1[i] = (h,l) such that h+l is the best double-double
 approximation of 2^(i/64). The approximation error is bounded as follows:
@@ -178,122 +176,6 @@ pub(crate) static EXP_M1_2_TABLE2: [(u64, u64); 64] = [
     (0x3c9e47120223467f, 0x3ff02be6e199c811),
 ];
 
-// Approximation for the fast path of exp(z) for z=zh+zl,
-// with |z| < 0.000130273 < 2^-12.88 and |zl| < 2^-42.6
-// (assuming x^y does not overflow or underflow)
-#[inline(always)]
-fn q_1<B: ExpfBackend>(dz: DoubleDouble, backend: &B) -> DoubleDouble {
-    const Q_1: [u64; 5] = [
-        0x3ff0000000000000,
-        0x3ff0000000000000,
-        0x3fe0000000000000,
-        0x3fc5555555995d37,
-        0x3fa55555558489dc,
-    ];
-    let z = dz.to_f64();
-    let mut q = backend.fma(f64::from_bits(Q_1[4]), dz.hi, f64::from_bits(Q_1[3]));
-    q = backend.fma(q, z, f64::from_bits(Q_1[2]));
-
-    let mut p0 = DoubleDouble::from_exact_add(f64::from_bits(Q_1[1]), q * z);
-    p0 = backend.quick_mult(dz, p0);
-    p0 = DoubleDouble::f64_add(f64::from_bits(Q_1[0]), p0);
-    p0
-}
-
-/* LOG2H + LOG2L approximates log(2)/2^12 */
-const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
-
-/// Returns a double-double approximation of exp(x) for x = hi + lo.
-#[inline(always)]
-pub(crate) fn exp1<B: ExpfBackend>(x: DoubleDouble, backend: &B) -> DoubleDouble {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe); /* |INVLOG2-2^12/log(2)| < 2^-43.4 */
-    let k = backend.round_ties_even(x.hi * INVLOG2);
-
-    const LOG2DD: DoubleDouble = DoubleDouble::new(LOG2L, LOG2H);
-    let zk = backend.quick_mult_f64(LOG2DD, k);
-
-    let mut yz = DoubleDouble::from_exact_add(x.hi - zk.hi, x.lo);
-    yz.lo -= zk.lo;
-
-    exp1_reduced(yz, k, backend)
-}
-
-/// Returns a double-double approximation of 2^(k/2^12) * exp(yz),
-/// for integer k with |k| <= 2^22 and |yz.hi| < 0.000130273, |yz.lo| < 2^-42.6.
-#[inline(always)]
-fn exp1_reduced<B: ExpfBackend>(yz: DoubleDouble, k: f64, backend: &B) -> DoubleDouble {
-    let ik: i64 = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
-    let im: i64 = (ik >> 12).wrapping_add(0x3ff);
-    let i2: i64 = (ik >> 6) & 0x3f;
-    let i1: i64 = ik & 0x3f;
-
-    let t1 = DoubleDouble::from_bit_pair(EXP_M1_2_TABLE1[i2 as usize]);
-    let t2 = DoubleDouble::from_bit_pair(EXP_M1_2_TABLE2[i1 as usize]);
-
-    let p0 = backend.quick_mult(t2, t1);
-
-    let mut q = q_1(yz, backend);
-    q = backend.quick_mult(p0, q);
-
-    /* Scale by 2^k. Warning: for x near 1024, we can have k=2^22, thus
-    M = 2047, which encodes Inf */
-    let mut du = (im as u64).wrapping_shl(52);
-    if im == 0x7ff {
-        q.hi *= 2.0;
-        q.lo *= 2.0;
-        du = (im.wrapping_sub(1) as u64).wrapping_shl(52);
-    }
-    q.hi *= f64::from_bits(du);
-    q.lo *= f64::from_bits(du);
-    q
-}
-
-#[inline(always)]
-fn exp2m1_fast<B: ExpfBackend>(x: f64, tiny: bool, backend: &B) -> Exp2m1 {
-    if tiny {
-        return exp2m1_fast_tiny(x, backend);
-    }
-    /* now -54 < x < -0.125 or 0.125 < x < 1024: we approximate 2^x and subtract 1.
-    Write x = k/2^12 + z/2^12 with k integer and |z| <= 1/2, so that
-    2^x = 2^(k/2^12) * exp(z*log(2)/2^12).
-    sx = 2^12*x is exact (power-of-two scaling, no underflow since |x| > 0.125),
-    and z = sx - k is exact (|sx - k| <= 1/2 and Sterbenz lemma for k != 0).
-    This replaces the reduction exp1() does from a double-double approximation of
-    x*log(2): here the reduced argument is z*(LOG2H+LOG2L) with
-    |z*(LOG2H+LOG2L) - z*log(2)/2^12| < 2^-1 * 2^-122.4 and the fma() error
-    bounded by ulp(r.lo) <= 2^-119, i.e. a smaller error than the input error
-    2^-94.9 of exp1() alone, the rest of the computation being the same.
-    We have |r.hi| <= 2^-1*LOG2H*(1+2^-52) < 0.000130273 and |r.lo| < 2^-66,
-    as required by q_1(). */
-    let sx = x * f64::from_bits(0x40b0000000000000);
-    let k = backend.round_ties_even(sx);
-    let z = sx - k;
-    let mut r = backend.exact_mult(z, LOG2H);
-    r.lo = backend.fma(z, LOG2L, r.lo);
-
-    let mut p = exp1_reduced(r, k, backend);
-
-    let zf: DoubleDouble = if x >= 0. {
-        // implies h >= 1 and the fast_two_sum pre-condition holds
-        DoubleDouble::from_exact_add(p.hi, -1.0)
-    } else {
-        DoubleDouble::from_exact_add(-1.0, p.hi)
-    };
-    p.lo += zf.lo;
-    p.hi = zf.hi;
-    /* The error in the above fast_two_sum is bounded by 2^-105*|h|,
-    with the new value of h, thus the total absolute error is bounded
-    by eps1*|h_in|+2^-105*|h|.
-    Relatively to h this yields eps1*|h_in/h| + 2^-105, where the maximum
-    of |h_in/h| is obtained for x near -0.125, with |2^x/(2^x-1)| < 11.05.
-    We get a relative error bound of 2^-74.138*11.05 + 2^-105 < 2^-70.67. */
-    Exp2m1 {
-        exp: p,
-        err: f64::from_bits(0x3b84200000000000) * p.hi, /* 2^-70.67 < 0x1.42p-71 */
-    }
-}
-
 // Approximation for the accurate path of exp(z) for z=zh+zl,
 // with |z| < 0.000130273 < 2^-12.88 and |zl| < 2^-42.6
 // (assuming x^y does not overflow or underflow)
@@ -395,9 +277,10 @@ fn exp_2<B: ExpfBackend>(x: f64, backend: &B) -> DoubleDouble {
     q
 }
 
-#[cold]
+/// exp2m1(x) for |x| <= 0.125 as a double-double, measured within
+/// 2^-104.7 relative.
 #[inline(always)]
-pub(crate) fn exp2m1_accurate_tiny<B: ExpfBackend>(x: f64, backend: &B) -> f64 {
+fn exp2m1_accurate_tiny_dd<B: ExpfBackend>(x: f64, backend: &B) -> DoubleDouble {
     let x2 = x * x;
     let x4 = x2 * x2;
     const Q: [u64; 22] = [
@@ -474,90 +357,117 @@ pub(crate) fn exp2m1_accurate_tiny<B: ExpfBackend>(x: f64, backend: &B) -> f64 {
     p.lo += p0.lo + f64::from_bits(Q[1]);
     p.hi = p0.hi;
     // multiply h+l by x
-    p = backend.quick_f64_mult(x, p);
-    p.to_f64()
+    backend.quick_f64_mult(x, p)
 }
 
+/// Second step: double-double with a rounding test, then [exp2m1_dyadic].
 #[cold]
-#[inline(always)]
+#[inline(never)]
 fn exp2m1_accurate<B: ExpfBackend>(x: f64, backend: &B) -> f64 {
     let t = x.to_bits();
     let ux = t;
     let ax = ux & 0x7fffffffffffffffu64;
 
-    if ax <= 0x3fc0000000000000u64 {
+    let (p, err) = if ax <= 0x3fc0000000000000u64 {
         // |x| <= 0.125
-        return exp2m1_accurate_tiny(x, backend);
+        let p = exp2m1_accurate_tiny_dd(x, backend);
+        // The error is measured below 2^-104.7 relative.
+        (p, p.hi.abs() * f64::from_bits(0x39a0000000000000)) // 2^-101
+    } else {
+        let mut p = exp_2(x, backend);
+        let e = p.hi;
+        let zf: DoubleDouble = DoubleDouble::from_full_exact_add(p.hi, -1.0);
+        p.lo += zf.lo;
+        p.hi = zf.hi;
+        // 2^x is measured within 2^-103.1 relative: allow 2^-100 of it, plus
+        // 2^-104 of the result for the subtraction.
+        let err = backend.fma(
+            e.abs(),
+            f64::from_bits(0x39b0000000000000), // 2^-100
+            p.hi.abs() * f64::from_bits(0x3970000000000000), // 2^-104
+        );
+        (p, err)
+    };
+    let ub = p.hi + (p.lo + err);
+    let lb = p.hi + (p.lo - err);
+    if ub == lb {
+        return ub;
     }
-
-    let mut p = exp_2(x, backend);
-
-    let zf: DoubleDouble = DoubleDouble::from_full_exact_add(p.hi, -1.0);
-    p.lo += zf.lo;
-    p.hi = zf.hi;
-    p.to_f64()
+    exp2m1_dyadic(x)
 }
 
-/* |x| <= 0.125, put in h + l a double-double approximation of exp2m1(x),
-and return the maximal corresponding absolute error.
-We also have |x| > 0x1.0527dbd87e24dp-51.
-With xmin=RR("0x1.0527dbd87e24dp-51",16), the routine
-exp2m1_fast_tiny_all(xmin,0.125,2^-65.73) in exp2m1.sage returns
-1.63414352331297e-20 < 2^-65.73, and
-exp2m1_fast_tiny_all(-0.125,-xmin,2^-65.62) returns
-1.76283772822891e-20 < 2^-65.62, which proves the relative
-error is bounded by 2^-65.62. */
-#[inline(always)]
-fn exp2m1_fast_tiny<B: ExpfBackend>(x: f64, backend: &B) -> Exp2m1 {
-    /* The maximal value of |c4*x^4/exp2m1(x)| over [-0.125,0.125]
-    is less than 2^-15.109, where c4 is the degree-4 coefficient,
-    thus we can compute the coefficients of degree 4 or higher
-    using double precision only. */
-    const P: [u64; 12] = [
-        0x3fe62e42fefa39ef,
-        0x3c7abd1697afcaf8,
-        0x3fcebfbdff82c58f,
-        0xbc65e5a1d09e1599,
-        0x3fac6b08d704a0bf,
-        0x3f83b2ab6fba4e78,
-        0x3f55d87fe78a84e6,
-        0x3f2430912f86a480,
-        0x3eeffcbfbc1f2b36,
-        0x3eb62c0226c7f6d1,
-        0x3e7b539529819e63,
-        0x3e3e4d552bed5b9c,
-    ];
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    let mut c8 = backend.dd_fma(f64::from_bits(P[10]), x, f64::from_bits(P[9])); // degree 8
-    let c6 = backend.dd_fma(f64::from_bits(P[8]), x, f64::from_bits(P[7])); // degree 6
-    let mut c4 = backend.dd_fma(f64::from_bits(P[6]), x, f64::from_bits(P[5])); // degree 4
-    c8 = backend.dd_fma(f64::from_bits(P[11]), x2, c8); // degree 8
-    c4 = backend.dd_fma(c6, x2, c4); // degree 4
-    c4 = backend.dd_fma(c8, x4, c4); // degree 4
+/// ln(2) in 128 bits.
+pub(crate) const LN2_F128: DyadicFloat128 = DyadicFloat128 {
+    sign: DyadicSign::Pos,
+    exponent: -128,
+    mantissa: 0xb172_17f7_d1cf_79ab_c9e3_b398_03f2_f6af_u128,
+};
 
-    let mut p = backend.exact_mult(c4, x);
-    let p0 = DoubleDouble::from_exact_add(f64::from_bits(P[4]), p.hi);
-    p.lo += p0.lo;
-    p.hi = p0.hi;
-
-    p = backend.quick_f64_mult(x, p);
-
-    let p1 = DoubleDouble::from_exact_add(f64::from_bits(P[2]), p.hi);
-    p.lo += p1.lo + f64::from_bits(P[3]);
-    p.hi = p1.hi;
-
-    p = backend.quick_f64_mult(x, p);
-    let p2 = DoubleDouble::from_exact_add(f64::from_bits(P[0]), p.hi);
-    p.lo += p2.lo + f64::from_bits(P[1]);
-    p.hi = p2.hi;
-
-    p = backend.quick_f64_mult(x, p);
-
-    Exp2m1 {
-        exp: p,
-        err: f64::from_bits(0x3bd4e00000000000) * p.hi, // 2^-65.62 < 0x1.4ep-66
+/// a / n for 2 <= n < 2^32, within 2^-127 relative.
+#[inline]
+fn dyadic_div_small(a: DyadicFloat128, n: u64) -> DyadicFloat128 {
+    let a = DyadicFloat128::new(a.sign, a.exponent, a.mantissa);
+    if a.mantissa == 0 {
+        return a;
     }
+    let n = n as u128;
+    let q = a.mantissa / n;
+    let r = a.mantissa % n;
+    // 64 more quotient bits; r < n < 2^32
+    let q2 = (r << 64) / n;
+    let s = q.leading_zeros(); // below 32 as a.mantissa >= 2^127
+    let mantissa = if s == 0 {
+        q
+    } else {
+        (q << s) | (q2 >> (64 - s))
+    };
+    DyadicFloat128 {
+        sign: a.sign,
+        exponent: a.exponent - s as i16,
+        mantissa,
+    }
+}
+
+/// expm1(u) for |u| <= 0.15 from its Taylor series to degree 24, whose
+/// remainder is below 2^-130 relative: the result is within about 2^-122.
+pub(crate) fn expm1_dyadic_small(u: DyadicFloat128) -> DyadicFloat128 {
+    let one = DyadicFloat128::new_from_f64(1.0);
+    let mut s = one;
+    for n in (2..=24u64).rev() {
+        // s = 1 + u/n * s
+        s = one + dyadic_div_small(u * s, n);
+    }
+    u * s
+}
+
+/// 2^(k/4096) * exp(u) - 1 rounded to double, for an integer k with
+/// |k| < 2^23 and |u| <= 2^-12, within about 2^-120 relative.
+pub(crate) fn exp_m1_dyadic_reduced(k: i64, u: DyadicFloat128) -> f64 {
+    // 2^(k/4096) exp(u) = 2^(k >> 12) exp(u + (k & 4095) ln(2)/4096),
+    // whose argument stays below ln(2) for exp_dyadic.
+    let mut c = LN2_F128.mul_int64(k & 4095);
+    c.exponent -= 12;
+    let mut e = exp_dyadic(u + c);
+    e.exponent += (k >> 12) as i16;
+    (e - DyadicFloat128::new_from_f64(1.0)).fast_as_f64()
+}
+
+/// Correctly rounded exp2m1(x) from 128-bit arithmetic: the last resort.
+#[cold]
+#[inline(never)]
+fn exp2m1_dyadic(x: f64) -> f64 {
+    if x.abs() <= 0.125 {
+        // No subtraction of 1, which would cancel bits.
+        let u = DyadicFloat128::new_from_f64(x) * LN2_F128;
+        return expm1_dyadic_small(u).fast_as_f64();
+    }
+    // x = k/4096 + z/4096, both exact as |x| < 1024
+    let sx = x * 4096.0;
+    let k = sx.cpu_round_ties_even();
+    let z = sx - k;
+    let mut u = DyadicFloat128::new_from_f64(z) * LN2_F128;
+    u.exponent -= 12;
+    exp_m1_dyadic_reduced(k as i64, u)
 }
 
 #[inline(always)]
@@ -638,10 +548,12 @@ fn exp2m1_gen<B: ExpfBackend>(d: f64, backend: B) -> f64 {
     /* now -54 < x < -0x1.0527dbd87e24dp-51
     or 0x1.0527dbd87e24dp-51 < x < 1024 */
 
-    /* 2^x-1 is exact for x integer, -53 <= x <= 53 */
+    /* 2^x-1 is exact for x integer, -53 <= x <= 53, and a midpoint for x = 54 */
     if ux.wrapping_shl(17) == 0 {
         let i = unsafe { backend.floor(x).to_int_unchecked::<i32>() };
-        if x == i as f64 && -53 <= i && i <= 53 {
+        // 2^54 - 1 is the midpoint between 2^54 - 2 and 2^54: a conversion
+        // rounds it to even, 2^54, as an approximation could not.
+        if x == i as f64 && -53 <= i && i <= 54 {
             return if i >= 0 {
                 ((1u64 << i) - 1) as f64
             } else {
@@ -650,14 +562,575 @@ fn exp2m1_gen<B: ExpfBackend>(d: f64, backend: B) -> f64 {
         }
     }
 
-    let result = exp2m1_fast(x, ax <= 0x3fc0000000000000u64, &backend);
-    let left = result.exp.hi + (result.exp.lo - result.err);
-    let right = result.exp.hi + (result.exp.lo + result.err);
-    if left != right {
-        return exp2m1_accurate(x, &backend);
+    if ax <= 0x3fc0000000000000u64 {
+        // |x| <= 0.125
+        const L: DoubleDouble =
+            DoubleDouble::from_bit_pair((0x3bfabc9e3b39803f, 0x3f662e42fefa39ef)); // ln(2)/256
+        let r = expm1_tab_small::<_, 65, false>(x, 256.0, L, &EXP2M1_TZ, &backend);
+        // r is within 2^-69.3 relative
+        let eps = r.hi.abs() * f64::from_bits(0x3bc0000000000000); // 2^-67
+        let ub = r.hi + (r.lo + eps);
+        let lb = r.hi + (r.lo - eps);
+        if ub != lb {
+            return exp2m1_accurate(x, &backend);
+        }
+        return ub;
     }
-    left
+
+    // now -54 < x < -0.125 or 0.125 < x < 1024.
+    // 2^x = 2^(t/4096) * exp(dx) with t = round(4096 x) and
+    // dx = (x - t/4096) ln(2) = z ln(2)/4096, z = 4096 x - t exact, |z| <= 1/2.
+    let sx = x * 4096.0;
+    let t = backend.round_ties_even(sx);
+    let z = sx - t;
+    // ln(2)/4096 = L2H + L2L: dx within 2^-53 |dx| (2^-52 without fma) + 2^-117
+    const L2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
+    const L2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
+    let dx = backend.fma(z, L2H, z * L2L);
+    match exp_m1_table(t, dx, f64::from_bits(0x3990000000000000), &backend) {
+        Some(v) => v,
+        None => exp2m1_accurate(x, &backend),
+    }
 }
+
+/// 2^(t/4096) exp(dx) - 1 for an integer t with -56*4096 <= t <= 1024*4096
+/// and |dx| <= ln(2)/8192 (a little more is fine) given within
+/// 2^-52 |dx| + d, where floor >= d + 2^-102, or [None] when the result is
+/// not certainly correctly rounded.
+///
+/// This is expm1's evaluation with the reduction left to the caller.
+#[inline(always)]
+pub(crate) fn exp_m1_table<B: ExpfBackend>(
+    t: f64,
+    dx: f64,
+    floor: f64,
+    backend: &B,
+) -> Option<f64> {
+    let jt: i64 = unsafe {
+        t.to_int_unchecked::<i64>() // t is already integer, this is just a conversion
+    };
+    if jt >= 4194304 {
+        // 2^(t/4096) = 2^1024: leave the overflow boundary to the accurate path.
+        return None;
+    }
+    let i0 = (jt >> 6) & 0x3f;
+    let i1 = jt & 0x3f;
+    let ie = jt >> 12;
+    let t0 = DoubleDouble::from_bit_pair(EXP_M1_2_TABLE1[i0 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_M1_2_TABLE2[i1 as usize]);
+    // bt = 2^((t mod 4096)/4096) within 2^-104 relative
+    let bt = backend.quick_mult(t0, t1);
+
+    let dx2 = dx * dx;
+    // p ~ expm1(dx)/dx = 1 + dx/2 + dx^2/6 + dx^3/24, as in expm1
+    const CH: [u64; 4] = [
+        0x3ff0000000000000,
+        0x3fe0000000000000,
+        0x3fc55555557e54ff,
+        0x3fa55555553a12f4,
+    ];
+    let p0 = backend.fma(dx, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
+    let p1 = backend.fma(dx, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
+    let p = backend.fma(dx2, p0, p1);
+    // 2^(x - ie) ~ fh + fl
+    let mut fh = bt.hi;
+    let tx = bt.hi * dx;
+    let mut fl = backend.fma(tx, p, bt.lo);
+    // The error of fh + fl is below |bt| (1.5 * 2^-50 |dx| + floor): with
+    // fma, dx 2^-53, p 2^-52, tx, fl, the missing bt.lo dx and the addition
+    // of e below 2^-53 each, 7 * 2^-53 |bt dx| in all; 9 * 2^-53 without
+    // fma, which rounds dx, p1, p and fl twice. The floor, at least 2^-102,
+    // covers bt and the polynomial.
+    let eps = bt.hi
+        * backend.fma(
+            dx.abs(),
+            f64::from_bits(0x3cd8000000000000), // 1.5 * 2^-50
+            floor,
+        );
+
+    // Subtract 1, that is 2^-ie at this scale: off = -2^-ie.
+    let off: u64 = ((2048i64 + 1023i64).wrapping_sub(ie) as u64).wrapping_shl(52);
+    let e: f64;
+    if ie < 53 {
+        let flz = DoubleDouble::from_exact_add(f64::from_bits(off), fh);
+        e = flz.lo;
+        fh = flz.hi;
+    } else if ie < 75 {
+        let flz = DoubleDouble::from_exact_add(fh, f64::from_bits(off));
+        e = flz.lo;
+        fh = flz.hi;
+    } else {
+        e = 0.;
+    }
+    fl += e;
+    // That addition rounds within 2^-53 |fl + e|, |e| <= 2^-53 |fh|: the
+    // part of |fl| is in eps already, the other is 2^-106 |fh|, which
+    // exceeds eps when 1 dominates (x < -12).
+    let eps = backend.fma(fh.abs(), f64::from_bits(0x3970000000000000), eps); // 2^-104
+    let ub = fh + (fl + eps);
+    let lb = fh + (fl - eps);
+    if ub != lb {
+        return None;
+    }
+    Some(fast_ldexp(lb, ie as i32))
+}
+
+/// b^x - 1 for |x| <= (N/2)/scale, from a table of
+/// (b^(i/scale) - 1, b^(i/scale)) for -N/2 <= i <= N/2 and l = ln(b)/scale,
+/// within 2^-68.2 relative, with |l| <= 2^-6.7 when DEG7 (Taylor to
+/// degree 7) and |l| <= 2^-8.5 otherwise (degree 6).
+///
+/// With i = round(scale x) and z = scale x - i, exact,
+/// b^x - 1 = t + f (1 + t) for t = b^(i/scale) - 1 and f = expm1(w),
+/// w = z l. Unless i = 0, |f (1 + t)| < |t|/1.9, so the result is above
+/// |t|/2.1 and no bits cancel. This is expm1's small-argument evaluation,
+/// with w a double-double as l is not a power of 2.
+#[inline(always)]
+pub(crate) fn expm1_tab_small<B: ExpfBackend, const N: usize, const DEG7: bool>(
+    x: f64,
+    scale: f64,
+    l: DoubleDouble,
+    table: &[(u64, u64, u64, u64); N],
+    backend: &B,
+) -> DoubleDouble {
+    let sx = x * scale;
+    let fx = backend.round_ties_even(sx);
+    let z = sx - fx;
+    let i: i64 = unsafe {
+        fx.to_int_unchecked::<i64>() // fx is already integer, this is just a conversion
+    };
+    let e = table[(i + (N as i64 >> 1)) as usize];
+    let t = DoubleDouble::from_bit_pair((e.0, e.1));
+    let t1 = DoubleDouble::from_bit_pair((e.2, e.3));
+    // w = wh + wl within 2^-105 |w|, |w| <= 2^-7.7
+    let w = backend.exact_mult(z, l.hi);
+    let wh = w.hi;
+    let wl = backend.fma(z, l.lo, w.lo);
+    // expm1(w) ~ wh + wh^2/2 + wh^3 q(wh) + wl (1 + wh): Taylor's remainder
+    // is below w^7/40320 < 2^-69.9 |w| (DEG7) or w^6/5040 < 2^-69.5 |w|,
+    // the omitted wl terms below 2^-120 |w|.
+    let w2 = backend.exact_mult(wh, wh);
+    let s = DoubleDouble::from_exact_add(wh, w2.hi * 0.5);
+    const C: [u64; 5] = [
+        0x3fc5555555555555, // 1/6
+        0x3fa5555555555555, // 1/24
+        0x3f81111111111111, // 1/120
+        0x3f56c16c16c16c17, // 1/720
+        0x3f2a01a01a01a01a, // 1/5040
+    ];
+    let q0 = backend.fma(wh, f64::from_bits(C[1]), f64::from_bits(C[0]));
+    let mut q1 = backend.fma(wh, f64::from_bits(C[3]), f64::from_bits(C[2]));
+    if DEG7 {
+        q1 = backend.fma(w2.hi, f64::from_bits(C[4]), q1);
+    }
+    let q = backend.fma(w2.hi, q1, q0);
+    let w3 = w2.hi * wh;
+    // w^3 q < 2^-18.2 |w| dominates lo: the roundings of q (2^-52 of it),
+    // w3, the coefficients and the last fma add below 2^-69.4 |w|, so with
+    // Taylor's remainder f is within 2^-68.3 relative (2^-69.3 for ln(2)/256).
+    // The small terms are summed apart, off the path of q.
+    let lo = backend.fma(wl, wh, backend.fma(w2.lo, 0.5, wl)) + s.lo;
+    let lo = backend.fma(w3, q, lo);
+    let f = DoubleDouble::new(lo, s.hi);
+    let ft = backend.quick_mult(f, t1);
+    let mut r = DoubleDouble::from_exact_add(t.hi, ft.hi);
+    r.lo = (r.lo + t.lo) + ft.lo; // ft.lo comes last
+    r
+}
+
+/// (2^(i/256) - 1, 2^(i/256)) for -32 <= i <= 32 as double-doubles (lo, hi).
+static EXP2M1_TZ: [(u64, u64, u64, u64); 65] = [
+    (
+        0x3c476816bad9b837,
+        0xbfb53f391822dbc7,
+        0x3c72ed02d75b3707,
+        0x3fed5818dcfba487,
+    ),
+    (
+        0x3c4fe87a4a8165a0,
+        0xbfb49c48bce8c968,
+        0x3c4fe87a4a8165a0,
+        0x3fed6c76e862e6d3,
+    ),
+    (
+        0xbc41ec18beddfe82,
+        0xbfb3f8e749b3e342,
+        0xbc811ec18beddfe8,
+        0x3fed80e316c98398,
+    ),
+    (
+        0x3c50296ddcd7b5f2,
+        0xbfb355147004fc55,
+        0x3c8a052dbb9af6be,
+        0x3fed955d71ff6075,
+    ),
+    (
+        0xbc5ee7fcb492566d,
+        0xbfb2b0cfe1266bd4,
+        0x3c8c2300696db532,
+        0x3feda9e603db3285,
+    ),
+    (
+        0xbc5bb78c935c5f22,
+        0xbfb20c194e2be75b,
+        0xbc8b76f1926b8be4,
+        0x3fedbe7cd63a8315,
+    ),
+    (
+        0x3c56d2bbc780c614,
+        0xbfb166f067f25cfe,
+        0x3c82da5778f018c3,
+        0x3fedd321f301b460,
+    ),
+    (
+        0x3c5ad56b8c322b89,
+        0xbfb0c154df1fcd44,
+        0xbc8ca5528e79ba8f,
+        0x3fede7d5641c0658,
+    ),
+    (
+        0xbc4a5cd4f184b5b9,
+        0xbfb01b466423250a,
+        0xbc81a5cd4f184b5c,
+        0x3fedfc97337b9b5f,
+    ),
+    (
+        0xbc35a94deae3fa1e,
+        0xbfaee9894e682e91,
+        0xbc62b529bd5c7f44,
+        0x3fee11676b197d17,
+    ),
+    (
+        0x3c22761fa17ada64,
+        0xbfad9b9eb0a5ed76,
+        0xbc87b627817a1496,
+        0x3fee264614f5a129,
+    ),
+    (
+        0xbc4f4a431fdc68aa,
+        0xbfac4ccc4e911ee6,
+        0xbc89f4a431fdc68b,
+        0x3fee3b333b16ee12,
+    ),
+    (
+        0x3c4cf44c054e647a,
+        0xbfaafd11874c009e,
+        0x3c739e8980a9cc8f,
+        0x3fee502ee78b3ff6,
+    ),
+    (
+        0x3c3c0078add48cb2,
+        0xbfa9ac6db98928a3,
+        0xbc763ff87522b735,
+        0x3fee653924676d76,
+    ),
+    (
+        0xbc42add35f3721e6,
+        0xbfa85ae0438b37cb,
+        0x3c82d522ca0c8de2,
+        0x3fee7a51fbc74c83,
+    ),
+    (
+        0xbc4089480b054b0e,
+        0xbfa7086883248c04,
+        0xbc81089480b054b1,
+        0x3fee8f7977cdb740,
+    ),
+    (
+        0x3c463dce863d76cc,
+        0xbfa5b505d5b6f268,
+        0xbc8e9c23179c2893,
+        0x3feea4afa2a490da,
+    ),
+    (
+        0x3c3065e4527c9e33,
+        0xbfa460b79833591b,
+        0x3c84832f2293e4f2,
+        0x3feeb9f4867cca6e,
+    ),
+    (
+        0xbc327e768235b188,
+        0xbfa30b7d271980f7,
+        0xbc8c93f3b411ad8c,
+        0x3feecf482d8e67f1,
+    ),
+    (
+        0x3c4c68da487568d1,
+        0xbfa1b555de77aefc,
+        0x3c81c68da487568d,
+        0x3feee4aaa2188510,
+    ),
+    (
+        0x3c4c7f486a4b6b08,
+        0xbfa05e4119ea5d89,
+        0x3c8dc7f486a4b6b0,
+        0x3feefa1bee615a27,
+    ),
+    (
+        0x3c3bbff35cfc5756,
+        0xbf9e0c7c6937daca,
+        0xbc83220065181d45,
+        0x3fef0f9c1cb6412a,
+    ),
+    (
+        0xbc2796903c9c6f2b,
+        0xbf9b5a991288ad16,
+        0x3c83a1a5bf0d8e43,
+        0x3fef252b376bba97,
+    ),
+    (
+        0xbc25a5a3ed837ddf,
+        0xbf98a6d6e451b183,
+        0xbc695a5a3ed837de,
+        0x3fef3ac948dd7274,
+    ),
+    (
+        0xbc160f6913af3a8a,
+        0xbf95f134923757f3,
+        0x3c89d3e12dd8a18b,
+        0x3fef50765b6e4540,
+    ),
+    (
+        0xbc272132b1b2f074,
+        0xbf9339b0cef760f0,
+        0x3c8fa37b3539343e,
+        0x3fef6632798844f8,
+    ),
+    (
+        0x3c213b4bfe72bd96,
+        0xbf90804a4c683d8f,
+        0xbc8dbb12d006350a,
+        0x3fef7bfdad9cbe14,
+    ),
+    (
+        0xbc12ea8a779f6896,
+        0xbf8b89ff76f0ddc2,
+        0xbc512ea8a779f689,
+        0x3fef91d802243c89,
+    ),
+    (
+        0xbc26f5818b4d9c3e,
+        0xbf860f9f985bc9f4,
+        0x3c774853f3a5931e,
+        0x3fefa7c1819e90d8,
+    ),
+    (
+        0xbc2677315098eb59,
+        0xbf8091725b4abb06,
+        0xbc69677315098eb6,
+        0x3fefbdba3692d514,
+    ),
+    (
+        0xbc1148b699a8618b,
+        0xbf761eea3847077b,
+        0x3c52eb74966579e7,
+        0x3fefd3c22b8f71f1,
+    ),
+    (
+        0xbc067f22ef408739,
+        0xbf662694d5dc26eb,
+        0x3c64a6037442fde3,
+        0x3fefe9d96b2a23d9,
+    ),
+    (
+        0x0000000000000000,
+        0x0000000000000000,
+        0x0000000000000000,
+        0x3ff0000000000000,
+    ),
+    (
+        0x3bf29ab13ec11dc9,
+        0x3f6635f4b5797dac,
+        0xbc84f6b2a7609f71,
+        0x3ff00b1afa5abcbf,
+    ),
+    (
+        0xbc1ed665473248c8,
+        0x3f763da9fb33356e,
+        0x3c9b61299ab8cdb7,
+        0x3ff0163da9fb3335,
+    ),
+    (
+        0x3c2033bc0eac529a,
+        0x3f80b40a1d81406d,
+        0xbc82bf310fc54eb6,
+        0x3ff02168143b0281,
+    ),
+    (
+        0x3c1bdf2b293de8a7,
+        0x3f864d1f3bc03077,
+        0xbc719083535b085d,
+        0x3ff02c9a3e778061,
+    ),
+    (
+        0x3c26811eeade11a4,
+        0x3f8bea1708dde605,
+        0x3c656811eeade11a,
+        0x3ff037d42e11bbcc,
+    ),
+    (
+        0x3c3738f9a20da47e,
+        0x3f90c57a1b9fe12f,
+        0xbc90a31c1977c96e,
+        0x3ff04315e86e7f85,
+    ),
+    (
+        0x3c386f27541a1190,
+        0x3f9397dcbd952c4a,
+        0x3c84c3793aa0d08d,
+        0x3ff04e5f72f654b1,
+    ),
+    (
+        0xbc3183ab7149735c,
+        0x3f966c34c5615d0f,
+        0x3c8d73e2a475b465,
+        0x3ff059b0d3158574,
+    ),
+    (
+        0x3c2a4254331e34a8,
+        0x3f9942838f07e22a,
+        0xbc95cb7b5799c397,
+        0x3ff0650a0e3c1f89,
+    ),
+    (
+        0xbc323bfc562784d8,
+        0x3f9c1aca777db772,
+        0xbc8c91dfe2b13c27,
+        0x3ff0706b29ddf6de,
+    ),
+    (
+        0xbc3b9975774f2003,
+        0x3f9ef50adcaa0d8a,
+        0x3c83233454458700,
+        0x3ff07bd42b72a836,
+    ),
+    (
+        0x3c286be4bb284ff4,
+        0x3fa0e8a30eb37901,
+        0x3c6186be4bb284ff,
+        0x3ff0874518759bc8,
+    ),
+    (
+        0xbc400c700147fa1f,
+        0x3fa257beccc0fbf5,
+        0xbc968063800a3fd1,
+        0x3ff092bdf66607e0,
+    ),
+    (
+        0xbc46f0fcf9d3d94a,
+        0x3fa3c7d958de7069,
+        0x3c91487818316136,
+        0x3ff09e3ecac6f383,
+    ),
+    (
+        0x3c4d16c873d1d379,
+        0x3fa538f363e72325,
+        0x3c85d16c873d1d38,
+        0x3ff0a9c79b1f3919,
+    ),
+    (
+        0x3c44c5c95b8c2155,
+        0x3fa6ab0d9f3121ec,
+        0x3c98a62e4adc610b,
+        0x3ff0b5586cf9890f,
+    ),
+    (
+        0x3c4f3120da439de1,
+        0x3fa81e28bc8d90aa,
+        0x3c94f98906d21cef,
+        0x3ff0c0f145e46c85,
+    ),
+    (
+        0x3c1edc16e24f717a,
+        0x3fa992456e48fee8,
+        0x3c901edc16e24f71,
+        0x3ff0cc922b7247f7,
+    ),
+    (
+        0x3c2f590de0674af5,
+        0x3fab0764672bbd72,
+        0xbc9bc14de43f316a,
+        0x3ff0d83b23395dec,
+    ),
+    (
+        0x3c403a1727c57b53,
+        0x3fac7d865a7a3440,
+        0x3c403a1727c57b53,
+        0x3ff0e3ec32d3d1a2,
+    ),
+    (
+        0xbc43b7378a80436f,
+        0x3fadf4abfbf53896,
+        0xbc949db9bc54021b,
+        0x3ff0efa55fdfa9c5,
+    ),
+    (
+        0x3c419048eec50a13,
+        0x3faf6cd5ffda635e,
+        0xbc6b9bedc44ebd7b,
+        0x3ff0fb66affed31b,
+    ),
+    (
+        0xbc55c8a74b681156,
+        0x3fb073028d7233e4,
+        0x3c8d46eb1692fdd5,
+        0x3ff1073028d7233e,
+    ),
+    (
+        0x3c53aefc6bb64c63,
+        0x3fb1301d0125b50a,
+        0xbc96c51039449b3a,
+        0x3ff11301d0125b51,
+    ),
+    (
+        0xbc448a9ee07f6e3f,
+        0x3fb1edbab5e2ab59,
+        0xbc9ca454f703fb72,
+        0x3ff11edbab5e2ab6,
+    ),
+    (
+        0xbc51b514b36ca5c7,
+        0x3fb2abdc06c31cc0,
+        0xbc51b514b36ca5c7,
+        0x3ff12abdc06c31cc,
+    ),
+    (
+        0x3c51dee08b6e4621,
+        0x3fb36a814f204aaf,
+        0xbc67108fba48dcf0,
+        0x3ff136a814f204ab,
+    ),
+    (
+        0x3c4a080ca1d92c37,
+        0x3fb429aaea92ddfb,
+        0xbc932fbf9af1369e,
+        0x3ff1429aaea92de0,
+    ),
+    (
+        0xbc5c8f41cdfa255b,
+        0x3fb4e95934f312dd,
+        0xbc8b91e839bf44ab,
+        0x3ff14e95934f312e,
+    ),
+    (
+        0x3c520355cf75584f,
+        0x3fb5a98c8a58e512,
+        0x3c82406ab9eeab0a,
+        0x3ff15a98c8a58e51,
+    ),
+    (
+        0x3c58f23b82ea1a32,
+        0x3fb66a45471c3c20,
+        0x3c58f23b82ea1a32,
+        0x3ff166a45471c3c2,
+    ),
+    (
+        0xbc49041b9d78a75b,
+        0x3fb72b83c7d517ae,
+        0xbc819041b9d78a76,
+        0x3ff172b83c7d517b,
+    ),
+];
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx", enable = "fma")]
@@ -705,5 +1178,40 @@ mod tests {
         assert_eq!(3., f_exp2m1(2.0));
         assert_eq!(4.656854249492381, f_exp2m1(2.5));
         assert_eq!(-0.30801352040368324, f_exp2m1(-0.5311842449009418));
+        // exact, and 2^54 - 1, a midpoint rounding to even
+        assert_eq!(f_exp2m1(53.0), 9007199254740991.0);
+        assert_eq!(f_exp2m1(54.0), 18014398509481984.0);
+        assert_eq!(f_exp2m1(-54.0), -1.0);
+        assert_eq!(f_exp2m1(-53.0), -1.0 + f64::EPSILON / 2.0);
+    }
+
+    #[test]
+    fn test_exp2m1_paths() {
+        // (x, exp2m1(x)) from MPFR, through every path
+        for (x, expected) in [
+            (0x3ddb7cdfd9d7bdbbu64, 0x3dd30d96f4242212u64), // 1e-10
+            (0xbe94cdc26b1f07d8, 0xbe8cd711ca8c5ce6),       // -3.1e-7
+            (0x3fb1eb851eb851ec, 0x3fa9747714740bd4),       // 0.07
+            (0xbfb999999999999a, 0xbfb124bff742a770),       // -0.1
+            (0x3fd3333333333333, 0x3fcd9623dffc1947),       // 0.3
+            (0xc01d000000000000, 0xbfefca2ec0cd4a59),       // -7.25
+            (0x4059200000000000, 0x4636a09e667f3bcd),       // 100.5
+            (0xc04af33333333333, 0xbfefffffffffffff),       // -53.9
+            (0x408fffffcb923a2a, 0x7fefff6ea43bd988),       // 1023.9999
+            (0x408ffffffffea867, 0x7feffffffc475853),       // 1023.99999999
+        ] {
+            let x = f64::from_bits(x);
+            assert_eq!(f_exp2m1(x).to_bits(), expected, "x = {x}");
+            let b = GenericExpfBackend {};
+            assert_eq!(exp2m1_gen(x, GenericExpfBackend {}).to_bits(), expected);
+            assert_eq!(exp2m1_accurate(x, &b).to_bits(), expected);
+            assert_eq!(exp2m1_dyadic(x).to_bits(), expected);
+        }
+        // the largest double below 1024, finite
+        assert_eq!(
+            f_exp2m1(f64::from_bits(0x408fffffffffffff)).to_bits(),
+            0x7feffffffffffd3a
+        );
+        assert_eq!(f_exp2m1(1024.0), f64::INFINITY);
     }
 }

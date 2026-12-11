@@ -7,6 +7,7 @@ polynomial before its floating-point evaluation.
 
 from fractions import Fraction
 from math import comb, factorial
+import math
 from pathlib import Path
 import re
 import struct
@@ -67,20 +68,36 @@ def verify_log_reduction():
 
 
 def verify_fast_exp_scale():
-    source = POW.split("fn pow_exp_1(", 1)[1].split("fn exp_dd_fast(", 1)[0]
+    source = POW.split("fn pow_exp_core(", 1)[1].split("fn round_scaled_dd(", 1)[0]
 
-    def constant(name):
-        match = re.search(rf"const {name}: f64 = f64::from_bits\((0x[0-9a-f]+)\)", source)
+    def constant(text, name):
+        match = re.search(rf"const {name}: f64 = f64::from_bits\((0x[0-9a-f]+)\)", text)
         return f64(int(match[1], 16))
 
-    inv_log2 = constant("INVLOG2")
-    lower = constant("RHO1") * inv_log2
-    upper = constant("RHO2") * inv_log2
-    # The product is under 2^23 in magnitude. Rounding it and then
-    # rounding to the nearest integer costs less than 1 in total.
+    inv_log2 = constant(source, "INVLOG2")
+    rho0 = constant(POW, "POW_EXP_RHO0")
+    rho3 = constant(POW, "POW_EXP_RHO3")
+    # RHO0 lies below log(2^-1075) and RHO3 above log(2^1024).
+    ln2_lo, ln2_hi = log2_bounds()
+    assert rho0 < -1075 * ln2_hi and rho3 > 1024 * ln2_hi
+    lower = rho0 * inv_log2
+    upper = rho3 * inv_log2
+    # The product is under 2^23 in magnitude, so its binary64 rounding
+    # moves it by at most 2^-30. k is that product rounded to the nearest
+    # integer, so the exponent m = floor(k / 4096) stays in [-1075, 1024],
+    # the range round_scaled_dd accepts.
     assert -(1 << 23) < lower < upper < 1 << 23
-    assert 75 * 4096 <= lower - 1 + 1023 * 4096
-    assert upper + 1 + 1023 * 4096 < 2048 * 4096
+    eps = Fraction(1, 1 << 30)
+    k_min = math.ceil(lower - eps - Fraction(1, 2))
+    k_max = math.floor(upper + eps + Fraction(1, 2))
+    assert k_min // 4096 >= -1075
+    assert k_max // 4096 <= 1024
+    # The rounding tests use the fast-path bounds 0x1.27p-64 and 0x1.57p-58,
+    # derived for |r| <= 709.79, scaled by 1.05 for the wider domain.
+    assert Fraction(745.14) / Fraction(709.79) < Fraction(105, 100)
+    assert Fraction(0x137, 0x100) >= Fraction(0x127, 0x100) * Fraction(105, 100)
+    assert Fraction(0x169, 0x100) >= Fraction(0x157, 0x100) * Fraction(105, 100)
+    assert -rho0 < Fraction(745.14)
 
 
 def verify_inverse_sqrt_interval():
@@ -181,7 +198,7 @@ def verify_exp_tables(log2_lo, log2_hi):
 
 
 def verify_exp_polynomial(radius):
-    source = POW.split("const Q_2:", 1)[1].split("];", 1)[0]
+    source = re.split(r"(?:const|static) Q_2:", POW, maxsplit=1)[1].split("];", 1)[0]
     fields = re.findall(
         r"sign: DyadicSign::(Pos|Neg),\s*exponent: (-?\d+),\s*mantissa: (0x[0-9a-f_]+)",
         source,
@@ -216,6 +233,41 @@ def verify_exp_polynomial(radius):
             assert abs(bernstein) + remainder < Fraction(2) ** -122
 
 
+def verify_no_fma_extras():
+    """Extra errors of the no-FMA build, against the margin of the bounds.
+
+    The fast-path bounds come from the CORE-MATH analysis with fused
+    multiply-adds. exp_poly_1 and zl in pow_exp_core use f_fmla, which
+    rounds the product too without FMA.
+    """
+    u = Fraction(1, 1 << 53)
+    source = POW.split("fn exp_poly_1(", 1)[1].split("\n}\n", 1)[0]
+    assert source.count("f_fmla(") == 3
+    q = [f64(int(v, 16)) for v in re.findall(r"0x[0-9a-f]{16}", source)]
+    assert len(q) == 5
+    # |z| < 2^-12.905 < 1/7600
+    z = Fraction(1, 7600)
+    assert z**1000 > Fraction(2) ** -12905
+    q1 = abs(q[3]) + abs(q[4]) * z
+    q2 = abs(q[2]) + q1 * z
+    # Each extra product rounding is multiplied by the remaining powers of
+    # z, relative to exp(z) >= 1 - z.
+    poly = u * (abs(q[4]) * z**4 + q1 * z**3 + q2 * z**2) / (1 - z)
+    assert poly < Fraction(2) ** -79
+    # zl: the product LOG2L k, |k| <= |r| 2^12/log(2) + 1, |r| <= 745.14,
+    # rounded once more: an absolute error in z, relative in exp(z).
+    source = POW.split("fn pow_exp_core(", 1)[1].split("fn round_scaled_dd(", 1)[0]
+    assert "let zl = f_fmla(LOG2L, -k, r.lo);" in source
+    log2l = f64(int(re.search(r"const LOG2L: f64 = f64::from_bits\((0x[0-9a-f]+)\)", source)[1], 16))
+    zl = u * abs(log2l) * (Fraction(745.14) * 5910 + 1) * (1 + 2 * z)
+    assert zl < Fraction(2) ** -97
+    # Margins of the bounds used over the scaled CORE-MATH ones.
+    for used, derived, scale in ((0x137, 0x127, -64), (0x169, 0x157, -58)):
+        margin = Fraction(used - derived * Fraction(105, 100), 0x100) * Fraction(2) ** scale
+        assert poly + zl < margin
+    return poly
+
+
 if __name__ == "__main__":
     verify_log_reduction()
     verify_fast_exp_scale()
@@ -225,4 +277,5 @@ if __name__ == "__main__":
     domain = verify_exp_reduction(*ln2)
     verify_exp_tables(*ln2)
     verify_exp_polynomial(domain)
+    verify_no_fma_extras()
     print("Certified pow reductions, reciprocal-square-root interval, and integer-power bounds.")
