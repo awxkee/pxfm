@@ -26,8 +26,9 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dd_fmla, f_fmla};
+
 use crate::double_double::DoubleDouble;
+use crate::hyperbolic::{HypBackend, acosh_dyadic};
 
 pub(crate) static ACOSH_ASINH_LL: [[(u64, u64, u64); 17]; 4] = [
     [
@@ -186,15 +187,15 @@ pub(crate) static ACOSH_ASINH_REFINE_T4: [u64; 16] = [
 ];
 
 #[cold]
-fn acosh_refine(x: f64, a: f64) -> f64 {
+fn acosh_refine<B: HypBackend>(x: f64, a: f64, bk: &B) -> f64 {
     let ix = x.to_bits();
 
     let z: DoubleDouble = if ix < 0x4190000000000000u64 {
-        let dx2 = DoubleDouble::from_exact_mult(x, x);
+        let dx2 = bk.exact_mult(x, x);
         let w = DoubleDouble::from_exact_add(dx2.hi - 1., dx2.lo);
         let sh = w.hi.sqrt();
         let ish = 0.5 / w.hi;
-        let sl = (ish * sh) * (w.lo - dd_fmla(sh, sh, -w.hi));
+        let sl = (ish * sh) * (w.lo - bk.dd_fma(sh, sh, -w.hi));
         let mut p = DoubleDouble::from_exact_add(x, sh);
         p.lo += sl;
         DoubleDouble::from_exact_add(p.hi, p.lo)
@@ -244,11 +245,11 @@ fn acosh_refine(x: f64, a: f64) -> f64 {
     let t34 = f64::from_bits(ACOSH_SINH_REFINE_T3[i3 as usize])
         * f64::from_bits(ACOSH_ASINH_REFINE_T4[i4 as usize]);
     let th = t12 * t34;
-    let tl = dd_fmla(t12, t34, -th);
+    let tl = bk.dd_fma(t12, t34, -th);
     let dh = th * f64::from_bits(t);
-    let dl = dd_fmla(th, f64::from_bits(t), -dh);
+    let dl = bk.dd_fma(th, f64::from_bits(t), -dh);
     let sh = tl * f64::from_bits(t);
-    let sl = dd_fmla(tl, f64::from_bits(t), -sh);
+    let sl = bk.dd_fma(tl, f64::from_bits(t), -sh);
 
     let mut dx = DoubleDouble::from_exact_add(dh - 1., dl);
     if z.lo != 0.0 {
@@ -265,8 +266,8 @@ fn acosh_refine(x: f64, a: f64) -> f64 {
         (0xb91932ce43199a8d, 0xbfd0000000000000),
         (0x3c655540c15cf91f, 0x3fc5555555555555),
     ];
-    let mut s = lpoly_xd_generic(dx, CH, sl);
-    s = DoubleDouble::quick_mult(dx, s);
+    let mut s = lpoly_xd_generic(dx, &CH, sl, bk);
+    s = bk.mult(dx, s);
     s = DoubleDouble::add(s, DoubleDouble::new(el2, el1));
     s = DoubleDouble::add(s, DoubleDouble::new(dl2, dl1));
     let mut v02 = DoubleDouble::from_exact_add(dl0, s.hi);
@@ -283,6 +284,13 @@ fn acosh_refine(x: f64, a: f64) -> f64 {
             t = t.wrapping_add(1);
         }
         v12.hi = f64::from_bits(t);
+    }
+    // v1 within 7 ulps of a power of 2 (a rounding boundary of v0 + v1) or
+    // negligible: undecided (CORE-MATH, which uses a table there).
+    let er = t.wrapping_add(7) & 0x000fffffffffffff;
+    let de = ((v02.hi.to_bits() >> 52) & 0x7ff).wrapping_sub((t >> 52) & 0x7ff);
+    if de > 102 || er < 15 {
+        return acosh_dyadic(x);
     }
     v02.hi + v12.hi
 }
@@ -466,11 +474,11 @@ pub(crate) static ACOSH_ASINH_L2: [(u64, u64); 33] = [
     (0xbd1269e2038315b3, 0x3f962e4eacd40000),
 ];
 
-#[inline]
-pub(crate) fn lpoly_xd_generic<const N: usize>(
+pub(crate) fn lpoly_xd_generic<const N: usize, B: HypBackend>(
     x: DoubleDouble,
-    poly: [(u64, u64); N],
+    poly: &[(u64, u64); N],
     l: f64,
+    bk: &B,
 ) -> DoubleDouble {
     let zch = poly.last().unwrap();
 
@@ -482,7 +490,7 @@ pub(crate) fn lpoly_xd_generic<const N: usize>(
     );
 
     for zch in poly.iter().rev().skip(1) {
-        ch = DoubleDouble::mult(ch, x);
+        ch = bk.mult(ch, x);
         let th = ch.hi + f64::from_bits(zch.1);
         let tl = (f64::from_bits(zch.1) - th) + ch.hi;
         ch.hi = th;
@@ -493,7 +501,7 @@ pub(crate) fn lpoly_xd_generic<const N: usize>(
 }
 
 #[cold]
-fn as_acosh_one(x: f64, sh: f64, sl: f64) -> f64 {
+fn as_acosh_one<B: HypBackend>(x: f64, sh: f64, sl: f64, bk: &B) -> f64 {
     static CH: [(u64, u64); 10] = [
         (0xbc55555555554af1, 0xbfb5555555555555),
         (0x3c29999998933f0e, 0x3f93333333333333),
@@ -516,24 +524,22 @@ fn as_acosh_one(x: f64, sh: f64, sl: f64) -> f64 {
         0x3e6613229230e255,
     ];
 
-    let yw0 = f_fmla(x, f64::from_bits(CL[5]), f64::from_bits(CL[4]));
-    let yw1 = f_fmla(x, yw0, f64::from_bits(CL[3]));
-    let yw2 = f_fmla(x, yw1, f64::from_bits(CL[2]));
-    let yw3 = f_fmla(x, yw2, f64::from_bits(CL[1]));
+    let yw0 = bk.fma(x, f64::from_bits(CL[5]), f64::from_bits(CL[4]));
+    let yw1 = bk.fma(x, yw0, f64::from_bits(CL[3]));
+    let yw2 = bk.fma(x, yw1, f64::from_bits(CL[2]));
+    let yw3 = bk.fma(x, yw2, f64::from_bits(CL[1]));
 
-    let y2 = x * f_fmla(x, yw3, f64::from_bits(CL[0]));
-    let mut y1 = lpoly_xd_generic(DoubleDouble::new(0., x), CH, y2);
-    y1 = DoubleDouble::mult_f64(y1, x);
+    let y2 = x * bk.fma(x, yw3, f64::from_bits(CL[0]));
+    let mut y1 = lpoly_xd_generic(DoubleDouble::new(0., x), &CH, y2, bk);
+    y1 = bk.mult_f64(y1, x);
     let y0 = DoubleDouble::from_exact_add(1., y1.hi);
     let yl = y0.lo + y1.lo;
-    let p = DoubleDouble::quick_mult(DoubleDouble::new(yl, y0.hi), DoubleDouble::new(sl, sh));
+    let p = bk.quick_mult(DoubleDouble::new(yl, y0.hi), DoubleDouble::new(sl, sh));
     p.to_f64()
 }
 
-/// Huperbolic acos
-///
-/// Max ULP 0.5
-pub fn f_acosh(x: f64) -> f64 {
+#[inline(always)]
+fn acosh_gen<B: HypBackend>(x: f64, bk: &B) -> f64 {
     let ix = x.to_bits();
     if ix >= 0x7ff0000000000000u64 {
         let aix = ix.wrapping_shl(1);
@@ -552,12 +558,12 @@ pub fn f_acosh(x: f64) -> f64 {
     }
     let mut off: i32 = 0x3fe;
     let mut t = ix;
-    let g = if ix < 0x3ff1e83e425aee63u64 {
+    let (g, eps) = if ix < 0x3ff1e83e425aee63u64 {
         let z = x - 1.;
         let iz = (-0.25) / z;
         let zt = 2. * z;
         let sh = zt.sqrt();
-        let sl = dd_fmla(sh, sh, -zt) * (sh * iz);
+        let sl = bk.dd_fma(sh, sh, -zt) * (sh * iz);
         const CL: [u64; 9] = [
             0xbfb5555555555555,
             0x3f93333333332f95,
@@ -572,37 +578,38 @@ pub fn f_acosh(x: f64) -> f64 {
         let z2 = z * z;
         let z4 = z2 * z2;
 
-        let ds0 = f_fmla(z, f64::from_bits(CL[8]), f64::from_bits(CL[7]));
-        let ds1 = f_fmla(z, f64::from_bits(CL[6]), f64::from_bits(CL[5]));
-        let ds2 = f_fmla(z, f64::from_bits(CL[4]), f64::from_bits(CL[3]));
-        let ds3 = f_fmla(z, f64::from_bits(CL[2]), f64::from_bits(CL[1]));
+        let ds0 = bk.fma(z, f64::from_bits(CL[8]), f64::from_bits(CL[7]));
+        let ds1 = bk.fma(z, f64::from_bits(CL[6]), f64::from_bits(CL[5]));
+        let ds2 = bk.fma(z, f64::from_bits(CL[4]), f64::from_bits(CL[3]));
+        let ds3 = bk.fma(z, f64::from_bits(CL[2]), f64::from_bits(CL[1]));
 
-        let dsw0 = f_fmla(z2, ds0, ds1);
-        let dsw1 = f_fmla(z2, ds2, ds3);
-        let dsw2 = f_fmla(z4, dsw0, dsw1);
+        let dsw0 = bk.fma(z2, ds0, ds1);
+        let dsw1 = bk.fma(z2, ds2, ds3);
+        let dsw2 = bk.fma(z4, dsw0, dsw1);
 
-        let mut ds = (sh * z) * f_fmla(z, dsw2, f64::from_bits(CL[0]));
+        let ds = bk.fma(sh * z, bk.fma(z, dsw2, f64::from_bits(CL[0])), sl);
 
-        let eps = ds * f64::from_bits(0x3ccfc00000000000) - f64::from_bits(0x3970000000000000) * sh;
-        ds += sl;
+        /* fails with eps = ds*0x1.ffp-51 - 0x1p-104*sh, x=0x1.00a800422847ap+0
+        and rndz (both with/without FMA contraction) (CORE-MATH) */
+        let eps = ds * f64::from_bits(0x3cd0000000000000) - f64::from_bits(0x3970000000000000) * sh;
         let lb = sh + (ds - eps);
         let ub = sh + (ds + eps);
         if lb == ub {
             return lb;
         }
-        return as_acosh_one(z, sh, sl);
+        return as_acosh_one(z, sh, sl, bk);
     } else if ix < 0x405bf00000000000u64 {
         off = 0x3ff;
         let x2h = x * x;
         let wh = x2h - 1.;
-        let wl = dd_fmla(x, x, -x2h);
+        let wl = bk.dd_fma(x, x, -x2h);
         let sh = wh.sqrt();
         let ish = 0.5 / wh;
-        let sl = (wl - dd_fmla(sh, sh, -wh)) * (sh * ish);
+        let sl = (wl - bk.dd_fma(sh, sh, -wh)) * (sh * ish);
         let mut pt = DoubleDouble::from_exact_add(x, sh);
         pt.lo += sl;
         t = pt.hi.to_bits();
-        pt.lo / pt.hi
+        (pt.lo / pt.hi, f64::from_bits(0x3c08100000000000)) // 0x1.81p-63
     } else if ix < 0x4087100000000000u64 {
         const CL: [u64; 4] = [
             0x3bd5c4b6148816e2,
@@ -611,20 +618,29 @@ pub fn f_acosh(x: f64) -> f64 {
             0xbfaaab6691f2bae7,
         ];
         let z = 1. / (x * x);
-        let zw0 = f_fmla(z, f64::from_bits(CL[3]), f64::from_bits(CL[2]));
-        let zw1 = f_fmla(z, zw0, f64::from_bits(CL[1]));
-        f_fmla(z, zw1, f64::from_bits(CL[0]))
+        let zw0 = bk.fma(z, f64::from_bits(CL[3]), f64::from_bits(CL[2]));
+        let zw1 = bk.fma(z, zw0, f64::from_bits(CL[1]));
+        (
+            bk.fma(z, zw1, f64::from_bits(CL[0])),
+            f64::from_bits(0x3c0c300000000000), // 0x1.c3p-63
+        )
     } else if ix < 0x40e0100000000000u64 {
         const CL: [u64; 3] = [0xbbc7f77c8429c6c6, 0xbfcffffffffff214, 0xbfb8000268641bfe];
         let z = 1. / (x * x);
-        let zw0 = f_fmla(z, f64::from_bits(CL[2]), f64::from_bits(CL[1]));
-        f_fmla(z, zw0, f64::from_bits(CL[0]))
+        let zw0 = bk.fma(z, f64::from_bits(CL[2]), f64::from_bits(CL[1]));
+        (
+            bk.fma(z, zw0, f64::from_bits(CL[0])),
+            f64::from_bits(0x3c09a00000000000), // 0x1.9ap-63
+        )
     } else if ix < 0x41ea000000000000u64 {
         const CL: [u64; 2] = [0x3bc7a0ed2effdd10, 0xbfd000000017d048];
         let z = 1. / (x * x);
-        f_fmla(z, f64::from_bits(CL[1]), f64::from_bits(CL[0]))
+        (
+            bk.fma(z, f64::from_bits(CL[1]), f64::from_bits(CL[0])),
+            f64::from_bits(0x3c09900000000000), // 0x1.99p-63
+        )
     } else {
-        0.
+        (0., f64::from_bits(0x3c0b200000000000)) // 0x1.b2p-63
     };
     let ex: i32 = (t >> 52) as i32;
     let e = ex - off;
@@ -642,7 +658,7 @@ pub fn f_acosh(x: f64) -> f64 {
     let i2 = j & 0x1f;
     let r =
         f64::from_bits(ACOSH_ASINH_R1[i1 as usize]) * f64::from_bits(ACOSH_ASINH_R2[i2 as usize]);
-    let dx = dd_fmla(r, f64::from_bits(t), -1.);
+    let dx = bk.dd_fma(r, f64::from_bits(t), -1.);
     let dx2 = dx * dx;
 
     const C: [u64; 5] = [
@@ -653,31 +669,81 @@ pub fn f_acosh(x: f64) -> f64 {
         0xbfc555559ef9525f,
     ];
 
-    let fw0 = f_fmla(dx, f64::from_bits(C[3]), f64::from_bits(C[2]));
-    let fw1 = f_fmla(dx, f64::from_bits(C[1]), f64::from_bits(C[0]));
-    let fw2 = f_fmla(dx2, f64::from_bits(C[4]), fw0);
+    let fw0 = bk.fma(dx, f64::from_bits(C[3]), f64::from_bits(C[2]));
+    let fw1 = bk.fma(dx, f64::from_bits(C[1]), f64::from_bits(C[0]));
+    let fw2 = bk.fma(dx2, f64::from_bits(C[4]), fw0);
 
-    let f = dx2 * f_fmla(dx2, fw2, fw1);
+    let fp = bk.fma(dx2, fw2, fw1); // f = dx2*fp
     const L2H: f64 = f64::from_bits(0x3fe62e42fefa3800);
     const L2L: f64 = f64::from_bits(0x3d2ef35793c76730);
     let l1r = ACOSH_ASINH_L1[i1 as usize];
     let l2r = ACOSH_ASINH_L2[i2 as usize];
-    let lh = f_fmla(
+    let lh = bk.fma(
         L2H,
         ed as f64,
         f64::from_bits(l1r.1) + f64::from_bits(l2r.1),
     );
-    let mut ll = f_fmla(L2L, ed as f64, dx);
-    ll += g;
-    ll += f64::from_bits(l1r.0) + f64::from_bits(l2r.0);
-    ll += f;
-    let eps = 2.8e-19;
+    // As CORE-MATH, the small terms first, so that only the last addition rounds at
+    // the scale of dx. CORE-MATH adds f, then g (|g| < 2^-15, from x >= 111.75);
+    // adding g first and fusing f = dx2*fp into the sum shortens the dependency
+    // chain after f, still with two roundings at the scale of |g + f| (and one fewer
+    // for f), so the error bound eps still holds.
+    let t1 = bk.fma(
+        L2L,
+        ed as f64,
+        f64::from_bits(l1r.0) + f64::from_bits(l2r.0),
+    ) + g;
+    let t3 = bk.fma(dx2, fp, t1);
+    let ll = dx + t3;
     let lb = lh + (ll - eps);
     let ub = lh + (ll + eps);
     if lb == ub {
         return lb;
     }
-    acosh_refine(x, f64::from_bits(0x3ff71547652b82fe) * lb)
+    acosh_refine(x, f64::from_bits(0x3ff71547652b82fe) * lb, bk)
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn acosh_fma_impl(x: f64) -> f64 {
+    acosh_gen(x, &crate::hyperbolic::FmaHypBackend {})
+}
+
+/// Huperbolic acos
+///
+/// Max ULP 0.5
+pub fn f_acosh(x: f64) -> f64 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        acosh_gen(x, &crate::hyperbolic::GenHypBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f64) -> f64> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                acosh_fma_impl
+            } else {
+                fn def_acosh(x: f64) -> f64 {
+                    acosh_gen(x, &crate::hyperbolic::GenHypBackend {})
+                }
+                def_acosh
+            }
+        });
+        unsafe { q(x) }
+    }
 }
 
 #[cfg(test)]

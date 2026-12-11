@@ -26,66 +26,59 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dd_fmla, f_fmla};
+
 use crate::double_double::DoubleDouble;
 use crate::exponents::{EXP_REDUCE_T0, EXP_REDUCE_T1};
 use crate::hyperbolic::acosh::lpoly_xd_generic;
 use crate::hyperbolic::sinh::hyperbolic_exp_accurate;
+use crate::hyperbolic::{HypBackend, tanh_dyadic};
 
 #[cold]
-fn as_tanh_zero(x: f64) -> f64 {
-    static CH: [(u64, u64); 10] = [
-        (0xbc75555555555555, 0xbfd5555555555555),
-        (0x3c41111111110916, 0x3fc1111111111111),
-        (0x3c47917917a46f2c, 0xbfaba1ba1ba1ba1c),
-        (0xbc09a52a06f1e599, 0x3f9664f4882c10fa),
-        (0x3c2c297394c24e38, 0xbf8226e355e6c23d),
-        (0xbc0311087e5b1526, 0x3f6d6d3d0e157de0),
-        (0xbbe2868cde54ea0c, 0xbf57da36452b75e1),
-        (0x3bd2cd8fc406c3f7, 0x3f4355824803667b),
-        (0x3b9da22861b4ca80, 0xbf2f57d7734c821d),
-        (0xbbb0831108273a74, 0x3f1967e18ad3facf),
+fn as_tanh_zero<B: HypBackend>(x: f64, bk: &B) -> f64 {
+    // |x| < 0.25, CORE-MATH
+    static CH: [(u64, u64); 9] = [
+        (0xbc75555555554cc4, 0xbfd5555555555555),
+        (0x3c4111110f8c0178, 0x3fc1111111111111),
+        (0x3c47917c1d676ff5, 0xbfaba1ba1ba1ba1c),
+        (0xbc09d5cb27c0af28, 0x3f9664f4882c10fa),
+        (0xbc2c9674586913f3, 0xbf8226e355e6c23c),
+        (0xbbe71376fa06ce94, 0x3f6d6d3d0e157db3),
+        (0xbbeaba8d51bd9c00, 0xbf57da36452b5e46),
+        (0xbbee0cfb423aedfd, 0x3f43558247faa32d),
+        (0xbbcc30601213cae9, 0xbf2f57d76ea30928),
     ];
-    let dx2 = DoubleDouble::from_exact_mult(x, x);
-    const CL: [u64; 6] = [
-        0xbf0497d8e6462927,
-        0x3ef0b1318c243bd7,
-        0xbedb0f2935e9a120,
-        0x3ec5e9444536e654,
-        0xbeb174ff2a31908c,
-        0x3e9749698c8d338d,
+    const CL: [u64; 5] = [
+        0x3f1967e0a63ca836,
+        0xbf0497b99d2a77d1,
+        0x3ef0ae346258cbde,
+        0xbedaade68fb2f076,
+        0x3ec22e609bf8671f,
     ];
+    let dx2 = bk.exact_mult(x, x);
 
-    let yw0 = f_fmla(dx2.hi, f64::from_bits(CL[5]), f64::from_bits(CL[4]));
-    let yw1 = f_fmla(dx2.hi, yw0, f64::from_bits(CL[3]));
-    let yw2 = f_fmla(dx2.hi, yw1, f64::from_bits(CL[2]));
-    let yw3 = f_fmla(dx2.hi, yw2, f64::from_bits(CL[1]));
-    let yw4 = f_fmla(dx2.hi, yw3, f64::from_bits(CL[0]));
+    let yw0 = bk.fma(dx2.hi, f64::from_bits(CL[4]), f64::from_bits(CL[3]));
+    let yw1 = bk.fma(dx2.hi, yw0, f64::from_bits(CL[2]));
+    let yw2 = bk.fma(dx2.hi, yw1, f64::from_bits(CL[1]));
+    let yw3 = bk.fma(dx2.hi, yw2, f64::from_bits(CL[0]));
 
-    let y2 = dx2.hi * yw4;
+    let y2 = dx2.hi * yw3;
 
-    let mut y1 = lpoly_xd_generic(dx2, CH, y2);
-    y1 = DoubleDouble::quick_mult_f64(y1, x);
-    y1 = DoubleDouble::quick_mult(y1, dx2); // y2 = y1.l
-    let y0 = DoubleDouble::from_exact_add(x, y1.hi); // y0 = y0.hi
-    let mut p = DoubleDouble::from_exact_add(y0.lo, y1.lo);
-    let mut t = p.hi.to_bits();
-    if (t & 0x000fffffffffffff) == 0 {
-        let w = p.lo.to_bits();
-        if ((w ^ t) >> 63) != 0 {
-            t = t.wrapping_sub(1);
-        } else {
-            t = t.wrapping_add(1);
-        }
-        p.hi = f64::from_bits(t);
+    let mut y1 = lpoly_xd_generic(dx2, &CH, y2, bk);
+    y1 = bk.mult_f64(y1, x);
+    y1 = bk.mult(y1, dx2);
+    let y0 = DoubleDouble::from_exact_add(x, y1.hi);
+    let p = DoubleDouble::from_exact_add(y0.lo, y1.lo);
+    if (p.hi.to_bits() & 0x000fffffffffffff) == 0 {
+        // y0.hi + p.hi is (about) a midpoint between two doubles: the sign of p.lo,
+        // which is not accurate enough to decide, would choose the rounding
+        // direction. CORE-MATH has a table entry here (x = 0x1.ac343b179fec4p-3).
+        return f64::copysign(tanh_dyadic(x.abs()), x);
     }
     y0.hi + p.hi
 }
 
-/// Hyperbolic tan
-///
-/// Max ULP 0.5
-pub fn f_tanh(x: f64) -> f64 {
+#[inline(always)]
+fn tanh_gen<B: HypBackend>(x: f64, bk: &B) -> f64 {
     /*
       The function tanh(x) is approximated by minimax polynomial for
       |x|<0.25.  For other values we use this identity tanh(|x|) = 1 -
@@ -109,8 +102,56 @@ pub fn f_tanh(x: f64) -> f64 {
         let df = f64::copysign(f64::from_bits(0x3c80000000000000), x);
         return f - df;
     }
+    if aix < 0x3fd0000000000000u64 {
+        // |x| < 0x1p-2
+        if aix <= 0x3e4d12ed0af1a27fu64 {
+            // |x| <= 0x1.d12ed0af1a27fp-27
+            // tanh(x) = x - x^3/3 + ... rounds to x to nearest (this also keeps -0)
+            return x;
+        }
+
+        const C: [u64; 8] = [
+            0xbfd5555555555555,
+            0x3fc1111111110f33,
+            0xbfaba1ba1b9b8ea6,
+            0x3f9664f4838e0a43,
+            0xbf8226e17d1bc09b,
+            0x3f6d6c64dfba2565,
+            0xbf57bdd094d327af,
+            0x3f41535ad0c31d0e,
+        ];
+        let x2 = x * x;
+        let x3 = x2 * x;
+        let x4 = x2 * x2;
+        let x8 = x4 * x4;
+
+        let p1w0 = bk.fma(x2, f64::from_bits(C[7]), f64::from_bits(C[6]));
+        let p1w1 = bk.fma(x2, f64::from_bits(C[5]), f64::from_bits(C[4]));
+
+        let p0w0 = bk.fma(x2, f64::from_bits(C[3]), f64::from_bits(C[2]));
+        let p0w1 = bk.fma(x2, f64::from_bits(C[1]), f64::from_bits(C[0]));
+
+        let p1 = bk.fma(x4, p1w0, p1w1);
+        let mut p0 = bk.fma(x4, p0w0, p0w1);
+        p0 += x8 * p1;
+        p0 *= x3;
+        let r = DoubleDouble::from_exact_add(x, p0);
+        /* CORE-MATH: the branch 0x1.d12ed0af1a27fp-27 <= x < 0x1p-26 was checked
+        exhaustively (with and without fma contraction) with the error bound
+        e = x3*0x1.4dp-52; it fails with 0x1.4cp-52 and x=0x1.27a0e7f47f0fap-4
+        (rndz, no fma contraction). */
+        let e = x3 * f64::from_bits(0x3cbc000000000000); // 0x1.c0p-52
+        let lb = r.hi + (r.lo - e);
+        let ub = r.hi + (r.lo + e);
+        if lb == ub {
+            return lb;
+        }
+        return as_tanh_zero(x, bk);
+    }
     const S: f64 = f64::from_bits(0xc0c71547652b82fe);
-    let v0 = dd_fmla(ax, S, f64::from_bits(0x4188000004000000));
+    // Only selects the reduction point t (dx is computed from t below), so an
+    // unfused multiply-add without FMA is fine: it can only move t by one step.
+    let v0 = bk.fma(ax, S, f64::from_bits(0x4188000004000000));
     let jt = v0.to_bits();
     let v = v0.to_bits() & 0xfffffffff8000000;
     let t = f64::from_bits(v) - f64::from_bits(0x4188000000000000);
@@ -131,73 +172,21 @@ pub fn f_tanh(x: f64) -> f64 {
     let mut tl;
     if aix < 0x400d76c8b4395810u64 {
         // |x| ~< 3.683
-        if aix < 0x3fd0000000000000u64 {
-            // |x| < 0x1p-2
-            if aix < 0x3e10000000000000u64 {
-                // |x| < 0x1p-30
-                if aix < 0x3df0000000000000u64 {
-                    // |x| < 0x1p-32
-                    if aix == 0 {
-                        return x;
-                    }
-                    /* We have underflow when 0 < |x| < 2^-1022 or when |x| = 2^-1022
-                    and rounding towards zero. */
-                    let res = dd_fmla(x, f64::from_bits(0xbc80000000000000), x);
-                    return res;
-                }
-                let x3 = x * x * x;
-                return x - x3 / 3.;
-            }
-
-            const C: [u64; 8] = [
-                0xbfd5555555555554,
-                0x3fc1111111110d61,
-                0xbfaba1ba1b983d8b,
-                0x3f9664f4820e99f0,
-                0xbf8226e11e4ac7cf,
-                0x3f6d6c4ab70668b6,
-                0xbf57bbecb57ce996,
-                0x3f41451443697dd8,
-            ];
-            let x2 = x * x;
-            let x3 = x2 * x;
-            let x4 = x2 * x2;
-            let x8 = x4 * x4;
-
-            let p1w0 = f_fmla(x2, f64::from_bits(C[7]), f64::from_bits(C[6]));
-            let p1w1 = f_fmla(x2, f64::from_bits(C[5]), f64::from_bits(C[4]));
-
-            let p0w0 = f_fmla(x2, f64::from_bits(C[3]), f64::from_bits(C[2]));
-            let p0w1 = f_fmla(x2, f64::from_bits(C[1]), f64::from_bits(C[0]));
-
-            let p1 = f_fmla(x4, p1w0, p1w1);
-            let mut p0 = f_fmla(x4, p0w0, p0w1);
-            p0 += x8 * p1;
-            p0 *= x3;
-            let r = DoubleDouble::from_exact_add(x, p0);
-            let e = x3 * f64::from_bits(0x3cba000000000000);
-            let lb = r.hi + (r.lo - e);
-            let ub = r.hi + (r.lo + e);
-            if lb == ub {
-                return lb;
-            }
-            return as_tanh_zero(x);
-        }
 
         let t0l = f64::from_bits(EXP_REDUCE_T0[i0 as usize].0);
         let t1l = f64::from_bits(EXP_REDUCE_T1[i1 as usize].0);
-        tl = f_fmla(t0h, t1l, t1h * t0l) + dd_fmla(t0h, t1h, -th);
+        tl = bk.fma(t0h, t1l, t1h * t0l) + bk.dd_fma(t0h, t1h, -th);
         th *= f64::from_bits(sp);
         tl *= f64::from_bits(sp);
         const L2H: f64 = f64::from_bits(0xbf162e42ff000000);
         const L2L: f64 = f64::from_bits(0xbcf718432a1b0e26);
-        let dx = f_fmla(-L2L, t, f_fmla(L2H, t, -ax));
+        let dx = bk.fma(-L2L, t, bk.fma(L2H, t, -ax));
         let dx2 = dx * dx;
 
-        let pw0 = f_fmla(dx, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
-        let pw1 = f_fmla(dx, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
+        let pw0 = bk.fma(dx, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
+        let pw1 = bk.fma(dx, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
 
-        let p = dx * f_fmla(dx2, pw0, pw1);
+        let p = dx * bk.fma(dx2, pw0, pw1);
         let mut rh = th;
         let mut rl = tl + rh * p;
         let mut r = DoubleDouble::from_exact_add(rh, rl);
@@ -211,10 +200,14 @@ pub fn f_tanh(x: f64) -> f64 {
         ql += qq.lo;
 
         let rqh = 1.0 / qh;
-        let rql = f_fmla(ql, rqh, dd_fmla(rqh, qh, -1.)) * -rqh;
-        let p = DoubleDouble::mult(DoubleDouble::new(pl, ph), DoubleDouble::new(rql, rqh));
+        let rql = bk.fma(ql, rqh, bk.dd_fma(rqh, qh, -1.)) * -rqh;
+        let p = bk.mult(DoubleDouble::new(pl, ph), DoubleDouble::new(rql, rqh));
 
-        let e = r.hi * f64::from_bits(0x3c10000000000000);
+        /* CORE-MATH uses rh*0x1.0dp-62 after exhaustive tests found failures with
+        rh*0x1p-62 (x=+/-0x1.a0112a16e9318p+1) and rh*0x1.0cp-62
+        (x=+/-0x1.a0bd10af4ac2bp+1), both rndu without fma contraction; this
+        double-double product differs slightly from theirs, so keep a margin. */
+        let e = r.hi * f64::from_bits(0x3c11800000000000); // 0x1.18p-62
         r = DoubleDouble::from_exact_sub(0.5, p.hi);
         r.lo -= p.lo;
         rh = r.hi * f64::copysign(2., x);
@@ -226,13 +219,13 @@ pub fn f_tanh(x: f64) -> f64 {
         }
     } else {
         const L2: f64 = f64::from_bits(0xbf162e42fefa39ef);
-        let dx = dd_fmla(L2, t, -ax);
+        let dx = bk.dd_fma(L2, t, -ax);
         let dx2 = dx * dx;
 
-        let pw0 = f_fmla(dx, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
-        let pw1 = f_fmla(dx, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
+        let pw0 = bk.fma(dx, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
+        let pw1 = bk.fma(dx, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
 
-        let p = dx * f_fmla(dx2, pw0, pw1);
+        let p = dx * bk.fma(dx2, pw0, pw1);
         let mut rh = th * f64::from_bits(sp);
         rh += (p + ((2. * f64::from_bits(0x3c83000000000000)) * ax)) * rh;
         let e = rh * f64::from_bits(0x3ce1000000000000);
@@ -247,22 +240,75 @@ pub fn f_tanh(x: f64) -> f64 {
 
         let t0l = f64::from_bits(EXP_REDUCE_T0[i0 as usize].0);
         let t1l = f64::from_bits(EXP_REDUCE_T1[i1 as usize].0);
-        tl = f_fmla(t0h, t1l, t1h * t0l) + dd_fmla(t0h, t1h, -th);
+        tl = bk.fma(t0h, t1l, t1h * t0l) + bk.dd_fma(t0h, t1h, -th);
         th *= f64::from_bits(sp);
         tl *= f64::from_bits(sp);
     }
+    tanh_accurate(x, ax, t, DoubleDouble::new(tl, th), bk)
+}
 
-    let mut r = hyperbolic_exp_accurate(-2. * ax, t, DoubleDouble::new(tl, th));
+// Out of line, so that the fast paths of tanh_gen need no stack frame.
+#[cold]
+#[inline(never)]
+fn tanh_accurate<B: HypBackend>(x: f64, ax: f64, t: f64, z: DoubleDouble, bk: &B) -> f64 {
+    let mut r = hyperbolic_exp_accurate(-2. * ax, t, z, bk);
     let mut q = DoubleDouble::from_exact_add(1.0, r.hi);
     q.lo += r.lo;
     q = DoubleDouble::from_exact_add(q.hi, q.lo);
     let rqh = 1. / q.hi;
-    let rql = f_fmla(q.lo, rqh, dd_fmla(rqh, q.hi, -1.)) * -rqh;
-    let p = DoubleDouble::mult(r, DoubleDouble::new(rql, rqh));
+    let rql = bk.fma(q.lo, rqh, bk.dd_fma(rqh, q.hi, -1.)) * -rqh;
+    let p = bk.mult(r, DoubleDouble::new(rql, rqh));
     r = DoubleDouble::from_exact_sub(0.5, p.hi);
     r.lo -= p.lo;
     r = DoubleDouble::from_exact_add(r.hi, r.lo);
-    f_fmla(f64::copysign(2., x), r.hi, f64::copysign(2., x) * r.lo)
+    // within 32 ulp(r.lo) of a rounding boundary (CORE-MATH)
+    if (r.lo.to_bits().wrapping_add(32) & 0x000fffffffffffff) < 65 {
+        return f64::copysign(tanh_dyadic(ax), x);
+    }
+    bk.fma(f64::copysign(2., x), r.hi, f64::copysign(2., x) * r.lo)
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn tanh_fma_impl(x: f64) -> f64 {
+    tanh_gen(x, &crate::hyperbolic::FmaHypBackend {})
+}
+
+/// Hyperbolic tan
+///
+/// Max ULP 0.5
+pub fn f_tanh(x: f64) -> f64 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        tanh_gen(x, &crate::hyperbolic::GenHypBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f64) -> f64> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                tanh_fma_impl
+            } else {
+                fn def_tanh(x: f64) -> f64 {
+                    tanh_gen(x, &crate::hyperbolic::GenHypBackend {})
+                }
+                def_tanh
+            }
+        });
+        unsafe { q(x) }
+    }
 }
 
 #[cfg(test)]

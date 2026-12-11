@@ -26,14 +26,11 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::f_fmla;
+use crate::hyperbolic::HypBackend;
 use crate::hyperbolic::asinhf::log_eval;
 
-/// Hyperbolic arc cosine function
-///
-/// Max ULP 0.5
-#[inline]
-pub fn f_acoshf(x: f32) -> f32 {
+#[inline(always)]
+fn acoshf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
     if x <= 1.0 {
         if x == 1.0 {
             return 0.0;
@@ -47,7 +44,50 @@ pub fn f_acoshf(x: f32) -> f32 {
     }
     let x_d = x as f64;
     // acosh(x) = log(x + sqrt(x^2 - 1))
-    log_eval(x_d + (f_fmla(x_d, x_d, -1.0).sqrt())) as f32
+    log_eval(x_d + (bk.fma(x_d, x_d, -1.0).sqrt()), bk) as f32
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn acoshf_fma_impl(x: f32) -> f32 {
+    acoshf_gen(x, &crate::hyperbolic::FmaHypBackend {})
+}
+
+/// Hyperbolic arc cosine function
+///
+/// Max ULP 0.5
+pub fn f_acoshf(x: f32) -> f32 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        acoshf_gen(x, &crate::hyperbolic::GenHypBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                acoshf_fma_impl
+            } else {
+                fn def_acoshf(x: f32) -> f32 {
+                    acoshf_gen(x, &crate::hyperbolic::GenHypBackend {})
+                }
+                def_acoshf
+            }
+        });
+        unsafe { q(x) }
+    }
 }
 
 #[cfg(test)]

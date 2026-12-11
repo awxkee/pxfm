@@ -405,7 +405,7 @@ pub(crate) const LN2_F128: DyadicFloat128 = DyadicFloat128 {
 
 /// a / n for 2 <= n < 2^32, within 2^-127 relative.
 #[inline]
-fn dyadic_div_small(a: DyadicFloat128, n: u64) -> DyadicFloat128 {
+pub(crate) fn dyadic_div_small(a: DyadicFloat128, n: u64) -> DyadicFloat128 {
     let a = DyadicFloat128::new(a.sign, a.exponent, a.mantissa);
     if a.mantissa == 0 {
         return a;

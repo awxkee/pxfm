@@ -102,7 +102,7 @@ pub(crate) static SINPI_K_PI_OVER_64: [(u64, u64); 128] = [
     (0x3c513000a89a11e0, 0x3fc2c8106e8e613a),
     (0xbc3e2718d26ed688, 0x3fb917a6bc29b42c),
     (0xbc2912bd0d569a90, 0x3fa91f65f10dd814),
-    (0xb331056713b19377, 0xb69f77598338bfdf),
+    (0x0000000000000000, 0x0000000000000000), // sin(pi) is exactly 0
     (0x3c2912bd0d569a90, 0xbfa91f65f10dd814),
     (0x3c3e2718d26ed688, 0xbfb917a6bc29b42c),
     (0xbc513000a89a11e0, 0xbfc2c8106e8e613a),
