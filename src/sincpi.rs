@@ -39,23 +39,25 @@ Generated poly by Sollya:
 ```text
 d = [0, 0.03515625];
 f_sincpi = sin(y*pi)/(y*pi);
-Q = fpminimax(f_sincpi, [|0, 2, 4, 6, 8, 10, 12|], [|107...|], d, relative, floating);
+Q = fpminimax(f_sincpi, [|0, 2, 4, 6, 8, 10, 12, 14|], [|107...|], d, relative, floating);
 ```
+Relative approximation error below 2^-114 (7 terms gave only 2^-97.7).
 See ./notes/sincpi_at_zero_dd.sollya
 **/
 #[cold]
 fn as_sincpi_zero<B: SinCosPiBackend>(x: f64, backend: &B) -> f64 {
-    const C: [(u64, u64); 7] = [
-        (0xb9d3080000000000, 0x3ff0000000000000),
-        (0xbc81873d86314302, 0xbffa51a6625307d3),
-        (0x3c84871b4ffeefae, 0x3fe9f9cb402bc46c),
-        (0xbc5562d6ae037010, 0xbfc86a8e4720db66),
-        (0xbc386c93f4549bac, 0x3f9ac6805cf31ffd),
-        (0x3c0dbda368edfa40, 0xbf633816a3399d4e),
-        (0xbbcf22ccc18f27a9, 0x3f23736e6a59edd9),
+    const C: [(u64, u64); 8] = [
+        (0x0000000000000000, 0x3ff0000000000000),
+        (0xbc81873d89121e16, 0xbffa51a6625307d3),
+        (0x3c8487acd8313967, 0x3fe9f9cb402bc46c),
+        (0x3c54623dc6355cd2, 0xbfc86a8e4720db67),
+        (0xbc2dcdb13dae1926, 0x3f9ac6805cf350a6),
+        (0xbc01b079ad339749, 0xbf633816aa45f0cb),
+        (0xbbba5860a17b0320, 0x3f2374719a3f5582),
+        (0xbb50f339794e3e94, 0xbedd40f46cd0e76f),
     ];
     let x2 = backend.exact_mult(x, x);
-    let p = backend.horner_quick(x2, &C[0..=6]);
+    let p = backend.horner_quick(x2, &C[0..=7]);
     p.to_f64()
 }
 

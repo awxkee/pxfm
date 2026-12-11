@@ -27,8 +27,7 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::bits::{get_exponent_f64, set_exponent_f64};
-use crate::common::f_fmla;
-use crate::polyeval::{f_polyeval4, f_polyeval10};
+use crate::hyperbolic::HypBackend;
 
 // Lookup table for (1/f) where f = 1 + n*2^(-7), n = 0..127.
 static ONE_OVER_F: [u64; 128] = [
@@ -294,8 +293,8 @@ static LOG_F: [u64; 128] = [
     0x3fe60e32f44788d8,
 ];
 
-#[inline]
-pub(crate) fn log_eval(x: f64) -> f64 {
+#[inline(always)]
+pub(crate) fn log_eval<B: HypBackend>(x: f64, bk: &B) -> f64 {
     let ex = get_exponent_f64(x);
 
     // p1 is the leading 7 bits of mx, i.e.
@@ -320,23 +319,27 @@ pub(crate) fn log_eval(x: f64) -> f64 {
         0x3fc1dc5c45e09c18,
     ];
     let dx2 = dx * dx;
-    let c1 = f_fmla(dx, f64::from_bits(COEFFS[1]), f64::from_bits(COEFFS[0]));
-    let c2 = f_fmla(dx, f64::from_bits(COEFFS[3]), f64::from_bits(COEFFS[2]));
-    let c3 = f_fmla(dx, f64::from_bits(COEFFS[5]), f64::from_bits(COEFFS[4]));
+    let c1 = bk.fma(dx, f64::from_bits(COEFFS[1]), f64::from_bits(COEFFS[0]));
+    let c2 = bk.fma(dx, f64::from_bits(COEFFS[3]), f64::from_bits(COEFFS[2]));
+    let c3 = bk.fma(dx, f64::from_bits(COEFFS[5]), f64::from_bits(COEFFS[4]));
 
-    let p = f_polyeval4(dx2, dx, c1, c2, c3);
-    f_fmla(
-        ex as f64,
-        /*log(2)*/ f64::from_bits(0x3fe62e42fefa39ef),
-        f64::from_bits(LOG_F[p1 as usize]) + p,
-    )
+    let p = bk.polyeval4(dx2, dx, c1, c2, c3);
+    let e = ex as f64;
+    let c = f64::from_bits(LOG_F[p1 as usize]) + p;
+    if B::HAS_FMA {
+        bk.fma(e, /*log(2)*/ f64::from_bits(0x3fe62e42fefa39ef), c)
+    } else {
+        // An unfused e*log(2) rounds on its own, enough to misround e.g.
+        // asinhf/acoshf(0x1.d1309cp+61). log(2) = LN2_HI + LN2_LO with LN2_HI
+        // on 42 bits makes e*LN2_HI exact.
+        const LN2_HI: f64 = f64::from_bits(0x3fe62e42fefa3800);
+        const LN2_LO: f64 = f64::from_bits(0x3d2ef35793c76730);
+        e * LN2_HI + (e * LN2_LO + c)
+    }
 }
 
-/// Hyperbolic arcsine function
-///
-/// Max ULP 0.5
-#[inline]
-pub fn f_asinhf(x: f32) -> f32 {
+#[inline(always)]
+fn asinhf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
     let x_u = x.to_bits();
     let x_abs = x_u & 0x7fff_ffff;
 
@@ -358,7 +361,7 @@ pub fn f_asinhf(x: f32) -> f32 {
         // R = remez(asinh(x)/x, [|0, 2, 4, 6, 8, 10, 12, 14, 16, 18|], [0, 2^-3]);
         // P = fpminimax(asinh(x)/x, [|0, 2, 4, 6, 8, 10, 12, 14, 16, 18|], [|D...|], [0, 2^-3], absolute, floating, R);
         // See `./notes/asinhf.sollya
-        let p = f_polyeval10(
+        let p = bk.polyeval10(
             x_sq,
             0.0,
             f64::from_bits(0xbfc5555555555555),
@@ -371,7 +374,7 @@ pub fn f_asinhf(x: f32) -> f32 {
             f64::from_bits(0x3f879da45ad06ce8),
             f64::from_bits(0xbf82b3657f620c14),
         );
-        return f_fmla(x_d, p, x_d) as f32;
+        return bk.fma(x_d, p, x_d) as f32;
     }
 
     static SIGN: [f64; 2] = [1.0, -1.0];
@@ -383,7 +386,50 @@ pub fn f_asinhf(x: f32) -> f32 {
     }
 
     // asinh(x) = log(x + sqrt(x^2 + 1))
-    (x_sign * log_eval(f_fmla(x_d, x_sign, f_fmla(x_d, x_d, 1.0).sqrt()))) as f32
+    (x_sign * log_eval(bk.fma(x_d, x_sign, bk.fma(x_d, x_d, 1.0).sqrt()), bk)) as f32
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn asinhf_fma_impl(x: f32) -> f32 {
+    asinhf_gen(x, &crate::hyperbolic::FmaHypBackend {})
+}
+
+/// Hyperbolic arcsine function
+///
+/// Max ULP 0.5
+pub fn f_asinhf(x: f32) -> f32 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        asinhf_gen(x, &crate::hyperbolic::GenHypBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                asinhf_fma_impl
+            } else {
+                fn def_asinhf(x: f32) -> f32 {
+                    asinhf_gen(x, &crate::hyperbolic::GenHypBackend {})
+                }
+                def_asinhf
+            }
+        });
+        unsafe { q(x) }
+    }
 }
 
 #[cfg(test)]

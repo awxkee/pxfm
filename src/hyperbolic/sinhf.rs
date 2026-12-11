@@ -26,9 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, f_fmlaf};
-use crate::rounding::CpuRoundTiesEven;
 
+use crate::hyperbolic::HypBackend;
 static TB: [u64; 32] = [
     0x3fe0000000000000,
     0x3fe059b0d3158574,
@@ -65,7 +64,7 @@ static TB: [u64; 32] = [
 ];
 
 #[cold]
-fn sinhf_accurate(z: f64, ia: f64, sp: u64, sm: u64) -> f32 {
+fn sinhf_accurate<B: HypBackend>(z: f64, ia: f64, sp: u64, sm: u64, bk: &B) -> f32 {
     const CH: [u64; 7] = [
         0x3ff0000000000000,
         0x3f962e42fefa39ef,
@@ -77,29 +76,26 @@ fn sinhf_accurate(z: f64, ia: f64, sp: u64, sm: u64) -> f32 {
     ];
     const ILN2H: f64 = f64::from_bits(0x4047154765000000);
     const ILN2L: f64 = f64::from_bits(0x3e55c17f0bbbe880);
-    let h = f_fmla(ILN2L, z, f_fmla(ILN2H, z, -ia));
+    let h = bk.fma(ILN2L, z, bk.fma(ILN2H, z, -ia));
     let h2 = h * h;
 
-    let q0 = f_fmla(h2, f64::from_bits(CH[6]), f64::from_bits(CH[4]));
-    let q1 = f_fmla(h2, f64::from_bits(CH[2]), f64::from_bits(CH[0]));
+    let q0 = bk.fma(h2, f64::from_bits(CH[6]), f64::from_bits(CH[4]));
+    let q1 = bk.fma(h2, f64::from_bits(CH[2]), f64::from_bits(CH[0]));
 
-    let te = f_fmla(h2 * h2, q0, q1);
+    let te = bk.fma(h2 * h2, q0, q1);
 
-    let q2 = f_fmla(h2, f64::from_bits(CH[5]), f64::from_bits(CH[3]));
+    let q2 = bk.fma(h2, f64::from_bits(CH[5]), f64::from_bits(CH[3]));
 
-    let to = f_fmla(h2, q2, f64::from_bits(CH[1]));
+    let to = bk.fma(h2, q2, f64::from_bits(CH[1]));
 
-    let b0 = f_fmla(h, to, te);
-    let b1 = f_fmla(-h, to, te);
+    let b0 = bk.fma(h, to, te);
+    let b1 = bk.fma(-h, to, te);
 
-    f_fmla(f64::from_bits(sp), b0, -f64::from_bits(sm) * b1) as f32
+    bk.fma(f64::from_bits(sp), b0, -f64::from_bits(sm) * b1) as f32
 }
 
-/// Huperbolic sine function
-///
-/// Max found ULP 0.4954563
-#[inline]
-pub fn f_sinhf(x: f32) -> f32 {
+#[inline(always)]
+fn sinhf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
     const C: [u64; 4] = [
         0x3ff0000000000000,
         0x3f962e42fef4c4e7,
@@ -131,55 +127,23 @@ pub fn f_sinhf(x: f32) -> f32 {
             // |x| <= 0.000558942
             if ux < 0x66000000u32 {
                 // |x| < 5.96046e-08
-                #[cfg(any(
-                    all(
-                        any(target_arch = "x86", target_arch = "x86_64"),
-                        target_feature = "fma"
-                    ),
-                    target_arch = "aarch64"
-                ))]
-                {
-                    use crate::common::f_fmlaf;
-                    return f_fmlaf(x, x.abs(), x);
-                }
-                #[cfg(not(any(
-                    all(
-                        any(target_arch = "x86", target_arch = "x86_64"),
-                        target_feature = "fma"
-                    ),
-                    target_arch = "aarch64"
-                )))]
-                {
+                if B::HAS_FMA {
+                    return bk.fmaf(x, x.abs(), x);
+                } else {
                     let dx = x as f64;
-                    return f_fmla(dx, dx.abs(), dx) as f32;
+                    return bk.fma(dx, dx.abs(), dx) as f32;
                 }
             }
             if ST[0].0 == ux {
                 let sgn = f32::copysign(1.0, x);
-                return f_fmlaf(sgn, f32::from_bits(ST[0].1), sgn * f32::from_bits(ST[0].2));
+                return bk.fmaf(sgn, f32::from_bits(ST[0].1), sgn * f32::from_bits(ST[0].2));
             }
-            #[cfg(any(
-                all(
-                    any(target_arch = "x86", target_arch = "x86_64"),
-                    target_feature = "fma"
-                ),
-                target_arch = "aarch64"
-            ))]
-            {
-                use crate::common::f_fmlaf;
-                return f_fmlaf(x * f64::from_bits(0x3fc5555560000000) as f32, x * x, x);
-            }
-            #[cfg(not(any(
-                all(
-                    any(target_arch = "x86", target_arch = "x86_64"),
-                    target_feature = "fma"
-                ),
-                target_arch = "aarch64"
-            )))]
-            {
+            return if B::HAS_FMA {
+                bk.fmaf(x * f64::from_bits(0x3fc5555560000000) as f32, x * x, x)
+            } else {
                 let dx = x as f64;
-                return f_fmla(dx * f64::from_bits(0x3fc5555560000000), dx * dx, dx) as f32;
-            }
+                bk.fma(dx * f64::from_bits(0x3fc5555560000000), dx * dx, dx) as f32
+            };
         }
         const CP: [u64; 4] = [
             0x3fc5555555555555,
@@ -190,14 +154,14 @@ pub fn f_sinhf(x: f32) -> f32 {
         let z2 = z * z;
         let z4 = z2 * z2;
 
-        let w0 = f_fmla(z2, f64::from_bits(CP[3]), f64::from_bits(CP[2]));
-        let w1 = f_fmla(z2, f64::from_bits(CP[1]), f64::from_bits(CP[0]));
-        let w2 = f_fmla(z4, w0, w1);
+        let w0 = bk.fma(z2, f64::from_bits(CP[3]), f64::from_bits(CP[2]));
+        let w1 = bk.fma(z2, f64::from_bits(CP[1]), f64::from_bits(CP[0]));
+        let w2 = bk.fma(z4, w0, w1);
 
-        return f_fmla(z2 * z, w2, z) as f32;
+        return bk.fma(z2 * z, w2, z) as f32;
     }
     let a = ILN2 * z;
-    let ia = a.cpu_round_ties_even();
+    let ia = bk.round_ties_even(a);
     let h = a - ia;
     let h2 = h * h;
     let ja = (ia + f64::from_bits(0x4338000000000000)).to_bits();
@@ -205,18 +169,61 @@ pub fn f_sinhf(x: f32) -> f32 {
     let jm = -jp;
     let sp = TB[(jp & 31) as usize].wrapping_add(jp.wrapping_shr(5).wrapping_shl(52) as u64);
     let sm = TB[(jm & 31) as usize].wrapping_add(jm.wrapping_shr(5).wrapping_shl(52) as u64);
-    let te = f_fmla(h2, f64::from_bits(C[2]), f64::from_bits(C[0]));
-    let to = f_fmla(h2, f64::from_bits(C[3]), f64::from_bits(C[1]));
-    let rp = f64::from_bits(sp) * f_fmla(h, to, te);
-    let rm = f64::from_bits(sm) * f_fmla(-h, to, te);
+    let te = bk.fma(h2, f64::from_bits(C[2]), f64::from_bits(C[0]));
+    let to = bk.fma(h2, f64::from_bits(C[3]), f64::from_bits(C[1]));
+    let rp = f64::from_bits(sp) * bk.fma(h, to, te);
+    let rm = f64::from_bits(sm) * bk.fma(-h, to, te);
     let r = rp - rm;
     let ub = r;
     let lb = r - f64::from_bits(0x3de4e406496685f4) * r;
     // Ziv's accuracy test
     if ub != lb {
-        return sinhf_accurate(z, ia, sp, sm);
+        return sinhf_accurate(z, ia, sp, sm, bk);
     }
     ub as f32
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn sinhf_fma_impl(x: f32) -> f32 {
+    sinhf_gen(x, &crate::hyperbolic::FmaHypBackend {})
+}
+
+/// Huperbolic sine function
+///
+/// Max found ULP 0.4954563
+pub fn f_sinhf(x: f32) -> f32 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        sinhf_gen(x, &crate::hyperbolic::GenHypBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                sinhf_fma_impl
+            } else {
+                fn def_sinhf(x: f32) -> f32 {
+                    sinhf_gen(x, &crate::hyperbolic::GenHypBackend {})
+                }
+                def_sinhf
+            }
+        });
+        unsafe { q(x) }
+    }
 }
 
 #[cfg(test)]

@@ -54,6 +54,7 @@ pub use exp2::f_exp2;
 pub(crate) use exp2f::dirty_exp2f;
 pub use exp2f::f_exp2f;
 pub use exp2m1::f_exp2m1;
+pub(crate) use exp2m1::{LN2_F128, dyadic_div_small};
 pub use exp2m1f::f_exp2m1f;
 pub use exp10::f_exp10;
 pub use exp10f::f_exp10f;

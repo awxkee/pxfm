@@ -26,12 +26,13 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dd_fmla, f_fmla};
+
 use crate::double_double::DoubleDouble;
 use crate::hyperbolic::acosh::{
     ACOSH_ASINH_B, ACOSH_ASINH_LL, ACOSH_ASINH_R1, ACOSH_ASINH_R2, ACOSH_ASINH_REFINE_T2,
     ACOSH_ASINH_REFINE_T4, ACOSH_SINH_REFINE_T1, ACOSH_SINH_REFINE_T3, lpoly_xd_generic,
 };
+use crate::hyperbolic::{HypBackend, atanh_dyadic};
 
 static ATANH_L1: [(u64, u64); 33] = [
     (0x0000000000000000, 0x0000000000000000),
@@ -106,7 +107,7 @@ static ATANH_L2: [(u64, u64); 33] = [
 ];
 
 #[cold]
-fn as_atanh_zero(x: f64) -> f64 {
+fn as_atanh_zero<B: HypBackend>(x: f64, bk: &B) -> f64 {
     static CH: [(u64, u64); 13] = [
         (0x3c75555555555555, 0x3fd5555555555555),
         (0xbc6999999999611c, 0x3fc999999999999a),
@@ -131,17 +132,17 @@ fn as_atanh_zero(x: f64) -> f64 {
         0x3fa99ea5700d53a5,
     ];
 
-    let dx2 = DoubleDouble::from_exact_mult(x, x);
+    let dx2 = bk.exact_mult(x, x);
 
-    let yw0 = f_fmla(dx2.hi, f64::from_bits(CL[4]), f64::from_bits(CL[3]));
-    let yw1 = f_fmla(dx2.hi, yw0, f64::from_bits(CL[2]));
-    let yw2 = f_fmla(dx2.hi, yw1, f64::from_bits(CL[1]));
+    let yw0 = bk.fma(dx2.hi, f64::from_bits(CL[4]), f64::from_bits(CL[3]));
+    let yw1 = bk.fma(dx2.hi, yw0, f64::from_bits(CL[2]));
+    let yw2 = bk.fma(dx2.hi, yw1, f64::from_bits(CL[1]));
 
-    let y2 = dx2.hi * f_fmla(dx2.hi, yw2, f64::from_bits(CL[0]));
+    let y2 = dx2.hi * bk.fma(dx2.hi, yw2, f64::from_bits(CL[0]));
 
-    let mut y1 = lpoly_xd_generic(dx2, CH, y2);
-    y1 = DoubleDouble::quick_mult_f64(y1, x);
-    y1 = DoubleDouble::quick_mult(y1, dx2);
+    let mut y1 = lpoly_xd_generic(dx2, &CH, y2, bk);
+    y1 = bk.quick_mult_f64(y1, x);
+    y1 = bk.quick_mult(y1, dx2);
 
     let y0 = DoubleDouble::from_exact_add(x, y1.hi);
     let mut p = DoubleDouble::from_exact_add(y0.lo, y1.lo);
@@ -160,7 +161,7 @@ fn as_atanh_zero(x: f64) -> f64 {
 }
 
 #[cold]
-fn atanh_refine(x: f64, a: f64, z: DoubleDouble) -> f64 {
+fn atanh_refine<B: HypBackend>(x: f64, a: f64, z: DoubleDouble, bk: &B) -> f64 {
     let mut t = z.hi.to_bits();
     let ex: i32 = (t >> 52) as i32;
     let e = ex.wrapping_sub(0x3ff);
@@ -203,11 +204,11 @@ fn atanh_refine(x: f64, a: f64, z: DoubleDouble) -> f64 {
     let t34 = f64::from_bits(ACOSH_SINH_REFINE_T3[i3 as usize])
         * f64::from_bits(ACOSH_ASINH_REFINE_T4[i4 as usize]);
     let th = t12 * t34;
-    let tl = f_fmla(t12, t34, -th);
+    let tl = bk.dd_fma(t12, t34, -th);
     let dh = th * f64::from_bits(t);
-    let dl = f_fmla(th, f64::from_bits(t), -dh);
+    let dl = bk.dd_fma(th, f64::from_bits(t), -dh);
     let sh = tl * f64::from_bits(t);
-    let sl = f_fmla(tl, f64::from_bits(t), -sh);
+    let sl = bk.dd_fma(tl, f64::from_bits(t), -sh);
     let mut dx = DoubleDouble::from_exact_add(dh - 1., dl);
 
     t = z.lo.to_bits();
@@ -217,9 +218,9 @@ fn atanh_refine(x: f64, a: f64, z: DoubleDouble) -> f64 {
     dx = DoubleDouble::add(dx, DoubleDouble::new(sl, sh));
     const CL: [u64; 3] = [0xbfc0000000000000, 0x3fb9999999a0754f, 0xbfb55555555c3157];
 
-    let slw0 = f_fmla(dx.hi, f64::from_bits(CL[2]), f64::from_bits(CL[1]));
+    let slw0 = bk.fma(dx.hi, f64::from_bits(CL[2]), f64::from_bits(CL[1]));
 
-    let sl = dx.hi * f_fmla(dx.hi, slw0, f64::from_bits(CL[0]));
+    let sl = dx.hi * bk.fma(dx.hi, slw0, f64::from_bits(CL[0]));
 
     static CH: [(u64, u64); 3] = [
         (0x39024b67ee516e3b, 0x3fe0000000000000),
@@ -227,8 +228,8 @@ fn atanh_refine(x: f64, a: f64, z: DoubleDouble) -> f64 {
         (0x3c655540c15cf91f, 0x3fc5555555555555),
     ];
 
-    let mut s = lpoly_xd_generic(dx, CH, sl);
-    s = DoubleDouble::mult(dx, s);
+    let mut s = lpoly_xd_generic(dx, &CH, sl, bk);
+    s = bk.mult(dx, s);
     s = DoubleDouble::add(s, DoubleDouble::new(el2, el1));
     s = DoubleDouble::add(s, DoubleDouble::new(dl2, dl1));
     let mut v02 = DoubleDouble::from_exact_add(dl0, s.hi);
@@ -243,16 +244,21 @@ fn atanh_refine(x: f64, a: f64, z: DoubleDouble) -> f64 {
         }
         v12.hi = f64::from_bits(t);
     }
+    // v1 within an ulp of a power of 2 (a rounding boundary of v0 + v1) or
+    // negligible: undecided (CORE-MATH, which uses a table there).
+    let er = t.wrapping_add(1) & 0x000fffffffffffff;
+    let de = ((v02.hi.to_bits() >> 52) & 0x7ff).wrapping_sub((t >> 52) & 0x7ff);
+    if de > 104 || er < 3 {
+        return f64::copysign(atanh_dyadic(x.abs()), x);
+    }
     v02.hi *= f64::copysign(1., x);
     v12.hi *= f64::copysign(1., x);
 
     v02.hi + v12.hi
 }
 
-/// Hyperbolic arc tangent
-///
-/// Max ULP 0.5
-pub fn f_atanh(x: f64) -> f64 {
+#[inline(always)]
+fn atanh_gen<B: HypBackend>(x: f64, bk: &B) -> f64 {
     let ax = x.abs();
     let ix = ax.to_bits();
     let aix = ix;
@@ -273,10 +279,8 @@ pub fn f_atanh(x: f64) -> f64 {
         // atanh(x) rounds to x to nearest for |x| < 0x1.d12ed0af1a27fp-27
         if aix < 0x3e4d12ed0af1a27fu64 {
             // |x| < 0x1.d12ed0af1a27fp-27
-            /* We have underflow exactly when 0 < |x| < 2^-1022:
-            for RNDU, atanh(2^-1022-2^-1074) would round to 2^-1022-2^-1075
-            with unbounded exponent range */
-            return f_fmla(x, f64::from_bits(0x3c80000000000000), x);
+            // atanh(x) = x + x^3/3 + ... rounds to x to nearest (this also keeps -0)
+            return x;
         }
         let x2 = x * x;
         const C: [u64; 9] = [
@@ -290,33 +294,33 @@ pub fn f_atanh(x: f64) -> f64 {
             0x3faa0b56308cba0b,
             0x3fafb6341208ad2e,
         ];
-        let dx2: f64 = dd_fmla(x, x, -x2);
+        let dx2: f64 = bk.dd_fma(x, x, -x2);
 
         let x4 = x2 * x2;
         let x3 = x2 * x;
         let x8 = x4 * x4;
 
-        let zdx3: f64 = dd_fmla(x2, x, -x3);
+        let zdx3: f64 = bk.dd_fma(x2, x, -x3);
 
-        let dx3 = f_fmla(dx2, x, zdx3);
+        let dx3 = bk.fma(dx2, x, zdx3);
 
-        let pw0 = f_fmla(x2, f64::from_bits(C[7]), f64::from_bits(C[6]));
-        let pw1 = f_fmla(x2, f64::from_bits(C[5]), f64::from_bits(C[4]));
-        let pw2 = f_fmla(x2, f64::from_bits(C[3]), f64::from_bits(C[2]));
-        let pw3 = f_fmla(x2, f64::from_bits(C[1]), f64::from_bits(C[0]));
+        let pw0 = bk.fma(x2, f64::from_bits(C[7]), f64::from_bits(C[6]));
+        let pw1 = bk.fma(x2, f64::from_bits(C[5]), f64::from_bits(C[4]));
+        let pw2 = bk.fma(x2, f64::from_bits(C[3]), f64::from_bits(C[2]));
+        let pw3 = bk.fma(x2, f64::from_bits(C[1]), f64::from_bits(C[0]));
 
-        let pw4 = f_fmla(x4, pw0, pw1);
-        let pw5 = f_fmla(x8, f64::from_bits(C[8]), pw4);
-        let pw6 = f_fmla(x4, pw2, pw3);
+        let pw4 = bk.fma(x4, pw0, pw1);
+        let pw5 = bk.fma(x8, f64::from_bits(C[8]), pw4);
+        let pw6 = bk.fma(x4, pw2, pw3);
 
-        let p = f_fmla(x8, pw5, pw6);
+        let p = bk.fma(x8, pw5, pw6);
         let t = f64::from_bits(0x3c75555555555555) + x2 * p;
         let mut p = DoubleDouble::from_exact_add(f64::from_bits(0x3fd5555555555555), t);
-        p = DoubleDouble::mult(p, DoubleDouble::new(dx3, x3));
+        p = bk.mult(p, DoubleDouble::new(dx3, x3));
         let z0 = DoubleDouble::from_exact_add(x, p.hi);
         p.lo += z0.lo;
         p.hi = z0.hi;
-        let eps = x * f_fmla(
+        let eps = x * bk.fma(
             x4,
             f64::from_bits(0x3cad000000000000),
             f64::from_bits(0x3980000000000000),
@@ -326,14 +330,15 @@ pub fn f_atanh(x: f64) -> f64 {
         if lb == ub {
             return lb;
         }
-        return as_atanh_zero(x);
+        return as_atanh_zero(x, bk);
     }
 
     let p = DoubleDouble::from_exact_add(1.0, ax);
     let q = DoubleDouble::from_exact_sub(1.0, ax);
     let iqh = 1.0 / q.hi;
     let th = p.hi * iqh;
-    let tl = dd_fmla(p.hi, iqh, -th) + (p.lo + p.hi * (dd_fmla(-q.hi, iqh, 1.) - q.lo * iqh)) * iqh;
+    let tl =
+        bk.dd_fma(p.hi, iqh, -th) + (p.lo + p.hi * (bk.dd_fma(-q.hi, iqh, 1.) - q.lo * iqh)) * iqh;
 
     const C: [u64; 5] = [
         0xbff0000000000000,
@@ -360,28 +365,29 @@ pub fn f_atanh(x: f64) -> f64 {
     let i2 = j & 0x1f;
     let r = (0.5 * f64::from_bits(ACOSH_ASINH_R1[i1 as usize]))
         * f64::from_bits(ACOSH_ASINH_R2[i2 as usize]);
-    let dx = dd_fmla(r, f64::from_bits(t), -0.5);
+    let dx = bk.dd_fma(r, f64::from_bits(t), -0.5);
     let dx2 = dx * dx;
     let rx = r * f64::from_bits(t);
-    let dxl = dd_fmla(r, f64::from_bits(t), -rx);
+    let dxl = bk.dd_fma(r, f64::from_bits(t), -rx);
 
-    let fw0 = f_fmla(dx, f64::from_bits(C[3]), f64::from_bits(C[2]));
-    let fw2 = f_fmla(dx, f64::from_bits(C[1]), f64::from_bits(C[0]));
-    let fw1 = f_fmla(dx2, f64::from_bits(C[4]), fw0);
+    let fw0 = bk.fma(dx, f64::from_bits(C[3]), f64::from_bits(C[2]));
+    let fw2 = bk.fma(dx, f64::from_bits(C[1]), f64::from_bits(C[0]));
+    let fw1 = bk.fma(dx2, f64::from_bits(C[4]), fw0);
 
-    let f = dx2 * f_fmla(dx2, fw1, fw2);
+    let f = dx2 * bk.fma(dx2, fw1, fw2);
     const L2H: f64 = f64::from_bits(0x3fd62e42fefa3a00);
     const L2L: f64 = f64::from_bits(0xbcd0ca86c3898d00);
     let l1i1 = ATANH_L1[i1 as usize];
     let l1i2 = ATANH_L2[i2 as usize];
-    let lh = f_fmla(L2H, ed, f64::from_bits(l1i1.1) + f64::from_bits(l1i2.1));
+    let lh = bk.fma(L2H, ed, f64::from_bits(l1i1.1) + f64::from_bits(l1i2.1));
     let mut zl = DoubleDouble::from_exact_add(lh, rx - 0.5);
 
-    zl.lo += f_fmla(L2L, ed, f64::from_bits(l1i1.0) + f64::from_bits(l1i2.0)) + dxl + 0.5 * tl / th;
+    zl.lo += bk.fma(L2L, ed, f64::from_bits(l1i1.0) + f64::from_bits(l1i2.0)) + dxl + 0.5 * tl / th;
     zl.lo += f;
     zl.hi *= f64::copysign(1., x);
     zl.lo *= f64::copysign(1., x);
-    let eps = 31e-24 + dx2 * f64::from_bits(0x3ce0000000000000);
+    // revision bbe3f8c fails with 0.989 * eps and x=0x1.ebf0bfefa727dp-1 (CORE-MATH, rndz)
+    let eps = 38e-24 + dx2 * f64::from_bits(0x3ce0000000000000);
     let lb = zl.hi + (zl.lo - eps);
     let ub = zl.hi + (zl.lo + eps);
     if lb == ub {
@@ -392,7 +398,51 @@ pub fn f_atanh(x: f64) -> f64 {
         x,
         f64::from_bits(0x40071547652b82fe) * (zl.hi + zl.lo).abs(),
         t,
+        bk,
     )
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn atanh_fma_impl(x: f64) -> f64 {
+    atanh_gen(x, &crate::hyperbolic::FmaHypBackend {})
+}
+
+/// Hyperbolic arc tangent
+///
+/// Max ULP 0.5
+pub fn f_atanh(x: f64) -> f64 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        atanh_gen(x, &crate::hyperbolic::GenHypBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f64) -> f64> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                atanh_fma_impl
+            } else {
+                fn def_atanh(x: f64) -> f64 {
+                    atanh_gen(x, &crate::hyperbolic::GenHypBackend {})
+                }
+                def_atanh
+            }
+        });
+        unsafe { q(x) }
+    }
 }
 
 #[cfg(test)]
