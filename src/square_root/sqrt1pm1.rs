@@ -109,6 +109,14 @@ pub fn f_sqrt1pm1(x: f64) -> f64 {
         }
         return f64::NAN;
     }
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0xbfa3fffffdf5a853),
+        f64::from_bits(0x3f9bfffffb3c75fe),
+        f64::from_bits(0xbf9500dd6aee8501),
+        f64::from_bits(0x3f9080d2ece21348),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if ux <= 0x7f1126e978d4fdf4u64 {
         // |x| <= 0.012
@@ -117,25 +125,16 @@ pub fn f_sqrt1pm1(x: f64) -> f64 {
         // d = [-0.012, 0.012];
         // sqrt1pm1 = sqrt(x + 1) - 1;
         // Q = fpminimax(sqrt1pm1, [|1,2,3,4,5,6,7|], [|1, D...|], d);
-        const C: [u64; 7] = [
-            0x3fe0000000000000,
-            0xbfc000000000009a,
-            0x3fb0000000000202,
-            0xbfa3fffffdf5a853,
-            0x3f9bfffffb3c75fe,
-            0xbf9500dd6aee8501,
-            0x3f9080d2ece21348,
-        ];
         let p = f_polyeval6(
             x,
-            f64::from_bits(C[1]),
-            f64::from_bits(C[2]),
-            f64::from_bits(C[3]),
-            f64::from_bits(C[4]),
-            f64::from_bits(C[5]),
-            f64::from_bits(C[6]),
+            f64::from_bits(0xbfc000000000009a),
+            f64::from_bits(0x3fb0000000000202),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         ) * x;
-        let r = DoubleDouble::from_exact_add(f64::from_bits(C[0]), p);
+        let r = DoubleDouble::from_exact_add(0.5, p);
         let q = DoubleDouble::quick_mult_f64(r, x);
         let err = f_fmla(
             q.hi,

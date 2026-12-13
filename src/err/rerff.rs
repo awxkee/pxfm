@@ -78,7 +78,7 @@ use crate::common::f_fmla;
 //     print_coeffs(coeffs)
 // print("];")
 // ```
-static COEFFS: [[u64; 8]; 32] = [
+static COEFFS: crate::common::Al16<[[u64; 8]; 32]> = crate::common::Al16([
     [
         0x3fec5bf891b4ef6b,
         0x3fd2e7fb0bcdee7f,
@@ -399,7 +399,7 @@ static COEFFS: [[u64; 8]; 32] = [
         0xbe6311f84083acf4,
         0x3df2e4dc2e50e3fa,
     ],
-];
+]);
 
 /// Computes 1/erf(x)
 ///
@@ -437,7 +437,7 @@ pub fn f_rerff(x: f32) -> f32 {
     const EIGHT: u32 = 3 << 23;
     let idx = unsafe { f32::from_bits(x_abs.wrapping_add(EIGHT)).to_int_unchecked::<usize>() };
 
-    let c = COEFFS[idx];
+    let c = COEFFS.0[idx];
 
     let x4 = xsq * xsq;
     let c0 = f_fmla(xsq, f64::from_bits(c[1]), f64::from_bits(c[0]));

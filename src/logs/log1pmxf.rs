@@ -32,34 +32,34 @@ use crate::polyeval::f_estrin_polyeval7;
 ///
 /// ulp 0.5
 pub fn f_log1pmxf(x: f32) -> f32 {
-    let ux = x.to_bits().wrapping_shl(1);
-    if ux >= 0xffu32 << 24 || ux == 0 {
-        // |x| == 0, |x| == inf, x == NaN
-        if ux == 0 {
-            return x;
-        }
-        if x.is_infinite() {
-            return f32::NAN;
-        }
-        return x + f32::NAN;
-    }
-
     let ax = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
 
     // Use log1p(x) = log(1 + x) for |x| > 2^-6;
     if ax > 0x3c80_0000u32 {
-        if x == -1. {
-            return f32::NEG_INFINITY;
-        }
         let x1p = xd + 1.;
-        if x1p <= 0. {
-            if x1p == 0. {
-                return f32::NEG_INFINITY;
-            }
-            return f32::NAN;
+        // 1 + x <= 0 (x <= -1, -inf or nan with the sign set), x == +inf or x is nan
+        if x.to_bits() >= 0xbf80_0000 || ax >= 0x7f80_0000 {
+            crate::common::cold_path();
+            return log1pmxf_special(x);
         }
-        return (crate::logs::log1pf::core_logf(x1p) - xd) as f32;
+        let r = crate::logs::log1pf::core_logf(x1p) - xd;
+        if crate::logs::hard_f32::near_f32_midpoint(r) {
+            crate::common::cold_path();
+            return crate::logs::hard_f32::log1pmxf_hard(x);
+        }
+        return r as f32;
+    }
+    if x.to_bits().wrapping_shl(1) == 0 {
+        return x;
+    }
+    if ax < 0x2780_0000 {
+        // |x| < 2^-48: log(1+x) - x = -x^2/2 + x^3/3 + ..., where -x^2/2 is exact in f64 and the
+        // rest, below half an ulp of it, only decides the rounding when -x^2/2 is an f32
+        // midpoint: -x^2/2 has 48 bits, so otherwise it is at least 2^-47 away from one. Moving
+        // it one ulp toward the rest (the sign of x) rounds correctly in every case.
+        let h = (-0.5 * xd * xd).to_bits();
+        return f64::from_bits(if x.is_sign_negative() { h + 1 } else { h - 1 }) as f32;
     }
 
     // log(1+x) is expected to be used near zero
@@ -70,17 +70,47 @@ pub fn f_log1pmxf(x: f32) -> f32 {
     // See ./notes/log1pmxf.sollya
 
     let xd_sqr = xd * xd;
-    let p = f_estrin_polyeval7(
-        xd,
-        f64::from_bits(0xbfe0000000000000),
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
         f64::from_bits(0x3fd55555555561c8),
-        f64::from_bits(0xbfd0000000000f5a),
         f64::from_bits(0x3fc999998d26deab),
         f64::from_bits(0xbfc555554878739c),
         f64::from_bits(0x3fc24ab2e3c10eca),
         f64::from_bits(0xbfc0017973fafec4),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let p = f_estrin_polyeval7(
+        xd,
+        f64::from_bits(0xbfe0000000000000),
+        opq_k[0],
+        f64::from_bits(0xbfd0000000000f5a),
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
     ) * xd_sqr;
+    if crate::logs::hard_f32::near_f32_midpoint(p) {
+        crate::common::cold_path();
+        return crate::logs::hard_f32::log1pmxf_hard(x);
+    }
     p as f32
+}
+
+/// Inputs with |x| > 2^-6 where 1 + x <= 0, infinite or nan.
+#[cold]
+#[inline(never)]
+fn log1pmxf_special(x: f32) -> f32 {
+    if x == -1. {
+        return f32::NEG_INFINITY;
+    }
+    if x.is_nan() {
+        return x + f32::NAN;
+    }
+    if x == f32::INFINITY {
+        // log(1 + x) - x tends to -inf
+        return f32::NEG_INFINITY;
+    }
+    f32::NAN
 }
 
 #[cfg(test)]
@@ -97,7 +127,7 @@ mod tests {
             f_log1pmxf(-0.0000000000043243),
             -0.000000000000000000000009349785
         );
-        assert!(f_log1pmxf(f32::INFINITY).is_nan());
+        assert_eq!(f_log1pmxf(f32::INFINITY), f32::NEG_INFINITY);
         assert!(f_log1pmxf(f32::NAN).is_nan());
         assert!(f_log1pmxf(f32::NEG_INFINITY).is_nan());
         assert!(f_log1pmxf(-2.0).is_nan());

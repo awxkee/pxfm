@@ -63,30 +63,9 @@ impl TripleDouble {
     // }
 }
 
-impl TripleDouble {
-    #[inline]
-    pub(crate) fn f64_mul_dd_add(p0: f64, p1: DoubleDouble, p2: TripleDouble) -> TripleDouble {
-        let q0 = TripleDouble::from_quick_mult_dd_f64(p1, p0);
-        TripleDouble::add(q0, p2)
-    }
+impl TripleDouble {}
 
-    #[inline]
-    pub(crate) fn f64_mul_add(p0: f64, p1: TripleDouble, p2: TripleDouble) -> TripleDouble {
-        let q0 = TripleDouble::quick_mult_f64(p1, p0);
-        TripleDouble::add(q0, p2)
-    }
-}
-
-impl TripleDouble {
-    #[inline]
-    pub(crate) const fn from_bit_pair(p0: (u64, u64, u64)) -> TripleDouble {
-        TripleDouble {
-            hi: f64::from_bits(p0.2),
-            mid: f64::from_bits(p0.1),
-            lo: f64::from_bits(p0.0),
-        }
-    }
-}
+impl TripleDouble {}
 
 #[inline]
 fn add12(a: f64, b: f64) -> DoubleDouble {
@@ -131,27 +110,6 @@ impl TripleDouble {
     //         lo: rl,
     //     }
     // }
-
-    #[inline]
-    pub(crate) fn from_quick_mult_dd_f64(a: DoubleDouble, b: f64) -> TripleDouble {
-        let DoubleDouble { hi: rh, lo: t1 } = mul12(a.hi, b);
-        let DoubleDouble { hi: t2, lo: t3 } = mul12(a.lo, b);
-        let DoubleDouble { hi: t5, lo: t4 } = add12(t1, t2);
-        let t6 = t3 + t4;
-        let DoubleDouble { hi: rm, lo: rl } = add12(t5, t6);
-        TripleDouble::new(rl, rm, rh)
-    }
-
-    #[inline]
-    pub(crate) fn quick_mult_f64(a: TripleDouble, b: f64) -> TripleDouble {
-        let DoubleDouble { hi: rh, lo: t2 } = mul12(a.hi, b);
-        let DoubleDouble { hi: t3, lo: t4 } = mul12(a.mid, b);
-        let DoubleDouble { hi: t9, lo: t7 } = add12(t2, t3);
-        let t8 = f_fmla(a.lo, b, t4);
-        let t10 = t7 + t8;
-        let DoubleDouble { hi: rm, lo: rl } = add12(t9, t10);
-        TripleDouble::new(rl, rm, rh)
-    }
 
     #[inline]
     pub(crate) fn quick_mult(b: TripleDouble, a: TripleDouble) -> TripleDouble {
@@ -223,30 +181,6 @@ impl TripleDouble {
         }
     }
 
-    pub(crate) fn add(a: TripleDouble, b: TripleDouble) -> TripleDouble {
-        /*
-        (rh , t1) ← Add12 (ah , bh )
-        (t2, t3) ← Add12 (am , bm )
-        (t7, t4) ← Add12 (t1, t2)
-        t6 ← al ⊕ bl
-        t5 ← t3 ⊕ t4
-        t8 ← t5 ⊕ t6
-        (rm , rl ) ← Add12 (t7, t8)
-                 */
-        let DoubleDouble { hi: rh, lo: t1 } = add12(a.hi, b.hi);
-        let DoubleDouble { hi: t2, lo: t3 } = add12(a.mid, b.mid);
-        let t6 = a.lo + b.lo;
-        let DoubleDouble { hi: t7, lo: t4 } = add12(t1, t2);
-        let t5 = t3 + t4;
-        let t8 = t5 + t6;
-        let DoubleDouble { hi: rm, lo: rl } = add12(t7, t8);
-        TripleDouble {
-            hi: rh,
-            mid: rm,
-            lo: rl,
-        }
-    }
-
     // #[inline]
     // pub(crate) fn add_dd(a: DoubleDouble, b: TripleDouble) -> TripleDouble {
     //     /*
@@ -269,15 +203,6 @@ impl TripleDouble {
     //         lo: rl,
     //     }
     // }
-
-    #[inline]
-    pub(crate) fn add_f64(a: f64, b: TripleDouble) -> TripleDouble {
-        let DoubleDouble { hi: rh, lo: t1 } = add12(a, b.hi);
-        let DoubleDouble { hi: t2, lo: t3 } = add12(t1, b.mid);
-        let t4 = t3 + b.lo;
-        let DoubleDouble { hi: rm, lo: rl } = add12(t2, t4);
-        TripleDouble::new(rl, rm, rh)
-    }
 
     // #[inline]
     // pub(crate) fn to_dd(self) -> DoubleDouble {

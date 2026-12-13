@@ -34,11 +34,24 @@ use crate::sin_cosf::sincosf_eval::sincosf_eval;
 fn cscf_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
+        f64::from_bits(0x3fc5555555555555),
+        f64::from_bits(0x3f93e93e93e93e94),
+        f64::from_bits(0x3f60b2463814bc5f),
+        f64::from_bits(0x3fc5555555555562),
+        f64::from_bits(0x3f93e93e93e730a3),
+        f64::from_bits(0x3f60cbb77382ae6f),
+        f64::from_bits(0x3f2b85bfd4188934),
+        f64::from_bits(0x3ef697a32ebe822d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x39e8_9769u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return if x.is_sign_negative() {
@@ -52,12 +65,7 @@ fn cscf_gen_impl(x: f32) -> f32 {
             let x2 = dx * dx;
             // Maclaurin series
             // 1/x + x/6 + (7 x^3)/360 + (31 x^5)/15120 + O(x^7)
-            let p = f_polyeval3(
-                x2,
-                f64::from_bits(0x3fc5555555555555),
-                f64::from_bits(0x3f93e93e93e93e94),
-                f64::from_bits(0x3f60b2463814bc5f),
-            );
+            let p = f_polyeval3(x2, opq_k[0], opq_k[1], opq_k[2]);
             return f_fmla(dx, p, c_term) as f32;
         }
 
@@ -73,18 +81,12 @@ fn cscf_gen_impl(x: f32) -> f32 {
         See ./notes/cscf.sollya
          */
 
-        let p = f_polyeval5(
-            xsqr,
-            f64::from_bits(0x3fc5555555555562),
-            f64::from_bits(0x3f93e93e93e730a3),
-            f64::from_bits(0x3f60cbb77382ae6f),
-            f64::from_bits(0x3f2b85bfd4188934),
-            f64::from_bits(0x3ef697a32ebe822d),
-        );
+        let p = f_polyeval5(xsqr, opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7]);
         return f_fmla(xd, p, 1. / xd) as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 
@@ -105,11 +107,24 @@ fn cscf_gen_impl(x: f32) -> f32 {
 unsafe fn cscf_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
+        f64::from_bits(0x3fc5555555555555),
+        f64::from_bits(0x3f93e93e93e93e94),
+        f64::from_bits(0x3f60b2463814bc5f),
+        f64::from_bits(0x3fc5555555555562),
+        f64::from_bits(0x3f93e93e93e730a3),
+        f64::from_bits(0x3f60cbb77382ae6f),
+        f64::from_bits(0x3f2b85bfd4188934),
+        f64::from_bits(0x3ef697a32ebe822d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x39e8_9769u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return if x.is_sign_negative() {
@@ -124,12 +139,7 @@ unsafe fn cscf_fma_impl(x: f32) -> f32 {
             // Maclaurin series
             // 1/x + x/6 + (7 x^3)/360 + (31 x^5)/15120 + O(x^7)
             use crate::polyeval::d_polyeval3;
-            let p = d_polyeval3(
-                x2,
-                f64::from_bits(0x3fc5555555555555),
-                f64::from_bits(0x3f93e93e93e93e94),
-                f64::from_bits(0x3f60b2463814bc5f),
-            );
+            let p = d_polyeval3(x2, opq_k[0], opq_k[1], opq_k[2]);
             return f64::mul_add(dx, p, c_term) as f32;
         }
 
@@ -145,18 +155,12 @@ unsafe fn cscf_fma_impl(x: f32) -> f32 {
         See ./notes/cscf.sollya
          */
         use crate::polyeval::d_polyeval5;
-        let p = d_polyeval5(
-            xsqr,
-            f64::from_bits(0x3fc5555555555562),
-            f64::from_bits(0x3f93e93e93e730a3),
-            f64::from_bits(0x3f60cbb77382ae6f),
-            f64::from_bits(0x3f2b85bfd4188934),
-            f64::from_bits(0x3ef697a32ebe822d),
-        );
+        let p = d_polyeval5(xsqr, opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7]);
         return f64::mul_add(xd, p, 1. / xd) as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 

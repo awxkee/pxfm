@@ -70,6 +70,7 @@ pub fn f_powm1(x: f64, y: f64) -> f64 {
     // x^y = -|x|^y for negative x and odd integer y.
     let mut negate = false;
     if x.is_sign_negative() {
+        crate::common::cold_path();
         if !is_integer(y) {
             return f64::NAN;
         }
@@ -89,11 +90,13 @@ pub fn f_powm1(x: f64, y: f64) -> f64 {
     let r = DoubleDouble::quick_mult_f64(l, y);
 
     if negate {
+        crate::common::cold_path();
         return powm1_odd(ax, y, r, cancel);
     }
 
     let ar = r.hi.abs();
     if ar < f64::from_bits(0x3b30_0000_0000_0000) {
+        crate::common::cold_path();
         // |r| < 2^-76: expm1(r) = r * (1 + r/2 + ...), and r/2 is below
         // 2^-77, inside the error bound. A separate return keeps the
         // polynomial off this path.
@@ -151,22 +154,26 @@ pub fn f_powm1(x: f64, y: f64) -> f64 {
 /// 2^-14 < |w * 2^m| < 1.
 #[inline(always)]
 pub(crate) fn powm1_expm1_core(r: DoubleDouble) -> (DoubleDouble, i64) {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe); // 2^12/log(2)
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
+        f64::from_bits(0x3f262e42fefa39ef),
+        f64::from_bits(0x3bbabc9e3b39803f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let k = (r.hi * INVLOG2).cpu_round();
+    let k = (r.hi * opq_k[0]).cpu_round();
     // r.hi - k*LOG2H is exact: for k != 0 we have |r.hi| > 2^-14, so both
     // terms are multiples of 2^-66, and the difference is below 2^-13.5.
-    let zh = dd_fmla(LOG2H, -k, r.hi);
+    let zh = dd_fmla(opq_k[1], -k, r.hi);
     // Not exact anyway; without FMA the product adds below |r| 2^-107.
-    let zl = f_fmla(LOG2L, -k, r.lo);
+    let zl = f_fmla(opq_k[2], -k, r.lo);
     let z = DoubleDouble::from_full_exact_add(zh, zl);
 
     let bk = unsafe { k.to_int_unchecked::<i64>() }; // k is an integer
     let m = bk >> 12;
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[((bk >> 6) & 0x3f) as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[(bk & 0x3f) as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[((bk >> 6) & 0x3f) as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[(bk & 0x3f) as usize]);
     // t = 2^((k mod 4096)/4096), exactly 1 when k = 0.
     let t = DoubleDouble::quick_mult(t1, t0);
 
@@ -192,19 +199,19 @@ pub(crate) fn powm1_expm1_core(r: DoubleDouble) -> (DoubleDouble, i64) {
 pub(crate) fn expm1_poly(z: DoubleDouble) -> DoubleDouble {
     let zh = z.hi;
     let sq = DoubleDouble::from_exact_mult(zh, zh);
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3f56c16c16c16c17),
+        f64::from_bits(0x3f81111111111111),
+        f64::from_bits(0x3fa5555555555555),
+        f64::from_bits(0x3fc5555555555555),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     // 1/6 + z/24 + z^2 * (1/120 + z/720)
     let c = f_fmla(
         sq.hi,
-        f_fmla(
-            zh,
-            f64::from_bits(0x3f56c16c16c16c17),
-            f64::from_bits(0x3f81111111111111),
-        ),
-        f_fmla(
-            zh,
-            f64::from_bits(0x3fa5555555555555),
-            f64::from_bits(0x3fc5555555555555),
-        ),
+        f_fmla(zh, opq_k[0], opq_k[1]),
+        f_fmla(zh, opq_k[2], opq_k[3]),
     );
     let p = sq.hi * zh * c;
     let s = DoubleDouble::from_exact_add(zh, sq.hi * 0.5);
@@ -240,6 +247,7 @@ pub(crate) fn powm1_powi(x: f64, y: f64) -> Option<f64> {
     // larger (or NaN) values take the general path.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(acc.hi < f64::from_bits(0x7de0_0000_0000_0000)) {
+        crate::common::cold_path();
         return None;
     }
     // x^y >= 4, so x^y - 1 >= 3/4 x^y and the subtraction is exact.
@@ -257,10 +265,12 @@ pub(crate) fn powm1_powi(x: f64, y: f64) -> Option<f64> {
 #[inline(never)]
 fn powm1_odd(ax: f64, y: f64, r: DoubleDouble, cancel: bool) -> f64 {
     if r.hi > POW_EXP_RHO3 {
+        crate::common::cold_path();
         return f64::NEG_INFINITY;
     }
     // e^-40 < 2^-54, so 1 + x^y rounds to 1.
     if r.hi < -40.0 {
+        crate::common::cold_path();
         return -1.0;
     }
     let (de, m) = pow_exp_core(r);

@@ -32,6 +32,7 @@ use crate::hyperbolic::asinhf::log_eval;
 #[inline(always)]
 fn acoshf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
     if x <= 1.0 {
+        crate::common::cold_path();
         if x == 1.0 {
             return 0.0;
         }
@@ -40,6 +41,7 @@ fn acoshf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
     }
 
     if !x.is_finite() {
+        crate::common::cold_path();
         return x;
     }
     let x_d = x as f64;

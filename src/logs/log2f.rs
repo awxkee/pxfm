@@ -161,6 +161,18 @@ pub(crate) static LOG2_R: [u64; 128] = [
     0x3ff0000000000000,
 ];
 
+/// Zero, +inf and nan inputs, out of line so that the main path does not
+/// carry them.
+#[cold]
+#[inline(never)]
+fn log2f_special(x: f32) -> f32 {
+    if x.to_bits().wrapping_shl(1) == 0 {
+        return f32::NEG_INFINITY;
+    }
+    // x is +inf or nan
+    x + x
+}
+
 #[inline(always)]
 fn log2f_gen<B: LogfBackend>(x: f32, backend: B) -> f32 {
     let mut x_u = x.to_bits();
@@ -168,19 +180,15 @@ fn log2f_gen<B: LogfBackend>(x: f32, backend: B) -> f32 {
     const E_BIAS: u32 = (1u32 << (8 - 1u32)) - 1u32;
 
     let mut m = -(E_BIAS as i32);
-    if x_u < f32::MIN_POSITIVE.to_bits() || x_u > f32::MAX.to_bits() {
-        if x == 0.0 {
-            return f32::NEG_INFINITY;
+    if x_u.wrapping_sub(f32::MIN_POSITIVE.to_bits()) >= 0x7f80_0000 - 0x0080_0000 {
+        // x is zero, subnormal, negative, infinite or nan
+        crate::common::cold_path();
+        if x_u.wrapping_sub(0x8000_0001) < 0x7f80_0000 {
+            // x < 0, not -0 nor nan
+            return f32::NAN;
         }
-        if x_u == 0x80000000u32 {
-            return f32::NEG_INFINITY;
-        }
-        if x.is_sign_negative() && !x.is_nan() {
-            return f32::NAN + x;
-        }
-        // x is +inf or nan
-        if x.is_nan() || x.is_infinite() {
-            return x + x;
+        if x_u > f32::MAX.to_bits() || x_u == 0 {
+            return log2f_special(x);
         }
         // Normalize denormal inputs.
         x_u = (x * f64::from_bits(0x4160000000000000) as f32).to_bits();
@@ -211,17 +219,19 @@ fn log2f_gen<B: LogfBackend>(x: f32, backend: B) -> f32 {
 
     let extra_factor = m as f64 + f64::from_bits(LOG2_R[index as usize]);
 
-    const COEFFS: [u64; 5] = [
-        0x3ff71547652b8133,
-        0xbfe71547652d1e33,
-        0x3fdec70a098473de,
-        0xbfd7154c5ccdf121,
-        0x3fd2514fd90a130a,
-    ];
-    let v2 = v * v; // Exact
-    let c0 = backend.fma(v, f64::from_bits(COEFFS[0]), extra_factor);
-    let c1 = backend.fma(v, f64::from_bits(COEFFS[2]), f64::from_bits(COEFFS[1]));
-    let c2 = backend.fma(v, f64::from_bits(COEFFS[4]), f64::from_bits(COEFFS[3]));
+    let v2 = v * v;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3ff71547652b8133),
+        f64::from_bits(0x3fdec70a098473de),
+        f64::from_bits(0xbfe71547652d1e33),
+        f64::from_bits(0x3fd2514fd90a130a),
+        f64::from_bits(0xbfd7154c5ccdf121),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K); // Exact
+    let c0 = backend.fma(v, opq_k[0], extra_factor);
+    let c1 = backend.fma(v, opq_k[1], opq_k[2]);
+    let c2 = backend.fma(v, opq_k[3], opq_k[4]);
 
     let r = backend.polyeval3(v2, c0, c1, c2);
     r as f32
@@ -343,10 +353,19 @@ pub(crate) fn f_log2fx(x: f32) -> f64 {
         0xbfd7154c5ccdf121,
         0x3fd2514fd90a130a,
     ];
-    let v2 = v * v; // Exact
-    let c0 = f_fmla(v, f64::from_bits(COEFFS[0]), extra_factor);
-    let c1 = f_fmla(v, f64::from_bits(COEFFS[2]), f64::from_bits(COEFFS[1]));
-    let c2 = f_fmla(v, f64::from_bits(COEFFS[4]), f64::from_bits(COEFFS[3]));
+    let v2 = v * v;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3ff71547652b8133),
+        f64::from_bits(0x3fdec70a098473de),
+        f64::from_bits(0xbfe71547652d1e33),
+        f64::from_bits(0x3fd2514fd90a130a),
+        f64::from_bits(0xbfd7154c5ccdf121),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K); // Exact
+    let c0 = f_fmla(v, opq_k[0], extra_factor);
+    let c1 = f_fmla(v, opq_k[1], opq_k[2]);
+    let c2 = f_fmla(v, opq_k[3], opq_k[4]);
 
     f_polyeval3(v2, c0, c1, c2)
 }

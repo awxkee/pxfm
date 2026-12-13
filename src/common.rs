@@ -355,6 +355,91 @@ pub(crate) fn set_exponent_f32(x: u32, new_exp: u32) -> u32 {
     x ^ ((x ^ encoded_mask) & EXP_MASK_F32)
 }
 
+/// Returns `r` as is, hidden from the optimizer on aarch64, so that loads through
+/// it stay loads.
+///
+/// For a double constant LLVM's aarch64 backend uses integer moves when they take at
+/// most 5 instructions on cores with literal fusion (the Apple cores, rustc's default
+/// CPU for Apple targets: `mov` + 3 `movk` + `fmov` per coefficient), and at most 2
+/// elsewhere, where the others are loaded from the literal pool, one `adrp` + `ldr`
+/// each. It also folds loads from an immutable static back into such constants.
+/// Reading a coefficient table through this reference gives one base address and
+/// `ldp` pairs instead. It is the identity elsewhere: x86 reads such constants as
+/// memory operands.
+#[inline(always)]
+pub(crate) fn opaque_ref<T>(r: &T) -> &T {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut p = r as *const T;
+        // SAFETY: an empty asm block that leaves the pointer unchanged (`readonly`: it
+        // receives a pointer, so it is not declared `nomem`).
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) p, options(pure, readonly, nostack, preserves_flags));
+            &*p
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        r
+    }
+}
+
+/// A lookup table aligned to 16 bytes, for tables of 16-byte entries such as
+/// double-double pairs: at the 8-byte alignment of their element type, an entry can
+/// straddle a cache line or a page depending on where the linker puts the table, and a
+/// load across a page boundary measured up to 8x slower on Apple M-series cores.
+#[repr(C, align(16))]
+pub(crate) struct Al16<T>(pub T);
+
+/// A lookup table aligned to 64 bytes, for tables of 32-byte entries (see [`Al16`]).
+#[repr(C, align(64))]
+pub(crate) struct Al64<T>(pub T);
+
+/// A coefficient table read whole through [`opaque_consts`]. On Apple aarch64, where it
+/// is loaded as `ldp` pairs, it is aligned to 64 bytes: a table of up to 64 bytes then
+/// lies within one cache line, so no load from it straddles a line or a page wherever
+/// the linker puts it (a load across a page boundary measured up to 8x slower on Apple
+/// M-series cores).
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+#[repr(C, align(64))]
+pub(crate) struct Opq<T>(pub T);
+
+/// Elsewhere the loads of such a table fold into constants, and [`Opq`] is the bare
+/// table: a different type there, even one with the same layout, shifts which helpers
+/// rustc inlines in its codegen units.
+#[cfg(not(all(target_arch = "aarch64", target_vendor = "apple")))]
+pub(crate) type Opq<T> = T;
+
+/// The constructor of the bare table type [`Opq`] off Apple aarch64.
+#[cfg(not(all(target_arch = "aarch64", target_vendor = "apple")))]
+#[allow(non_snake_case)]
+#[inline(always)]
+pub(crate) const fn Opq<T>(t: T) -> T {
+    t
+}
+
+/// [`opaque_ref`] on Apple aarch64 only, for the constant tables of whole functions:
+/// there they replace up to five instructions per constant, while on other aarch64
+/// cores, which load them from the literal pool, measured no faster overall
+/// (Neoverse-V2).
+#[inline(always)]
+pub(crate) fn opaque_consts<T>(r: &Opq<T>) -> &T {
+    #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+    {
+        opaque_ref(&r.0)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_vendor = "apple")))]
+    {
+        r
+    }
+}
+
+/// Marks the code path calling it as unlikely, like `core::hint::cold_path` (stable only
+/// since Rust 1.95).
+#[cold]
+#[inline(always)]
+pub(crate) fn cold_path() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

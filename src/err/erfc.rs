@@ -33,7 +33,7 @@ use crate::exponents::{EXP_REDUCE_T0, EXP_REDUCE_T1, ldexp};
 use crate::rounding::CpuRoundTiesEven;
 use std::hint::black_box;
 
-static ASYMPTOTIC_POLY: [[u64; 13]; 6] = [
+static ASYMPTOTIC_POLY: crate::common::Al16<[[u64; 13]; 6]> = crate::common::Al16([
     [
         0x3fe20dd750429b6d,
         0x3c61a1feb75a48a8,
@@ -124,9 +124,9 @@ static ASYMPTOTIC_POLY: [[u64; 13]; 6] = [
         0x40a211b1b2b5ac83,
         0xc09900be759fc663,
     ],
-];
+]);
 
-static ASYMPTOTIC_POLY_ACCURATE: [[u64; 30]; 10] = [
+static ASYMPTOTIC_POLY_ACCURATE: crate::common::Al16<[[u64; 30]; 10]> = crate::common::Al16([
     [
         0x3fe20dd750429b6d,
         0x3c61ae3a912b08f0,
@@ -447,7 +447,7 @@ static ASYMPTOTIC_POLY_ACCURATE: [[u64; 30]; 10] = [
         0x40ff3327698e0e6b,
         0xc0d094febc3dff35,
     ],
-];
+]);
 
 // Approximation for the fast path of exp(z) for z=zh+zl,
 // with |z| < 0.000130273 < 2^-12.88 and |zl| < 2^-42.6
@@ -489,12 +489,12 @@ fn exp_1(x: DoubleDouble) -> DoubleDouble {
     let i2: i64 = (ki >> 6) & 0x3f;
     let i1: i64 = ki & 0x3f;
     let t1 = DoubleDouble::new(
-        f64::from_bits(EXP_REDUCE_T0[i2 as usize].0),
-        f64::from_bits(EXP_REDUCE_T0[i2 as usize].1),
+        f64::from_bits(EXP_REDUCE_T0.0[i2 as usize].0),
+        f64::from_bits(EXP_REDUCE_T0.0[i2 as usize].1),
     );
     let t2 = DoubleDouble::new(
-        f64::from_bits(EXP_REDUCE_T1[i1 as usize].0),
-        f64::from_bits(EXP_REDUCE_T1[i1 as usize].1),
+        f64::from_bits(EXP_REDUCE_T1.0[i1 as usize].0),
+        f64::from_bits(EXP_REDUCE_T1.0[i1 as usize].1),
     );
     let mut v = DoubleDouble::quick_mult(t2, t1);
     let q = q_1(y_dd);
@@ -542,26 +542,30 @@ fn exp_accurate(x_dd: DoubleDouble) -> Exp {
         0x3ca69a2a4b7ef36d,
         0x3c6abfe1602308c9,
     ];
-    const LOG2INV: f64 = f64::from_bits(0x3ff71547652b82fe);
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3ff71547652b82fe),
+        f64::from_bits(0x3fe62e42fefa39ef),
+        f64::from_bits(0x3c7abc9e3b398000),
+        f64::from_bits(0x398f97b57a079a19),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let k: i32 = unsafe {
-        (x_dd.hi * LOG2INV)
+        (x_dd.hi * opq_k[0])
             .cpu_round_ties_even()
             .to_int_unchecked::<i32>()
     };
 
-    const LOG2_H: f64 = f64::from_bits(0x3fe62e42fefa39ef);
     /* we approximate LOG2Lacc ~ log(2) - LOG2H with 38 bits, so that
     k*LOG2Lacc is exact (k has at most 11 bits) */
-    const LOG2_L: f64 = f64::from_bits(0x3c7abc9e3b398000);
-    const LOG2_TINY: f64 = f64::from_bits(0x398f97b57a079a19);
-    let yh = dd_fmla(-k as f64, LOG2_H, x_dd.hi);
+    let yh = dd_fmla(-k as f64, opq_k[1], x_dd.hi);
     /* since |xh+xl| >= 2.92 we have |k| >= 4;
     (|k|-1/2)*log(2) <= |x| <= (|k|+1/2)*log(2) thus
     1-1/(2|k|) <= |x/(k*log(2))| <= 1+1/(2|k|) thus by Sterbenz theorem
     yh is exact too */
-    let mut t = DoubleDouble::from_full_exact_add(-k as f64 * LOG2_L, x_dd.lo);
+    let mut t = DoubleDouble::from_full_exact_add(-k as f64 * opq_k[2], x_dd.lo);
     let mut y_dd = DoubleDouble::from_exact_add(yh, t.hi);
-    y_dd.lo = dd_fmla(-k as f64, LOG2_TINY, y_dd.lo + t.lo);
+    y_dd.lo = dd_fmla(-k as f64, opq_k[3], y_dd.lo + t.lo);
     /* now yh+yl approximates xh + xl - k*log(2), and we approximate p(yh+yl)
     in h + l */
     /* Since |xh| <= 742, we assume |xl| <= ulp(742) = 2^-43. Then since
@@ -623,7 +627,7 @@ pub(crate) fn erfc_asympt_accurate_dd(x: f64) -> (DoubleDouble, i32) {
     while i < THRESHOLD.len() && yh > f64::from_bits(THRESHOLD[i]) {
         i += 1;
     }
-    let p = ASYMPTOTIC_POLY_ACCURATE[i];
+    let p = ASYMPTOTIC_POLY_ACCURATE.0[i];
     let mut u_dd = DoubleDouble::from_exact_mult(yh, yh);
     u_dd.lo = dd_fmla(2.0 * yh, yl, u_dd.lo);
     /* the polynomial p has degree 29+2i, and its coefficient of largest
@@ -751,7 +755,7 @@ fn erfc_asympt_fast(x: f64) -> Erf {
     while i < THRESHOLD.len() && yh > f64::from_bits(THRESHOLD[i]) {
         i += 1;
     }
-    let p = ASYMPTOTIC_POLY[i];
+    let p = ASYMPTOTIC_POLY.0[i];
     u = DoubleDouble::from_exact_mult(yh, yh);
     /* Since |yh| <= 1, we have |uh| <= 1 and |ul| <= 2^-53. */
     u.lo = dd_fmla(2.0 * yh, yl, u.lo);

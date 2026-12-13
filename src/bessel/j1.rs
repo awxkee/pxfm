@@ -236,9 +236,7 @@ See ./notes/bessel_sollya/bessel_j1_at_zero_fast.sollya
 pub(crate) fn j1_maclaurin_series_fast(x: f64) -> f64 {
     const C0: DoubleDouble = DoubleDouble::from_bit_pair((0x3b30e9e087200000, 0x3fe0000000000000));
     let x2 = DoubleDouble::from_exact_mult(x, x);
-    let p = f_polyeval12(
-        x2.hi,
-        f64::from_bits(0xbfb0000000000000),
+    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
         f64::from_bits(0x3f65555555555555),
         f64::from_bits(0xbf0c71c71c71c45e),
         f64::from_bits(0x3ea6c16c16b82b02),
@@ -250,6 +248,23 @@ pub(crate) fn j1_maclaurin_series_fast(x: f64) -> f64 {
         f64::from_bits(0xbd0aa3684321f219),
         f64::from_bits(0x3cf8351f29ac345a),
         f64::from_bits(0xbcd333fe6cd52c9f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let p = f_polyeval12(
+        x2.hi,
+        f64::from_bits(0xbfb0000000000000),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
+        opq_k[10],
     );
     let mut z = DoubleDouble::mul_f64_add(x2, p, C0);
     z = DoubleDouble::quick_mult_f64(z, x);
@@ -310,9 +325,7 @@ pub(crate) fn j1_maclaurin_series(x: f64) -> f64 {
     ];
 
     let dx2 = DoubleDouble::from_exact_mult(x, x);
-
-    let p = f_polyeval8(
-        dx2.hi,
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
         f64::from_bits(0xbe3845c8a0ce5129),
         f64::from_bits(0x3dc27e4fb7789ea2),
         f64::from_bits(0xbd4522a43f633af1),
@@ -321,6 +334,12 @@ pub(crate) fn j1_maclaurin_series(x: f64) -> f64 {
         f64::from_bits(0x3baf08732286d1d4),
         f64::from_bits(0xbb10ac65637413f4),
         f64::from_bits(0xbae4d8336e4f779c),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let p = f_polyeval8(
+        dx2.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
     );
 
     let [p_e] = DoubleDouble::horner_pairs_from(dx2, [p], [&CL]);
@@ -460,7 +479,7 @@ pub(crate) fn j1_small_argument_fast(x: f64) -> f64 {
     const INV_STEP: f64 = 0.6300176043004198;
 
     let fx = x_abs * INV_STEP;
-    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.len() - 1) as f64;
+    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.0.len() - 1) as f64;
     let idx0 = unsafe { fx.min(J1_ZEROS_COUNT).to_int_unchecked::<usize>() };
     let idx1 = unsafe {
         fx.cpu_ceil()
@@ -468,8 +487,8 @@ pub(crate) fn j1_small_argument_fast(x: f64) -> f64 {
             .to_int_unchecked::<usize>()
     };
 
-    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS[idx1]);
+    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx0]);
+    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx1]);
 
     let dist0 = (found_zero0.hi - x_abs).abs();
     let dist1 = (found_zero1.hi - x_abs).abs();
@@ -497,9 +516,9 @@ pub(crate) fn j1_small_argument_fast(x: f64) -> f64 {
     let is_zero_too_close = dist.abs() < 1e-3;
 
     let c = if is_zero_too_close {
-        &J1_COEFFS_TAYLOR[idx - 1]
+        &J1_COEFFS_TAYLOR.0[idx - 1]
     } else {
-        &J1_COEFFS[idx - 1]
+        &J1_COEFFS.0[idx - 1]
     };
 
     let p = f_polyeval19(

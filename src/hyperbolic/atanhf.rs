@@ -35,6 +35,7 @@ fn atanhf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
 
     // |x| >= 1.0
     if x_abs >= 0x3F80_0000u32 {
+        crate::common::cold_path();
         if x.is_nan() {
             return x;
         }
@@ -49,31 +50,32 @@ fn atanhf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
             f32::NAN
         };
     }
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3fd5555555555555),
+        f64::from_bits(0x3fc999999999999a),
+        f64::from_bits(0x3fc2492492492492),
+        f64::from_bits(0x3fbc71c71c71c71c),
+        f64::from_bits(0x3fb745d1745d1746),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < ~0.10
     if x_abs <= 0x3dcc_0000u32 {
         // |x| <= 2^-26
         if x_abs <= 0x3280_0000u32 {
+            crate::common::cold_path();
             return if x_abs == 0 {
                 x
             } else {
-                (x as f64 + f64::from_bits(0x3fd5555555555555) * x as f64 * x as f64 * x as f64)
-                    as f32
+                (x as f64 + opq_k[0] * x as f64 * x as f64 * x as f64) as f32
             };
         }
 
         let xdbl = x as f64;
         let x2 = xdbl * xdbl;
         // Pure Taylor series.
-        let pe = bk.polyeval6(
-            x2,
-            0.0,
-            f64::from_bits(0x3fd5555555555555),
-            f64::from_bits(0x3fc999999999999a),
-            f64::from_bits(0x3fc2492492492492),
-            f64::from_bits(0x3fbc71c71c71c71c),
-            f64::from_bits(0x3fb745d1745d1746),
-        );
+        let pe = bk.polyeval6(x2, 0.0, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4]);
         return bk.fma(xdbl, pe, xdbl) as f32;
     }
     let xdbl = x as f64;

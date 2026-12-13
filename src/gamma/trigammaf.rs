@@ -32,6 +32,72 @@ use crate::sin_cosf::fast_sinpif;
 
 #[inline]
 fn approx_trigamma(x: f64) -> f64 {
+    static OPQ_K: crate::common::Opq<[f64; 61]> = crate::common::Opq([
+        f64::from_bits(0x3ffa51a6625307d3),
+        f64::from_bits(0x40142fc9c4f02b3f),
+        f64::from_bits(0x401b30a762805b44),
+        f64::from_bits(0x4014dc84c95656bd),
+        f64::from_bits(0x4003e44f4c820b4c),
+        f64::from_bits(0x3fe81f37523197d3),
+        f64::from_bits(0x3fc22bffe2490221),
+        f64::from_bits(0x3f8f221a6329ea36),
+        f64::from_bits(0x3f47406930b9563c),
+        f64::from_bits(0xbd99cd44c6ad497a),
+        f64::from_bits(0x40121e3db4e0a2f3),
+        f64::from_bits(0x40218e97a5430c4f),
+        f64::from_bits(0x402329897737b159),
+        f64::from_bits(0x401a0fdc27807c2d),
+        f64::from_bits(0x4006ff242e1f3a51),
+        f64::from_bits(0x3fea6eda129c4e85),
+        f64::from_bits(0x3fc32700b2ae2e88),
+        f64::from_bits(0x3f8fdc1dc6116d41),
+        f64::from_bits(0x3f4740690261cfbc),
+        f64::from_bits(0x4015167fa2d2b5a8),
+        f64::from_bits(0x401dd40865d5985e),
+        f64::from_bits(0x4018353d9425fb58),
+        f64::from_bits(0x4008a12aa45851fa),
+        f64::from_bits(0x3ff018736d0c5dbe),
+        f64::from_bits(0x3fca715702bdb519),
+        f64::from_bits(0x3f9908a9d73d983c),
+        f64::from_bits(0x3f54fd9cbbb46314),
+        f64::from_bits(0xbd00b8a28c578ab5),
+        f64::from_bits(0x4012aa7f041a768b),
+        f64::from_bits(0x4022c2604e5f9c7a),
+        f64::from_bits(0x4025655b63c2db22),
+        f64::from_bits(0x401eaa8e59c8295d),
+        f64::from_bits(0x400cc8724a58809c),
+        f64::from_bits(0x3ff1c7a91c8e3c40),
+        f64::from_bits(0x3fcc05613a11183e),
+        f64::from_bits(0x3f99b096bd3ce542),
+        f64::from_bits(0x3f54fd9cbb9c6167),
+        f64::from_bits(0x3ffa51a664b1b211),
+        f64::from_bits(0x4016d7f75881312a),
+        f64::from_bits(0x4021b10defb47bcc),
+        f64::from_bits(0x401fe9633665e1bf),
+        f64::from_bits(0x4012601cce6766d7),
+        f64::from_bits(0x3ffbd0ece1c435f1),
+        f64::from_bits(0x3fdb3fd0e233c485),
+        f64::from_bits(0x3faffdedea90b870),
+        f64::from_bits(0x3f71a4bbf0d00147),
+        f64::from_bits(0xbc0aae286498a357),
+        f64::from_bits(0x4013bbbd604d685d),
+        f64::from_bits(0x40253a4fca05438e),
+        f64::from_bits(0x402a4aba4634f14f),
+        f64::from_bits(0x4024cdd23bd6284a),
+        f64::from_bits(0x4015fbe371275c3f),
+        f64::from_bits(0x3fff4d7ebf7d1ed0),
+        f64::from_bits(0x3fdd459154d7bc72),
+        f64::from_bits(0x3fb08c1cd4cedca3),
+        f64::from_bits(0x3f71a4bbf0d0012d),
+        f64::from_bits(0x3fc5555555555555),
+        f64::from_bits(0xbfa1111111111111),
+        f64::from_bits(0x3f98618618618618),
+        f64::from_bits(0x3fb364d9364d9365),
+        f64::from_bits(0xbfd0330330330330),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
     if x <= 1. {
         // Polynomial for Trigamma[x+1]
         // <<FunctionApproximations`
@@ -47,30 +113,21 @@ fn approx_trigamma(x: f64) -> f64 {
         // coeffs=CoefficientList[poly,z];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_num = f_polyeval10(
-            x,
-            f64::from_bits(0x3ffa51a6625307d3),
-            f64::from_bits(0x40142fc9c4f02b3f),
-            f64::from_bits(0x401b30a762805b44),
-            f64::from_bits(0x4014dc84c95656bd),
-            f64::from_bits(0x4003e44f4c820b4c),
-            f64::from_bits(0x3fe81f37523197d3),
-            f64::from_bits(0x3fc22bffe2490221),
-            f64::from_bits(0x3f8f221a6329ea36),
-            f64::from_bits(0x3f47406930b9563c),
-            f64::from_bits(0xbd99cd44c6ad497a),
+            x, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+            opq_k[8], opq_k[9],
         );
         let p_den = f_polyeval10(
             x,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x40121e3db4e0a2f3),
-            f64::from_bits(0x40218e97a5430c4f),
-            f64::from_bits(0x402329897737b159),
-            f64::from_bits(0x401a0fdc27807c2d),
-            f64::from_bits(0x4006ff242e1f3a51),
-            f64::from_bits(0x3fea6eda129c4e85),
-            f64::from_bits(0x3fc32700b2ae2e88),
-            f64::from_bits(0x3f8fdc1dc6116d41),
-            f64::from_bits(0x3f4740690261cfbc),
+            opq_k[10],
+            opq_k[11],
+            opq_k[12],
+            opq_k[13],
+            opq_k[14],
+            opq_k[15],
+            opq_k[16],
+            opq_k[17],
+            opq_k[18],
         );
         return p_num / p_den + 1. / (x * x);
     } else if x <= 4. {
@@ -88,30 +145,21 @@ fn approx_trigamma(x: f64) -> f64 {
         // coeffs=CoefficientList[poly,z];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_num = f_polyeval10(
-            x,
-            f64::from_bits(0x3ffa51a6625307d3),
-            f64::from_bits(0x4015167fa2d2b5a8),
-            f64::from_bits(0x401dd40865d5985e),
-            f64::from_bits(0x4018353d9425fb58),
-            f64::from_bits(0x4008a12aa45851fa),
-            f64::from_bits(0x3ff018736d0c5dbe),
-            f64::from_bits(0x3fca715702bdb519),
-            f64::from_bits(0x3f9908a9d73d983c),
-            f64::from_bits(0x3f54fd9cbbb46314),
-            f64::from_bits(0xbd00b8a28c578ab5),
+            x, opq_k[0], opq_k[19], opq_k[20], opq_k[21], opq_k[22], opq_k[23], opq_k[24],
+            opq_k[25], opq_k[26], opq_k[27],
         );
         let p_den = f_polyeval10(
             x,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x4012aa7f041a768b),
-            f64::from_bits(0x4022c2604e5f9c7a),
-            f64::from_bits(0x4025655b63c2db22),
-            f64::from_bits(0x401eaa8e59c8295d),
-            f64::from_bits(0x400cc8724a58809c),
-            f64::from_bits(0x3ff1c7a91c8e3c40),
-            f64::from_bits(0x3fcc05613a11183e),
-            f64::from_bits(0x3f99b096bd3ce542),
-            f64::from_bits(0x3f54fd9cbb9c6167),
+            opq_k[28],
+            opq_k[29],
+            opq_k[30],
+            opq_k[31],
+            opq_k[32],
+            opq_k[33],
+            opq_k[34],
+            opq_k[35],
+            opq_k[36],
         );
         return p_num / p_den + 1. / (x * x);
     } else if x <= 10. {
@@ -129,30 +177,21 @@ fn approx_trigamma(x: f64) -> f64 {
         // coeffs=CoefficientList[poly,z];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_num = f_polyeval10(
-            x,
-            f64::from_bits(0x3ffa51a664b1b211),
-            f64::from_bits(0x4016d7f75881312a),
-            f64::from_bits(0x4021b10defb47bcc),
-            f64::from_bits(0x401fe9633665e1bf),
-            f64::from_bits(0x4012601cce6766d7),
-            f64::from_bits(0x3ffbd0ece1c435f1),
-            f64::from_bits(0x3fdb3fd0e233c485),
-            f64::from_bits(0x3faffdedea90b870),
-            f64::from_bits(0x3f71a4bbf0d00147),
-            f64::from_bits(0xbc0aae286498a357),
+            x, opq_k[37], opq_k[38], opq_k[39], opq_k[40], opq_k[41], opq_k[42], opq_k[43],
+            opq_k[44], opq_k[45], opq_k[46],
         );
         let p_den = f_polyeval10(
             x,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x4013bbbd604d685d),
-            f64::from_bits(0x40253a4fca05438e),
-            f64::from_bits(0x402a4aba4634f14f),
-            f64::from_bits(0x4024cdd23bd6284a),
-            f64::from_bits(0x4015fbe371275c3f),
-            f64::from_bits(0x3fff4d7ebf7d1ed0),
-            f64::from_bits(0x3fdd459154d7bc72),
-            f64::from_bits(0x3fb08c1cd4cedca3),
-            f64::from_bits(0x3f71a4bbf0d0012d),
+            opq_k[47],
+            opq_k[48],
+            opq_k[49],
+            opq_k[50],
+            opq_k[51],
+            opq_k[52],
+            opq_k[53],
+            opq_k[54],
+            opq_k[55],
         );
         return p_num / p_den + 1. / (x * x);
     }
@@ -177,13 +216,7 @@ fn approx_trigamma(x: f64) -> f64 {
     let r = 1. / x;
     let r2 = r * r;
     let p = f_polyeval6(
-        r2,
-        f64::from_bits(0x3fc5555555555555),
-        f64::from_bits(0xbfa1111111111111),
-        f64::from_bits(0x3f98618618618618),
-        f64::from_bits(0xbfa1111111111111),
-        f64::from_bits(0x3fb364d9364d9365),
-        f64::from_bits(0xbfd0330330330330),
+        r2, opq_k[56], opq_k[57], opq_k[58], opq_k[57], opq_k[59], opq_k[60],
     );
     f_fmla(p, r2 * r, f_fmla(r2, 0.5, r))
 }

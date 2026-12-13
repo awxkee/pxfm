@@ -97,7 +97,7 @@ impl LargeArgumentReduction {
         };
 
         // y_lo = x * c_lo + pm.lo
-        let one_pi_rot = ONE_TWENTY_EIGHT_OVER_PI[self.idx as usize];
+        let one_pi_rot = ONE_TWENTY_EIGHT_OVER_PI.0[self.idx as usize];
         let y_lo_0 = DyadicFloat128::new_from_f64(self.x_reduced * f64::from_bits(one_pi_rot.3));
         let y_lo_1 = DyadicFloat128::new_from_f64(self.y_lo) + y_lo_0;
         let y_mid_f128 = DyadicFloat128::new_from_f64(self.y_mid.lo) + y_lo_1;
@@ -124,7 +124,7 @@ impl LargeArgumentReduction {
         // 2^62 <= |x_reduced| < 2^(62 + 16) = 2^78
         self.x_reduced = f64::from_bits(xbits);
         // x * c_hi = ph.hi + ph.lo exactly.
-        let one_pi = ONE_TWENTY_EIGHT_OVER_PI[self.idx as usize];
+        let one_pi = ONE_TWENTY_EIGHT_OVER_PI.0[self.idx as usize];
         let ph = DoubleDouble::from_exact_mult(self.x_reduced, f64::from_bits(one_pi.0));
         // x * c_mid = pm.hi + pm.lo exactly.
         let pm = DoubleDouble::from_exact_mult(self.x_reduced, f64::from_bits(one_pi.1));
@@ -266,7 +266,7 @@ fn create_dd(c1: u64, c0: u64) -> DoubleDouble {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn frac_2pi(x: f64) -> DoubleDouble {
     if x <= f64::from_bits(0x401921fb54442d17)
     // x < 2*pi
@@ -360,13 +360,19 @@ print(double_to_hex(lo))
  **/
 #[inline]
 fn rem2pif_small(x: f32) -> f64 {
-    const ONE_OVER_PI_2: f64 = f64::from_bits(0x3fc45f306dc9c883);
-    const TWO_PI: [u64; 3] = [0x401921fb54440000, 0x3da68c234c4c0000, 0x3b498a2e03707345];
     let dx = x as f64;
-    let kd = (dx * ONE_OVER_PI_2).cpu_round();
-    let mut y = dd_fmla(-kd, f64::from_bits(TWO_PI[0]), dx);
-    y = dd_fmla(-kd, f64::from_bits(TWO_PI[1]), y);
-    y = dd_fmla(-kd, f64::from_bits(TWO_PI[2]), y);
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3fc45f306dc9c883),
+        f64::from_bits(0x401921fb54440000),
+        f64::from_bits(0x3da68c234c4c0000),
+        f64::from_bits(0x3b498a2e03707345),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let kd = (dx * opq_k[0]).cpu_round();
+    let mut y = dd_fmla(-kd, opq_k[1], dx);
+    y = dd_fmla(-kd, opq_k[2], y);
+    y = dd_fmla(-kd, opq_k[3], y);
     y
 }
 

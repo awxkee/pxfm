@@ -148,6 +148,14 @@ impl DoubleDouble {
         DoubleDouble::new(l, s)
     }
 
+    /// a + b with a fast two-sum of the high parts (valid for |a.hi| >= |b.hi| or
+    /// a.hi = 0) and the low parts added to its error, without renormalization.
+    #[inline]
+    pub(crate) fn fast_dd_add(a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
+        let s = DoubleDouble::from_exact_add(a.hi, b.hi);
+        DoubleDouble::new((a.lo + b.lo) + s.lo, s.hi)
+    }
+
     #[inline]
     pub(crate) fn quick_dd_add(a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
         let DoubleDouble { hi: sh, lo: sl } = DoubleDouble::from_full_exact_add(a.hi, b.hi);
@@ -853,19 +861,6 @@ impl DoubleDouble {
             c,
             |_, top| top,
             |p, ci| DoubleDouble::quick_mul_add_fma(x, p, ci),
-        )
-    }
-
-    /// As [DoubleDouble::horner_pairs] with [DoubleDouble::quick_mul_add]`(p, x, c[i])`.
-    #[inline(never)]
-    pub(crate) fn horner_pairs_quick_px<const K: usize>(
-        x: DoubleDouble,
-        c: [&[(u64, u64)]; K],
-    ) -> [DoubleDouble; K] {
-        DoubleDouble::horner_core(
-            c,
-            |_, top| top,
-            |p, ci| DoubleDouble::quick_mul_add(p, x, ci),
         )
     }
 

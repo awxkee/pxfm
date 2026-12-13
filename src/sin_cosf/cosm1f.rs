@@ -36,12 +36,20 @@ use crate::sin_cosf::sincosf_eval::sincosf_eval;
 pub fn f_cosm1f(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let x = f32::from_bits(x_abs);
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x3fa55555554ed21a),
+        f64::from_bits(0xbf56c16b981a61d0),
+        f64::from_bits(0x3ef9fc205e761f45),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         let xd = x as f64;
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             // Taylor expansion for small cos(x) - 1 ~ -x^2/2 + x^4/24 + O(x^6)
             let x_sqr = xd * xd;
             const R: f64 = 1. / 2.;
@@ -60,14 +68,15 @@ pub fn f_cosm1f(x: f32) -> f32 {
         let p = f_polyeval4(
             x2,
             f64::from_bits(0xbfe0000000000000),
-            f64::from_bits(0x3fa55555554ed21a),
-            f64::from_bits(0xbf56c16b981a61d0),
-            f64::from_bits(0x3ef9fc205e761f45),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
         );
         return (p * x2) as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 

@@ -31,7 +31,7 @@ use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 
 /// gamma(c + t) = c0 + t * (c1 + t * (c2 + ... )), c = 1 + i/16, |t| <= 1/32
 /// layout: [c0.hi, c0.lo, c1.hi, c1.lo, c2.hi, c2.lo, c3, ..., c11]
-pub(crate) static TGAMMA_POLY: [[u64; 15]; 177] = [
+pub(crate) static TGAMMA_POLY: crate::common::Al16<[[u64; 15]; 177]> = crate::common::Al16([
     [
         0x3ff0000000000000,
         0x0000000000000000,
@@ -3041,11 +3041,11 @@ pub(crate) static TGAMMA_POLY: [[u64; 15]; 177] = [
         0x410185dd297e02cf,
         0x40e15befeedefb74,
     ],
-];
+]);
 
 /// sin(pi*(c + t))/(pi*(c + t)) = c0 + t * (c1 + ... ), c = i/32, |t| <= 1/64
 /// layout: [c0.hi, c0.lo, c1.hi, c1.lo, c2.hi, c2.lo, c3, ..., c11]
-pub(crate) static TGAMMA_SINC: [[u64; 15]; 17] = [
+pub(crate) static TGAMMA_SINC: crate::common::Al16<[[u64; 15]; 17]> = crate::common::Al16([
     [
         0x3ff0000000000000,
         0x0000000000000000,
@@ -3335,7 +3335,7 @@ pub(crate) static TGAMMA_SINC: [[u64; 15]; 17] = [
         0xbf33dafb15ec672b,
         0x3f43dafb15ec672b,
     ],
-];
+]);
 
 /// B(2n)/(2n*(2n-1)), n = 1..=18
 pub(crate) static TGAMMA_STIRLING: [DyadicFloat128; 18] = [

@@ -63,11 +63,10 @@ pub(crate) static ASINF_SQRT: [u64; 12] = [
 
 #[inline(always)]
 pub(crate) fn poly12<Q: Fn(f64, f64, f64) -> f64>(z: f64, c: &'static [u64; 12], fma: &Q) -> f64 {
-    // On aarch64 the coefficients are read through black_box so that they are
+    // On aarch64 the coefficients are read through opaque_ref so that they are
     // loaded from memory (ldp, two at a time): otherwise each one is built from
     // four mov/movk and an fmov.
-    #[cfg(target_arch = "aarch64")]
-    let c = std::hint::black_box(c);
+    let c = crate::common::opaque_ref(c);
     let z2 = z * z;
     let z4 = z2 * z2;
     let mut c0 = fma(z, f64::from_bits(c[1]), f64::from_bits(c[0]));

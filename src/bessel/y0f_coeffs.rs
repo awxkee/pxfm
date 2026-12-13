@@ -95,7 +95,7 @@ for z in y0_zeros:
 print("];")
 ```
 **/
-pub(crate) static Y0_ZEROS: [(u64, u64); 48] = [
+pub(crate) static Y0_ZEROS: crate::common::Al16<[(u64, u64); 48]> = crate::common::Al16([
     (0x0, 0x0), // not really used, just a stab to avoid messing with indices
     (0xbc8bd1e50d219bfd, 0x400193bed4dff243),
     (0xbc9f06ae7804384e, 0x400fa9534d98569c),
@@ -144,7 +144,7 @@ pub(crate) static Y0_ZEROS: [(u64, u64); 48] = [
     (0x3cf5d0de43102daa, 0x4051ddd2b7398636),
     (0xbce8a4f19e47d0be, 0x405242cca44048f8),
     (0x3ceb379dbe48b8f5, 0x4052a6e6306f1d08),
-];
+]);
 
 /**
 Zeros and extremums solved values for Y0
@@ -292,7 +292,7 @@ for i in range(0, len(intervals)):
 print("];")
 ```
 **/
-pub(crate) static Y0F_COEFFS: [[u64; 18]; 47] = [
+pub(crate) static Y0F_COEFFS: crate::common::Al16<[[u64; 18]; 47]> = crate::common::Al16([
     [
         0x3fe0aa48442f014b,
         0xbc009e915c2e5f95,
@@ -1233,4 +1233,4 @@ pub(crate) static Y0F_COEFFS: [[u64; 18]; 47] = [
         0xbcf362be01af446b,
         0x3c82edb1a6e2242c,
     ],
-];
+]);

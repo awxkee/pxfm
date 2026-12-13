@@ -67,7 +67,7 @@ fn powm1f_log2_fast(x: f64) -> f64 {
     // we approximates log2(t) by -log2(r) + log2(r*t)
     let p = crate::compound::compoundf::log2p1_polyeval_1(z);
     // p approximates log2(r*t) with rel. error < 2^-49.642, and |p| < 2^-5.459
-    e as f64 + (f64::from_bits(LOG2P1_COMPOUNDF_LOG2_INV[i as usize].1) + p)
+    e as f64 + (f64::from_bits(LOG2P1_COMPOUNDF_LOG2_INV.0[i as usize].1) + p)
 }
 
 /// The fast path has relative error below 1.5 * 2^-41 (see
@@ -185,7 +185,7 @@ pub(crate) fn powm1_exp2m1_fast(t: f64) -> f64 {
     r -= f64::from_bits(COMPOUNDF_EXP2_T[i as usize]); // exact
     // now |r| <= 2^-6
     // 2^t = 2^k * exp2_U[i][0] * 2^r
-    let mut s = f64::from_bits(COMPOUNDF_EXP2_U[i as usize].1);
+    let mut s = f64::from_bits(COMPOUNDF_EXP2_U.0[i as usize].1);
     let su = (k as i64).wrapping_shl(52);
     s = f64::from_bits(s.to_bits().wrapping_add(su as u64));
     let q_poly = compoundf_expf_poly(r);

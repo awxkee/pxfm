@@ -38,22 +38,31 @@ use crate::sin_cosf::sincosf_eval::{cospif_eval, sinpif_eval2};
 fn sinpif_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0xc014abbce625be53),
+        f64::from_bits(0x400921fb54442d18),
+        f64::from_bits(0xc014abbce625bbf2),
+        f64::from_bits(0x400466bc675e116a),
+        f64::from_bits(0xbfe32d2c0b62d41c),
+        f64::from_bits(0x3fb501ec4497cb7d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= 1/16
     if x_abs <= 0x3d80_0000u32 {
         // |x| < 0.0000009546391
         if x_abs < 0x3580_2126u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return x;
             }
-            const PI: f64 = f64::from_bits(0x400921fb54442d18);
-            const MPI_E3_OVER_6: f64 = f64::from_bits(0xc014abbce625be53);
 
             // Small values approximated with Taylor poly
             // x = pi * x - pi^3*x^3/6
             let x2 = xd * xd;
-            let p = f_fmla(x2, MPI_E3_OVER_6, PI);
+            let p = f_fmla(x2, opq_k[0], opq_k[1]);
             return (xd * p) as f32;
         }
 
@@ -67,19 +76,13 @@ fn sinpif_gen_impl(x: f32) -> f32 {
 
         See ./notes/sinpif.sollya
          */
-        let p = f_polyeval5(
-            xsqr,
-            f64::from_bits(0x400921fb54442d18),
-            f64::from_bits(0xc014abbce625bbf2),
-            f64::from_bits(0x400466bc675e116a),
-            f64::from_bits(0xbfe32d2c0b62d41c),
-            f64::from_bits(0x3fb501ec4497cb7d),
-        );
+        let p = f_polyeval5(xsqr, opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5]);
         return (xd * p) as f32;
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
     if x_abs >= 0x4b00_0000u32 || is_integerf(x) {
+        crate::common::cold_path();
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
@@ -107,22 +110,31 @@ fn sinpif_gen_impl(x: f32) -> f32 {
 unsafe fn sinpif_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0xc014abbce625be53),
+        f64::from_bits(0x400921fb54442d18),
+        f64::from_bits(0xc014abbce625bbf2),
+        f64::from_bits(0x400466bc675e116a),
+        f64::from_bits(0xbfe32d2c0b62d41c),
+        f64::from_bits(0x3fb501ec4497cb7d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= 1/16
     if x_abs <= 0x3d80_0000u32 {
         // |x| < 0.0000009546391
         if x_abs < 0x3580_2126u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return x;
             }
-            const PI: f64 = f64::from_bits(0x400921fb54442d18);
-            const MPI_E3_OVER_6: f64 = f64::from_bits(0xc014abbce625be53);
 
             // Small values approximated with Taylor poly
             // x = pi * x - pi^3*x^3/6
             let x2 = xd * xd;
-            let p = f64::mul_add(x2, MPI_E3_OVER_6, PI);
+            let p = f64::mul_add(x2, opq_k[0], opq_k[1]);
             return (xd * p) as f32;
         }
 
@@ -137,19 +149,13 @@ unsafe fn sinpif_fma_impl(x: f32) -> f32 {
         See ./notes/sinpif.sollya
          */
         use crate::polyeval::d_polyeval5;
-        let p = d_polyeval5(
-            xsqr,
-            f64::from_bits(0x400921fb54442d18),
-            f64::from_bits(0xc014abbce625bbf2),
-            f64::from_bits(0x400466bc675e116a),
-            f64::from_bits(0xbfe32d2c0b62d41c),
-            f64::from_bits(0x3fb501ec4497cb7d),
-        );
+        let p = d_polyeval5(xsqr, opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5]);
         return (xd * p) as f32;
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
     if x_abs >= 0x4b00_0000u32 || x.round_ties_even() == x {
+        crate::common::cold_path();
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
@@ -201,6 +207,16 @@ pub fn f_sinpif(x: f32) -> f32 {
 pub(crate) fn fast_sinpif(x: f32) -> f64 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0xc014abbce625be53),
+        f64::from_bits(0x400921fb54442d18),
+        f64::from_bits(0xc014abbce625bbf2),
+        f64::from_bits(0x400466bc675e116a),
+        f64::from_bits(0xbfe32d2c0b62d41c),
+        f64::from_bits(0x3fb501ec4497cb7d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= 1/16
     if x_abs <= 0x3d80_0000u32 {
@@ -210,13 +226,11 @@ pub(crate) fn fast_sinpif(x: f32) -> f64 {
                 // For signed zeros.
                 return x as f64;
             }
-            const PI: f64 = f64::from_bits(0x400921fb54442d18);
-            const MPI_E3_OVER_6: f64 = f64::from_bits(0xc014abbce625be53);
 
             // Small values approximated with Taylor poly
             // x = pi * x - pi^3*x^3/6
             let x2 = xd * xd;
-            let p = f_fmla(x2, MPI_E3_OVER_6, PI);
+            let p = f_fmla(x2, opq_k[0], opq_k[1]);
             return xd * p;
         }
 
@@ -230,14 +244,7 @@ pub(crate) fn fast_sinpif(x: f32) -> f64 {
 
         See ./notes/sinpif.sollya
          */
-        let p = f_polyeval5(
-            xsqr,
-            f64::from_bits(0x400921fb54442d18),
-            f64::from_bits(0xc014abbce625bbf2),
-            f64::from_bits(0x400466bc675e116a),
-            f64::from_bits(0xbfe32d2c0b62d41c),
-            f64::from_bits(0x3fb501ec4497cb7d),
-        );
+        let p = f_polyeval5(xsqr, opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5]);
         return xd * p;
     }
 

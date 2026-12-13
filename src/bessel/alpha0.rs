@@ -236,39 +236,31 @@ print(alpha_series)
 **/
 #[inline]
 pub(crate) fn bessel_0_asympt_alpha_fast(recip: DoubleDouble) -> DoubleDouble {
-    const C: [u64; 12] = [
-        0x3fc0000000000000,
-        0xbfb0aaaaaaaaaaab,
-        0x3fcad33333333333,
-        0xbffa358492492492,
-        0x403779a1f8e38e39,
-        0xc080bd1fc8b1745d,
-        0x40d16b51e66c789e,
-        0xc128ecc3af33ab37,
-        0x418779dae2b8512f,
-        0xc1ec296336955c7f,
-        0x4254f5ee683b6432,
-        0xc2c2f51eced6693f,
-    ];
-
     // Doing (1/x)*(1/x) instead (1/(x*x)) to avoid spurious overflow/underflow
     let x2 = DoubleDouble::quick_mult(recip, recip);
+    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
+        f64::from_bits(0xbffa358492492492),
+        f64::from_bits(0x403779a1f8e38e39),
+        f64::from_bits(0xc080bd1fc8b1745d),
+        f64::from_bits(0x40d16b51e66c789e),
+        f64::from_bits(0xc128ecc3af33ab37),
+        f64::from_bits(0x418779dae2b8512f),
+        f64::from_bits(0xc1ec296336955c7f),
+        f64::from_bits(0x4254f5ee683b6432),
+        f64::from_bits(0xc2c2f51eced6693f),
+        f64::from_bits(0x3fcad33333333333),
+        f64::from_bits(0xbfb0aaaaaaaaaaab),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let p = f_polyeval9(
-        x2.hi,
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
-        f64::from_bits(C[10]),
-        f64::from_bits(C[11]),
+        x2.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+        opq_k[8],
     );
 
-    let mut z = DoubleDouble::mul_f64_add_f64(x2, p, f64::from_bits(C[2]));
-    z = DoubleDouble::mul_add_f64(x2, z, f64::from_bits(C[1]));
-    z = DoubleDouble::mul_add_f64(x2, z, f64::from_bits(C[0]));
+    let mut z = DoubleDouble::mul_f64_add_f64(x2, p, opq_k[9]);
+    z = DoubleDouble::mul_add_f64(x2, z, opq_k[10]);
+    z = DoubleDouble::mul_add_f64(x2, z, 0.125);
     DoubleDouble::quick_mult(z, recip)
 }

@@ -34,11 +34,20 @@ use crate::tangent::evalf::{is_f32_rounding_unsafe, odd_exception, tanf_eval};
 fn tanf_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3fd555555553d022),
+        f64::from_bits(0x3fc111111ce442c1),
+        f64::from_bits(0x3faba180a6bbdecd),
+        f64::from_bits(0x3f969c0a88a0b71f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < pi/32
     if x_abs <= 0x3dc9_0fdbu32 {
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             if x_abs == 0 {
                 return x;
             }
@@ -84,10 +93,10 @@ fn tanf_gen_impl(x: f32) -> f32 {
         let p = f_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3fd555555553d022),
-            f64::from_bits(0x3fc111111ce442c1),
-            f64::from_bits(0x3faba180a6bbdecd),
-            f64::from_bits(0x3f969c0a88a0b71f),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return (xd * p) as f32;
     }
@@ -98,6 +107,7 @@ fn tanf_gen_impl(x: f32) -> f32 {
     // - rs.tan_y = tan(pi/32 * y)          -> tangent of the remainder
     // - rs.tan_k = tan(pi/32 * k)          -> tan of the main angle multiple
     let Some(rs) = tanf_eval(xd, x_abs) else {
+        crate::common::cold_path();
         return x + f32::NAN;
     };
 
@@ -172,11 +182,20 @@ use TANF_EXCEPTIONS_NO_FMA as TANF_EXCEPTIONS;
 unsafe fn tanf_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3fd555555553d022),
+        f64::from_bits(0x3fc111111ce442c1),
+        f64::from_bits(0x3faba180a6bbdecd),
+        f64::from_bits(0x3f969c0a88a0b71f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < pi/32
     if x_abs <= 0x3dc9_0fdbu32 {
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             if x_abs == 0 {
                 return x;
             }
@@ -203,10 +222,10 @@ unsafe fn tanf_fma_impl(x: f32) -> f32 {
         let p = d_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3fd555555553d022),
-            f64::from_bits(0x3fc111111ce442c1),
-            f64::from_bits(0x3faba180a6bbdecd),
-            f64::from_bits(0x3f969c0a88a0b71f),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return (xd * p) as f32;
     }
@@ -218,6 +237,7 @@ unsafe fn tanf_fma_impl(x: f32) -> f32 {
     // - rs.tan_k = tan(pi/32 * k)          -> tan of the main angle multiple
     use crate::tangent::evalf::tanf_eval_fma;
     let Some(rs) = tanf_eval_fma(xd, x_abs) else {
+        crate::common::cold_path();
         return x + f32::NAN;
     };
 

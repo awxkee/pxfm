@@ -27,6 +27,7 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::common::f_fmla;
+use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 
 #[inline]
@@ -77,27 +78,52 @@ fn poly_exp_f128(x: DyadicFloat128) -> DyadicFloat128 {
     DyadicFloat128::horner(x, &COEFFS_128[..8])
 }
 
+/// exp(x) for finite |x| < 746, with a relative error below 2^-121 (2^-122.97 at worst
+/// against MPFR on the 1.1M CORE-MATH hard cases of exp plus 3M random inputs). The
+/// hardest case for binary64 exp, x = -0x1.12d31a20fb38bp+5, lies 2^-59.25 ulp
+/// (2^-112.2 relative) from a rounding boundary, so rounding this once to double is
+/// correct everywhere.
 #[cold]
 #[inline(never)]
 pub(crate) fn rational128_exp(x: f64) -> DyadicFloat128 {
-    const LOG2_E: f64 = f64::from_bits(0x3ff71547652b82fe);
-    let tmp = f_fmla(x, LOG2_E, f64::from_bits(0x4148000000040000));
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3ff71547652b82fe),
+        f64::from_bits(0xbf262e42ff000000),
+        f64::from_bits(0x3d0718432a000000),
+        f64::from_bits(0x3b0b0e2633fe0685),
+        f64::from_bits(0xb7a5e81e6864ce53),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let tmp = f_fmla(x, opq_k[0], f64::from_bits(0x4148000000040000));
     let k = (tmp.to_bits() >> 19) as i32;
     let kd = k as f64;
 
-    let idx1: usize = ((k >> 6) & 0x3f) as usize;
-    let idx2 = (k & 0x3f) as usize;
+    // -log(2)/4096 = HI + MID + LO + LL, |remainder| < 2^-188.
 
-    const MLOG_2_EXP2_M12_HI: f64 = f64::from_bits(0xbf262e42ff000000);
-    const MLOG_2_EXP2_M12_MID_30: f64 = f64::from_bits(0x3d0718432a000000);
-    const MLOG_2_EXP2_M12_LO: f64 = f64::from_bits(0x3b0b0e2633fe0685);
-
-    let t1 = f_fmla(kd, MLOG_2_EXP2_M12_HI, x); // exact
-    let t2 = kd * MLOG_2_EXP2_M12_MID_30; // exact
-    let t3 = kd * MLOG_2_EXP2_M12_LO; // Error < 2^-133
+    // |k| < 2^23: HI has 29 significant bits and MID 28, so both products are exact,
+    // and so is x + k*HI. k*LO is not (it reaches 2^-56 with an ulp of 2^-108 for
+    // |x| ~ 700), so it is kept as an exact double-double, and LL adds the next
+    // 53 bits of log(2)/4096: dx is then accurate to about 2^-140.
+    let t1 = f_fmla(kd, opq_k[1], x); // exact
+    let t2 = kd * opq_k[2]; // exact
+    let t3 = DoubleDouble::from_exact_mult(kd, opq_k[3]); // exact
+    let t4 = f_fmla(kd, opq_k[4], t3.lo); // |t4| < 2^-108, error < 2^-160
 
     let dx = DyadicFloat128::new_from_f64(t1)
-        + (DyadicFloat128::new_from_f64(t2) + DyadicFloat128::new_from_f64(t3));
+        + (DyadicFloat128::new_from_f64(t2)
+            + (DyadicFloat128::new_from_f64(t3.hi) + DyadicFloat128::new_from_f64(t4)));
+
+    exp128_scaled(k, dx)
+}
+
+/// 2^(k/4096) * e^dx for |dx| <= log(2)/8192 (and slightly above).
+#[inline(always)]
+fn exp128_scaled(k: i32, dx: DyadicFloat128) -> DyadicFloat128 {
+    let idx1: usize = ((k >> 6) & 0x3f) as usize;
+    let idx2 = (k & 0x3f) as usize;
+    let kd = k as f64;
 
     let exp_mid1 = DyadicFloat128::new_from_f64(f64::from_bits(TD_EXP2_MID1[idx1].2))
         + (DyadicFloat128::new_from_f64(f64::from_bits(TD_EXP2_MID1[idx1].1))
@@ -116,6 +142,27 @@ pub(crate) fn rational128_exp(x: f64) -> DyadicFloat128 {
     r.exponent += (kd as i64 >> 12) as i16;
 
     r
+}
+
+/// ln(2) rounded to 128 bits.
+const LN2_128: DyadicFloat128 = DyadicFloat128 {
+    sign: DyadicSign::Pos,
+    exponent: -128,
+    mantissa: 0xb172_17f7_d1cf_79ab_c9e3_b398_03f2_f6af_u128,
+};
+
+/// 2^x for finite |x| < 1100, with a relative error below 2^-121: k = round(4096x),
+/// dx = x - k/4096 is exact, and dx*ln(2) is rounded once (2^-127 relative, 2^-140
+/// absolute). The hardest case for binary64 exp2 lies 2^-60.54 ulp from a rounding
+/// boundary.
+#[cold]
+#[inline(never)]
+pub(crate) fn rational128_exp2(x: f64) -> DyadicFloat128 {
+    const SHIFT: f64 = f64::from_bits(0x4338000000000000);
+    let kd = (x * 4096.0 + SHIFT) - SHIFT;
+    let dx = x - kd * f64::from_bits(0x3f30000000000000);
+    let r = DyadicFloat128::new_from_f64(dx) * LN2_128;
+    exp128_scaled(kd as i32, r)
 }
 
 // Lookup table for 2^(k * 2^-6) with k = 0..63.
@@ -273,6 +320,44 @@ static TD_EXP2_MID2: [(u64, u64, u64); 64] = [
     (0xb8f0d40cee4b81af, 0x3c94a47a505b3a47, 0x3ff02b338c811703),
     (0x3926ae7d36d7c1f7, 0x3c9e47120223467f, 0x3ff02be6e199c811),
 ];
+
+/// ln(10) rounded to 128 bits.
+const LN10_128: DyadicFloat128 = DyadicFloat128 {
+    sign: DyadicSign::Pos,
+    exponent: -126,
+    mantissa: 0x935d_8ddd_aaa8_ac16_ea56_d62b_82d3_0a29_u128,
+};
+
+/// 10^x for finite |x| < 330, with a relative error below 2^-121: k = round(4096 x
+/// log2(10)), dx = x - k*log10(2)/4096 to within 2^-140 as for `rational128_exp`, and
+/// 10^x = 2^(k/4096) * e^(dx*ln(10)). The hardest case for binary64 exp10 lies
+/// 2^-61.57 ulp from a rounding boundary.
+#[cold]
+#[inline(never)]
+pub(crate) fn rational128_exp10(x: f64) -> DyadicFloat128 {
+    const SHIFT: f64 = f64::from_bits(0x4338000000000000);
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x40ca934f0979a371),
+        f64::from_bits(0xbf13441350800000),
+        f64::from_bits(0xbd1f79fef3000000),
+        f64::from_bits(0xbb11f12b35816f92),
+        f64::from_bits(0xb7a7826ad30c543d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let kd = f_fmla(x, opq_k[0], SHIFT) - SHIFT;
+    // -log10(2)/4096 = HI + MID + LO + LL, |remainder| < 2^-188. |k| < 2^23, HI and MID
+    // have 30 significant bits, so x + k*HI and k*MID are exact; k*LO is kept as an
+    // exact double-double.
+    let t1 = f_fmla(kd, opq_k[1], x);
+    let t2 = kd * opq_k[2];
+    let t3 = DoubleDouble::from_exact_mult(kd, opq_k[3]);
+    let t4 = f_fmla(kd, opq_k[4], t3.lo);
+    let dx = DyadicFloat128::new_from_f64(t1)
+        + (DyadicFloat128::new_from_f64(t2)
+            + (DyadicFloat128::new_from_f64(t3.hi) + DyadicFloat128::new_from_f64(t4)));
+    exp128_scaled(kd as i32, dx * LN10_128)
+}
 
 #[cfg(test)]
 mod tests {

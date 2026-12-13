@@ -95,6 +95,7 @@ fn cotpi_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
     // cotpi(x) = 1/tanpi(x), down to the signs of its zeros and infinities.
     let ax = x.to_bits() & 0x7fff_ffff_ffff_ffff;
     if ax <= 0x3cb0000000000000 {
+        crate::common::cold_path();
         // |x| <= 2^-52
         if ax == 0 {
             return 1. / x;
@@ -102,6 +103,7 @@ fn cotpi_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
         return cotpi_tiny(x, ax, &backend);
     }
     if ax >= 0x4330000000000000 {
+        crate::common::cold_path();
         // |x| >= 2^52
         if ax >= (0x7ffu64 << 52) {
             if ax > (0x7ffu64 << 52) {
@@ -120,6 +122,7 @@ fn cotpi_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
     let y = y2 * 0.5;
 
     if y == 0.0 {
+        crate::common::cold_path();
         match k & 127 {
             0 => {
                 // x = n: cotpi(n) = sign(x) (-1)^n inf
@@ -140,7 +143,7 @@ fn cotpi_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
         }
     }
 
-    let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128[((k as u64) & 255) as usize]);
+    let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128.0[((k as u64) & 255) as usize]);
 
     // cot(a + b) = (1 - tan(a) tan(b)) / (tan(a) + tan(b))
     let tan_y = tanpi_eval_128(y, &backend);
@@ -207,7 +210,7 @@ pub(crate) fn cotpi_core(x: f64) -> DoubleDouble {
     // argument reduction
     let (y, k) = reduce_pi_64(x);
 
-    let tan_k = DoubleDouble::from_bit_pair(TANPI_K_PI_OVER_64[((k as u64) & 127) as usize]);
+    let tan_k = DoubleDouble::from_bit_pair(TANPI_K_PI_OVER_64.0[((k as u64) & 127) as usize]);
 
     // Computes tan(pi*x) through identities.
     // tan(a+b) = (tan(a) + tan(b)) / (1 - tan(a)tan(b)) = (tan(y*pi/64) + tan(k*pi/64)) / (1 - tan(y*pi/64)*tan(k*pi/64))

@@ -30,17 +30,23 @@ use crate::common::{f_fmla, f_fmlaf};
 
 #[inline(always)]
 fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
-    const PI2: f64 = f64::from_bits(0x3ff921fb54442d18);
     let t = x.to_bits();
     let e = (t >> 23) & 0xff;
     let gt = e >= 127;
     let ta = t & 0x7fffffff;
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x3ff921fb54442d18),
+        f64::from_bits(0x3fd5555560000000),
+        f64::from_bits(0x3f80fdaa22168c23),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if ta >= 0x4c700518u32 {
         // |x| >= 6.29198e+07
         if ta > 0x7f800000u32 {
             return x + x;
         } // nan
-        return f32::copysign(PI2 as f32, x); // inf or |x| >= 6.29198e+07
+        return f32::copysign(opq_k[0] as f32, x); // inf or |x| >= 6.29198e+07
     }
     if e < 127 - 13 {
         // |x| < 2^-13
@@ -52,7 +58,7 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
             let res = f_fmlaf(-x, x.abs(), x);
             return res;
         }
-        return f_fmlaf(-f64::from_bits(0x3fd5555560000000) as f32 * x, x * x, x);
+        return f_fmlaf(-opq_k[1] as f32 * x, x * x, x);
     }
     /* now |x| >= 0.00012207 */
     let z = x as f64;
@@ -71,10 +77,10 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     // atan(1/x) = (1/x) N(1/x^2) / D(1/x^2) = N'(x^2) / (x D'(x^2)), where N'
     // and D' have the coefficients of N and D in reverse order, so the same
     // evaluation with the reversed table needs no division for 1/x.
-    // On aarch64 the table is read through black_box so that it is loaded
+    // On aarch64 the table is read through opaque_ref so that it is loaded
     // from memory (ldp): otherwise each coefficient is built from four
     // mov/movk and an fmov.
-    static C: [[u64; 14]; 2] = [
+    static C: crate::common::Al16<[[u64; 14]; 2]> = crate::common::Al16([
         [
             0x3fd51eccde075d67, // CN[0]
             0x3fd51eccde075d66, // CD[0]
@@ -107,13 +113,13 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
             0x3fd51eccde075d67, // CN[0]
             0x3fd51eccde075d66, // CD[0]
         ],
-    ];
+    ]);
     // On aarch64: one table load, selected by gt, and no branch. Elsewhere a
     // branch with fixed tables, so that the coefficient loads do not wait
     // for x. Multiplying by 1 is exact.
     #[cfg(target_arch = "aarch64")]
     let r = {
-        let c = std::hint::black_box(&C[gt as usize]);
+        let c = crate::common::opaque_ref(&C.0[gt as usize]);
         let cn = |i: usize| f64::from_bits(c[2 * i]);
         let cd = |i: usize| f64::from_bits(c[2 * i + 1]);
         let mut cn0 = fma(z2, cn(1), cn(0));
@@ -159,9 +165,9 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
             (cn0 * mn) / (cd0 * md)
         };
         if gt {
-            ratio(&C[1], 1.0, z)
+            ratio(&C.0[1], 1.0, z)
         } else {
-            return ratio(&C[0], z, 1.0) as f32;
+            return ratio(&C.0[0], z, 1.0) as f32;
         }
     };
     /* for |x| < 1, (float) r is correctly rounded; the reversed evaluation
@@ -169,14 +175,13 @@ fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     all inputs, with and without FMA) */
 
     const PI_OVER2_H: f64 = f64::from_bits(0x3ff9000000000000);
-    const PI_OVER2_L: f64 = f64::from_bits(0x3f80fdaa22168c23);
     /* now r approximates atan(1/x), we use atan(x) + atan(1/x) = sign(x)*pi/2,
     where PI_OVER2_H + PI_OVER2_L approximates pi/2.
     With sign(z)*L + (-r + sign(z)*H), it fails for x=0x1.98c252p+12 and
     rounding upward.
     With sign(z)*PI - r, where PI is a double approximation of pi to nearest,
     it fails for x=0x1.ddf9f6p+0 and rounding upward. */
-    let q = (f64::copysign(PI_OVER2_L, z) - r) + f64::copysign(PI_OVER2_H, z);
+    let q = (f64::copysign(opq_k[2], z) - r) + f64::copysign(PI_OVER2_H, z);
     #[cfg(target_arch = "aarch64")]
     let q = if gt { q } else { r };
     q as f32

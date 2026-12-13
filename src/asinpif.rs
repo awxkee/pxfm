@@ -28,7 +28,7 @@
  */
 use crate::common::f_fmla;
 
-pub(crate) static ASINCOSF_PI_TABLE: [[u64; 8]; 16] = [
+pub(crate) static ASINCOSF_PI_TABLE: crate::common::Al16<[[u64; 8]; 16]> = crate::common::Al16([
     [
         0x3fd45f306dc9c882,
         0x3fab2995e7b7dc2f,
@@ -189,7 +189,7 @@ pub(crate) static ASINCOSF_PI_TABLE: [[u64; 8]; 16] = [
         0x3f407d31060838bf,
         0xbf0c96f33a283115,
     ],
-];
+]);
 
 #[inline(always)]
 fn asinpif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
@@ -216,7 +216,7 @@ fn asinpif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     }
     let z2 = z * z;
     let z4 = z2 * z2;
-    let c = ASINCOSF_PI_TABLE[i as usize & 15];
+    let c = ASINCOSF_PI_TABLE.0[i as usize & 15];
     if i == 0 {
         // |x| < 2^-4
         let mut c0 = fma(z2, f64::from_bits(c[1]), f64::from_bits(c[0]));

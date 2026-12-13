@@ -70,16 +70,16 @@ const FIT_COT: f64 = f64::from_bits(0x3c10000000000000); // 2^-62
 pub(crate) fn digamma_row(x: f64) -> (&'static [u64; 15], f64, f64) {
     if x < 4. {
         let i = (x * 16. - 15.5) as usize;
-        (&DIGAMMA_POLY[i], x - (1. + i as f64 * 0.0625), FIT_1)
+        (&DIGAMMA_POLY.0[i], x - (1. + i as f64 * 0.0625), FIT_1)
     } else if x < 8. {
         let i = (x * 4. - 15.5) as usize;
-        (&DIGAMMA_POLY[49 + i], x - (4. + i as f64 * 0.25), FIT_4)
+        (&DIGAMMA_POLY.0[49 + i], x - (4. + i as f64 * 0.25), FIT_4)
     } else if x < 16. {
         let i = (x * 2. - 15.5) as usize;
-        (&DIGAMMA_POLY[65 + i], x - (8. + i as f64 * 0.5), FIT_8)
+        (&DIGAMMA_POLY.0[65 + i], x - (8. + i as f64 * 0.5), FIT_8)
     } else {
         let i = (x - 15.5) as usize;
-        (&DIGAMMA_POLY[81 + i], x - (16. + i as f64), FIT_16)
+        (&DIGAMMA_POLY.0[81 + i], x - (16. + i as f64), FIT_16)
     }
 }
 
@@ -88,16 +88,16 @@ pub(crate) fn digamma_row(x: f64) -> (&'static [u64; 15], f64, f64) {
 pub(crate) fn digamma_row_1p(a: f64) -> (&'static [u64; 15], f64, f64) {
     if a < 3. {
         let i = (a * 16. + 0.5) as usize;
-        (&DIGAMMA_POLY[i], a - i as f64 * 0.0625, FIT_1)
+        (&DIGAMMA_POLY.0[i], a - i as f64 * 0.0625, FIT_1)
     } else if a < 7. {
         let i = (a * 4. - 11.5) as usize;
-        (&DIGAMMA_POLY[49 + i], a - (3. + i as f64 * 0.25), FIT_4)
+        (&DIGAMMA_POLY.0[49 + i], a - (3. + i as f64 * 0.25), FIT_4)
     } else if a < 15. {
         let i = (a * 2. - 13.5) as usize;
-        (&DIGAMMA_POLY[65 + i], a - (7. + i as f64 * 0.5), FIT_8)
+        (&DIGAMMA_POLY.0[65 + i], a - (7. + i as f64 * 0.5), FIT_8)
     } else {
         let i = (a - 14.5) as usize;
-        (&DIGAMMA_POLY[81 + i], a - (15. + i as f64), FIT_16)
+        (&DIGAMMA_POLY.0[81 + i], a - (15. + i as f64), FIT_16)
     }
 }
 
@@ -114,20 +114,26 @@ fn digamma_asymptotic(x: f64, half: f64) -> (DoubleDouble, f64) {
     let yl = dd_fmla(-x, yh, 1.) * yh;
     let y2h = yh * yh;
     let y2l = f_fmla(yh + yh, yl, dd_fmla(yh, yh, -y2h));
-    // y^2 / 12
-    const C12_HI: f64 = f64::from_bits(0x3fb5555555555555);
-    const C12_LO: f64 = f64::from_bits(0x3c55555555555555);
-    let ch = y2h * C12_HI;
-    let cl = f_fmla(y2l, C12_HI, f_fmla(y2h, C12_LO, dd_fmla(y2h, C12_HI, -ch)));
-    // B(2n)/(2n), n = 2..=6
-    let tail = f_polyeval5(
-        y2h,
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0x3fb5555555555555),
+        f64::from_bits(0x3c55555555555555),
         f64::from_bits(0x3f81111111111111),
         f64::from_bits(0xbf70410410410410),
         f64::from_bits(0x3f71111111111111),
         f64::from_bits(0xbf7f07c1f07c1f08),
         f64::from_bits(0x3f95995995995996),
-    ) * (y2h * y2h);
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    // y^2 / 12
+    let ch = y2h * opq_k[0];
+    let cl = f_fmla(
+        y2l,
+        opq_k[0],
+        f_fmla(y2h, opq_k[1], dd_fmla(y2h, opq_k[0], -ch)),
+    );
+    // B(2n)/(2n), n = 2..=6
+    let tail = f_polyeval5(y2h, opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6]) * (y2h * y2h);
     // log(x) > 3.4, so every addend is below the running sum
     let s1 = DoubleDouble::from_exact_add(d_log.hi, yh * half);
     let s2 = DoubleDouble::from_exact_sub(s1.hi, ch);
@@ -184,7 +190,7 @@ fn digamma_fast(x: f64) -> (DoubleDouble, f64) {
         // digamma(x) = digamma(1 + x) - 1/x
         let i = (x * 16. + 0.5) as usize;
         let t = x - i as f64 * 0.0625;
-        let c = &DIGAMMA_POLY[i];
+        let c = &DIGAMMA_POLY.0[i];
         let p = lgamma_poly(t, c);
         let yh = 1. / x;
         let yl = dd_fmla(-x, yh, 1.) * yh;
@@ -205,7 +211,7 @@ fn digamma_fast(x: f64) -> (DoubleDouble, f64) {
     };
     let j = (f * 32. + 0.5) as usize;
     let tc = f - j as f64 * 0.03125;
-    let cc = &DIGAMMA_COT[j];
+    let cc = &DIGAMMA_COT.0[j];
     let h = lgamma_poly(tc, cc);
     let yh = 1. / f;
     let yl = dd_fmla(-f, yh, 1.) * yh;

@@ -42,18 +42,27 @@ fn atanpi_small(x: f64) -> f64 {
     if x == 0. {
         return x;
     }
-    if x.abs() == f64::from_bits(0x0015cba89af1f855) {
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x0015cba89af1f855),
+        f64::from_bits(0x0006f00f7cd3a40b),
+        f64::from_bits(0x8006f00f7cd3a40b),
+        f64::from_bits(0x3fd45f306dc9c883),
+        f64::from_bits(0xbc76b01ec5417056),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    if x.abs() == opq_k[0] {
         return if x > 0. {
             f_fmla(
                 f64::from_bits(0x9a70000000000000),
                 f64::from_bits(0x1a70000000000000),
-                f64::from_bits(0x0006f00f7cd3a40b),
+                opq_k[1],
             )
         } else {
             f_fmla(
                 f64::from_bits(0x1a70000000000000),
                 f64::from_bits(0x1a70000000000000),
-                f64::from_bits(0x8006f00f7cd3a40b),
+                opq_k[2],
             )
         };
     }
@@ -80,19 +89,15 @@ fn atanpi_small(x: f64) -> f64 {
             };
         }
     }
-    let h = x * ONE_OVER_PI_DD.hi;
+    let h = x * opq_k[3];
     /* Assuming h = x*ONE_OVER_PI_DD.hi - e, the correction term is
     e + x * ONE_OVER_PIL, but we need to scale values to avoid underflow. */
     let mut corr = dd_fmla(
         x * f64::from_bits(0x4690000000000000),
-        ONE_OVER_PI_DD.hi,
+        opq_k[3],
         -h * f64::from_bits(0x4690000000000000),
     );
-    corr = dd_fmla(
-        x * f64::from_bits(0x4690000000000000),
-        ONE_OVER_PI_DD.lo,
-        corr,
-    );
+    corr = dd_fmla(x * f64::from_bits(0x4690000000000000), opq_k[4], corr);
     // now return h + corr * 2^-106
 
     dyad_fmla(corr, f64::from_bits(0x3950000000000000), h)
@@ -104,18 +109,27 @@ unsafe fn atanpi_small_fma(x: f64) -> f64 {
     if x == 0. {
         return x;
     }
-    if x.abs() == f64::from_bits(0x0015cba89af1f855) {
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x0015cba89af1f855),
+        f64::from_bits(0x0006f00f7cd3a40b),
+        f64::from_bits(0x8006f00f7cd3a40b),
+        f64::from_bits(0x3fd45f306dc9c883),
+        f64::from_bits(0xbc76b01ec5417056),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    if x.abs() == opq_k[0] {
         return if x > 0. {
             f64::mul_add(
                 f64::from_bits(0x9a70000000000000),
                 f64::from_bits(0x1a70000000000000),
-                f64::from_bits(0x0006f00f7cd3a40b),
+                opq_k[1],
             )
         } else {
             f64::mul_add(
                 f64::from_bits(0x1a70000000000000),
                 f64::from_bits(0x1a70000000000000),
-                f64::from_bits(0x8006f00f7cd3a40b),
+                opq_k[2],
             )
         };
     }
@@ -142,19 +156,15 @@ unsafe fn atanpi_small_fma(x: f64) -> f64 {
             };
         }
     }
-    let h = x * ONE_OVER_PI_DD.hi;
+    let h = x * opq_k[3];
     /* Assuming h = x*ONE_OVER_PI_DD.hi - e, the correction term is
     e + x * ONE_OVER_PIL, but we need to scale values to avoid underflow. */
     let mut corr = f64::mul_add(
         x * f64::from_bits(0x4690000000000000),
-        ONE_OVER_PI_DD.hi,
+        opq_k[3],
         -h * f64::from_bits(0x4690000000000000),
     );
-    corr = f64::mul_add(
-        x * f64::from_bits(0x4690000000000000),
-        ONE_OVER_PI_DD.lo,
-        corr,
-    );
+    corr = f64::mul_add(x * f64::from_bits(0x4690000000000000), opq_k[4], corr);
     // now return h + corr * 2^-106
 
     f64::mul_add(corr, f64::from_bits(0x3950000000000000), h)
@@ -208,18 +218,24 @@ fn as_atanpi_refine2(x: f64, a: f64) -> f64 {
         (0x3fc999999999999a, 0xbc6999999999bcb8),
         (0xbfc2492492492492, 0xbc6249242093c016),
     ];
-    const CL: [u64; 4] = [
-        0x3fbc71c71c71c71c,
-        0xbfb745d1745d1265,
-        0x3fb3b13b115bcbc4,
-        0xbfb1107c41ad3253,
-    ];
-    let phi = ((a.abs()) * f64::from_bits(0x40545f306dc9c883) + 256.5).to_bits();
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
+        f64::from_bits(0x40545f306dc9c883),
+        f64::from_bits(0xbfb745d1745d1265),
+        f64::from_bits(0x3fbc71c71c71c71c),
+        f64::from_bits(0xbfb1107c41ad3253),
+        f64::from_bits(0x3fb3b13b115bcbc4),
+        f64::from_bits(0x3f8921fb54442d00),
+        f64::from_bits(0x3c88469898cc5180),
+        f64::from_bits(0xb97fc8f8cbb5bf80),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let phi = ((a.abs()) * opq_k[0] + 256.5).to_bits();
     let i: i64 = ((phi >> (52 - 8)) & 0xff) as i64;
     let dh: DoubleDouble = if i == 128 {
         DoubleDouble::from_quick_recip(-x)
     } else {
-        let ta = f64::copysign(f64::from_bits(ATAN_REDUCE[i as usize].0), x);
+        let ta = f64::copysign(f64::from_bits(ATAN_REDUCE.0[i as usize].0), x);
         let dzta = DoubleDouble::from_exact_mult(x, ta);
         let zmta = x - ta;
         let v = 1. + dzta.hi;
@@ -233,8 +249,8 @@ fn as_atanpi_refine2(x: f64, a: f64) -> f64 {
     let h4 = d2.hi * d2.hi;
     let h3 = DoubleDouble::quick_mult(dh, d2);
 
-    let fl0 = f_fmla(d2.hi, f64::from_bits(CL[1]), f64::from_bits(CL[0]));
-    let fl1 = f_fmla(d2.hi, f64::from_bits(CL[3]), f64::from_bits(CL[2]));
+    let fl0 = f_fmla(d2.hi, opq_k[1], opq_k[2]);
+    let fl1 = f_fmla(d2.hi, opq_k[3], opq_k[4]);
 
     let fl = d2.hi * f_fmla(h4, fl1, fl0);
     let mut f = poly_dd_3(d2, CH, fl);
@@ -247,12 +263,12 @@ fn as_atanpi_refine2(x: f64, a: f64) -> f64 {
     } else {
         let mut df = 0.;
         if i < 128 {
-            df = f64::copysign(1.0, x) * f64::from_bits(ATAN_REDUCE[i as usize].1);
+            df = f64::copysign(1.0, x) * f64::from_bits(ATAN_REDUCE.0[i as usize].1);
         }
         let id = f64::copysign(i as f64, x);
-        ah = f64::from_bits(0x3f8921fb54442d00) * id;
-        al = f64::from_bits(0x3c88469898cc5180) * id;
-        at = f64::from_bits(0xb97fc8f8cbb5bf80) * id;
+        ah = opq_k[5] * id;
+        al = opq_k[6] * id;
+        at = opq_k[7] * id;
         let v0 = DoubleDouble::add(DoubleDouble::new(at, al), DoubleDouble::new(0., df));
         let v1 = DoubleDouble::add(v0, dh);
         let v2 = DoubleDouble::add(v1, f);
@@ -283,36 +299,40 @@ fn atanpi_gen_impl<
     dd_mul: DdMul,
     atanpi_small: AtanpiSmall,
 ) -> f64 {
-    const CH: [u64; 4] = [
-        0x3ff0000000000000,
-        0xbfd555555555552b,
-        0x3fc9999999069c20,
-        0xbfc248d2c8444ac6,
-    ];
     let t = x.to_bits();
     let at: u64 = t & 0x7fff_ffff_ffff_ffff;
     let mut i = (at >> 51).wrapping_sub(2030u64);
+    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
+        f64::from_bits(0x3fbc711fd121ae80),
+        f64::from_bits(0xbfc249249176aec0),
+        f64::from_bits(0x3fc99999999998c1),
+        f64::from_bits(0xbfd5555555555555),
+        f64::from_bits(0x3c91a62633145c07),
+        f64::from_bits(0x3ff921fb54442d18),
+        f64::from_bits(0x3c88469898cc5170),
+        f64::from_bits(0x3f8921fb54442d00),
+        f64::from_bits(0xbfc248d2c8444ac6),
+        f64::from_bits(0x3fc9999999069c20),
+        f64::from_bits(0xbfd555555555552b),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if at < 0x3f7b21c475e6362au64 {
         // |x| < 0.006624
         if at < 0x3c90000000000000u64 {
+            crate::common::cold_path();
             // |x| < 2^-54
             return atanpi_small(x);
         }
         if x == 0. {
             return x;
         }
-        const CH2: [u64; 4] = [
-            0xbfd5555555555555,
-            0x3fc99999999998c1,
-            0xbfc249249176aec0,
-            0x3fbc711fd121ae80,
-        ];
         let x2 = x * x;
         let x3 = x * x2;
         let x4 = x2 * x2;
 
-        let f0 = fma(x2, f64::from_bits(CH2[3]), f64::from_bits(CH2[2]));
-        let f1 = fma(x2, f64::from_bits(CH2[1]), f64::from_bits(CH2[0]));
+        let f0 = fma(x2, opq_k[0], opq_k[1]);
+        let f1 = fma(x2, opq_k[2], opq_k[3]);
 
         let f = x3 * dd_fma(x4, f0, f1);
         // begin_atanpi
@@ -341,6 +361,7 @@ fn atanpi_gen_impl<
     if at > 0x4062ded8e34a9035u64 {
         // |x| > 0x1.2ded8e34a9035p+7, atanpi|x| > 0.49789
         if at >= 0x43445f306dc9c883u64 {
+            crate::common::cold_path();
             // |x| >= 0x1.45f306dc9c883p+53, atanpi|x| > 0.5 - 0x1p-55
             if at >= (0x7ffu64 << 52) {
                 // case Inf or NaN
@@ -353,15 +374,13 @@ fn atanpi_gen_impl<
             return f64::copysign(0.5, x) - f64::copysign(f64::from_bits(0x3c70000000000000), x);
         }
         h = -1.0 / x;
-        a = DoubleDouble::new(
-            f64::copysign(f64::from_bits(0x3c91a62633145c07), x),
-            f64::copysign(f64::from_bits(0x3ff921fb54442d18), x),
-        );
+        a = DoubleDouble::new(f64::copysign(opq_k[4], x), f64::copysign(opq_k[5], x));
     } else {
         // 0x1.b21c475e6362ap-8 <= |x| <= 0x1.2ded8e34a9035p+7
         /* we need to deal with |x| = 1 separately since in this case
         h=0 below, and the error is measured in terms of multiple of h */
         if at == 0x3ff0000000000000 {
+            crate::common::cold_path();
             // |x| = 1
             return f64::copysign(f64::from_bits(0x3fd0000000000000), x);
         }
@@ -371,24 +390,20 @@ fn atanpi_gen_impl<
         let vc = ATAN_CIRCLE[i as usize];
         i = (((vc[0] as u64).wrapping_shl(16)) + ut * (vc[1] as u64) - ut2 * (vc[2] as u64))
             >> (16 + 9);
-        let va = ATAN_REDUCE[i as usize];
+        let va = ATAN_REDUCE.0[i as usize];
         let ta = f64::copysign(1.0, x) * f64::from_bits(va.0);
         let id = f64::copysign(1.0, x) * i as f64;
         h = (x - ta) / fma(x, ta, 1.);
         a = DoubleDouble::new(
-            fma(
-                f64::copysign(1.0, x),
-                f64::from_bits(va.1),
-                f64::from_bits(0x3c88469898cc5170) * id,
-            ),
-            f64::from_bits(0x3f8921fb54442d00) * id,
+            fma(f64::copysign(1.0, x), f64::from_bits(va.1), opq_k[6] * id),
+            opq_k[7] * id,
         );
     }
     let h2 = h * h;
     let h4 = h2 * h2;
 
-    let f0 = fma(h2, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
-    let f1 = fma(h2, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
+    let f0 = fma(h2, opq_k[8], opq_k[9]);
+    let f1 = fma(h2, opq_k[10], 1.0);
 
     let f = fma(h4, f0, f1);
     a.lo = dd_fma(h, f, a.lo);

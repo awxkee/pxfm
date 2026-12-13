@@ -91,6 +91,7 @@ fn f_powi(x: f64, y: f64) -> f64 {
     if x.abs() < f64::from_bits(0x3f60_0000_0000_0000) && y.is_sign_positive() {
         let lower_exponent = get_exponent_f64(x) * n as i64;
         if lower_exponent < -968 {
+            crate::common::cold_path();
             let negative_result = x.is_sign_negative() && n % 2 != 0;
             if lower_exponent + n as i64 <= -1075 {
                 // The magnitude is strictly below half the least subnormal.
@@ -132,6 +133,7 @@ fn f_powi(x: f64, y: f64) -> f64 {
         if magnitude < f64::from_bits(0x0370_0000_0000_0000)
             || magnitude >= f64::from_bits(0x7830_0000_0000_0000)
         {
+            crate::common::cold_path();
             let sign = if x.is_sign_negative() && is_odd_exponent(y.to_bits() & i64::MAX as u64) {
                 -1.0
             } else {
@@ -323,6 +325,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     let mut x = x;
 
     if x.is_nan() || y.is_nan() {
+        crate::common::cold_path();
         let x_is_snan = x_a > 0x7ff0_0000_0000_0000 && x_a < 0x7ff8_0000_0000_0000;
         let y_is_snan = y_a > 0x7ff0_0000_0000_0000 && y_a < 0x7ff8_0000_0000_0000;
         if y_a == 0 && !x_is_snan {
@@ -338,21 +341,25 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
 
     // Exceptional exponents.
     if y == 0.0 {
+        crate::common::cold_path();
         return 1.0;
     }
 
     match y_a {
         0x3fe0_0000_0000_0000 => {
             if x == 0.0 || x_u == f64::NEG_INFINITY.to_bits() {
+                crate::common::cold_path();
                 // pow(-0, 1/2) = +0
                 // pow(-inf, 1/2) = +inf
                 return if y_sign { 1.0 / (x * x) } else { x * x };
             }
             return if y_sign {
                 if x.is_infinite() {
+                    crate::common::cold_path();
                     return 0.0;
                 }
                 if x < 0.0 {
+                    crate::common::cold_path();
                     return f64::NAN;
                 }
                 #[cfg(any(
@@ -376,6 +383,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
                     if lower == upper {
                         return lower;
                     }
+                    crate::common::cold_path();
                 }
                 pow_inverse_sqrt(x)
             } else {
@@ -394,6 +402,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
             let x_e = get_exponent_f64(x);
             // For |x| >= 2^538, x^-2 <= 2^-1076 and rounds to +0.
             if x_e > 537 {
+                crate::common::cold_path();
                 return 0.0;
             }
             // not enough precision to make 0.5 ULP for subnormals
@@ -408,6 +417,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
 
     // |y| > |1075 / log2(1 - 2^-53)|.
     if y_a > 0x43d7_4910_d52d_3052 {
+        crate::common::cold_path();
         if y_a == f64::INFINITY.to_bits() {
             if x_a == 0x3ff0_0000_0000_0000 {
                 // pow(+-1, +-Inf) = 1.0
@@ -437,11 +447,13 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     // y is finite and non-zero.
 
     if x_u == 1f64.to_bits() {
+        crate::common::cold_path();
         // pow(1, y) = 1
         return 1.0;
     }
 
     if x_a == 0 || x_a == f64::INFINITY.to_bits() {
+        crate::common::cold_path();
         let magnitude = if (x_a != 0) ^ y_sign {
             f64::INFINITY
         } else {
@@ -472,6 +484,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     }
 
     if x_sign {
+        crate::common::cold_path();
         if !is_y_integer {
             return f64::NAN;
         }
@@ -486,6 +499,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     // If t <= 0, exp(t) >= 1+t. Otherwise exp(t)-1 <= t/(1-t) < 2*t.
     // So x^y lies between the rounding midpoints 1-2^-54 and 1+2^-53.
     if y_a <= 0x3bf0_0000_0000_0000 {
+        crate::common::cold_path();
         return 1.0;
     }
 

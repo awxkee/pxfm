@@ -34,11 +34,21 @@ use crate::tangent::evalf::{is_f32_rounding_unsafe, odd_exception};
 fn cotf_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbfd5555555555555),
+        f64::from_bits(0xbfd5555555555466),
+        f64::from_bits(0xbf96c16c16fb8937),
+        f64::from_bits(0xbf6156688756cd43),
+        f64::from_bits(0xbf2bce669d7cd742),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < pi/32
     if x_abs <= 0x3dc9_0fdbu32 {
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             if x_abs == 0 {
                 return 1. / x;
             }
@@ -48,7 +58,7 @@ fn cotf_gen_impl(x: f32) -> f32 {
             let ddx = x as f64;
             let dx = 1. / ddx;
             // taylor order 3
-            return f_fmla(ddx, f64::from_bits(0xbfd5555555555555), dx) as f32;
+            return f_fmla(ddx, opq_k[0], dx) as f32;
         }
 
         let xsqr = xd * xd;
@@ -63,10 +73,10 @@ fn cotf_gen_impl(x: f32) -> f32 {
         let p = f_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbfd5555555555466),
-            f64::from_bits(0xbf96c16c16fb8937),
-            f64::from_bits(0xbf6156688756cd43),
-            f64::from_bits(0xbf2bce669d7cd742),
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
+            opq_k[4],
         );
         return (p / xd) as f32;
     }
@@ -77,6 +87,7 @@ fn cotf_gen_impl(x: f32) -> f32 {
     // - rs.tan_y = tan(pi/32 * y)          -> tangent of the remainder
     // - rs.tan_k = tan(pi/32 * k)          -> tan of the main angle multiple
     let Some(rs) = crate::tangent::evalf::tanf_eval(xd, x_abs) else {
+        crate::common::cold_path();
         return x + f32::NAN;
     };
 
@@ -100,11 +111,21 @@ unsafe fn cotf_fma_impl(x: f32) -> f32 {
     use crate::polyeval::d_polyeval5;
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbfd5555555555555),
+        f64::from_bits(0xbfd5555555555466),
+        f64::from_bits(0xbf96c16c16fb8937),
+        f64::from_bits(0xbf6156688756cd43),
+        f64::from_bits(0xbf2bce669d7cd742),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < pi/32
     if x_abs <= 0x3dc9_0fdbu32 {
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             if x_abs == 0 {
                 return 1. / x;
             }
@@ -114,7 +135,7 @@ unsafe fn cotf_fma_impl(x: f32) -> f32 {
             let ddx = x as f64;
             let dx = 1. / ddx;
             // taylor order 3
-            return f64::mul_add(ddx, f64::from_bits(0xbfd5555555555555), dx) as f32;
+            return f64::mul_add(ddx, opq_k[0], dx) as f32;
         }
 
         let xsqr = xd * xd;
@@ -129,10 +150,10 @@ unsafe fn cotf_fma_impl(x: f32) -> f32 {
         let p = d_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbfd5555555555466),
-            f64::from_bits(0xbf96c16c16fb8937),
-            f64::from_bits(0xbf6156688756cd43),
-            f64::from_bits(0xbf2bce669d7cd742),
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
+            opq_k[4],
         );
         return (p / xd) as f32;
     }
@@ -143,6 +164,7 @@ unsafe fn cotf_fma_impl(x: f32) -> f32 {
     // - rs.tan_y = tan(pi/32 * y)          -> tangent of the remainder
     // - rs.tan_k = tan(pi/32 * k)          -> tan of the main angle multiple
     let Some(rs) = crate::tangent::evalf::tanf_eval_fma(xd, x_abs) else {
+        crate::common::cold_path();
         return x + f32::NAN;
     };
 

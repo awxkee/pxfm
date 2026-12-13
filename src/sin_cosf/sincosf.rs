@@ -34,11 +34,23 @@ use crate::sin_cosf::sincosf_eval::sincosf_eval;
 fn sincosf_gen_impl(x: f32) -> (f32, f32) {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0xbfc55555555554c6),
+        f64::from_bits(0x3f81111111085e65),
+        f64::from_bits(0xbf2a019f70fb4d4f),
+        f64::from_bits(0x3ec718d179815e74),
+        f64::from_bits(0x3fa55555553d611a),
+        f64::from_bits(0xbf56c16b2e26561a),
+        f64::from_bits(0x3ef9faa67b9da80b),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return (x, 1.0);
@@ -82,10 +94,10 @@ fn sincosf_gen_impl(x: f32) -> (f32, f32) {
         let p = f_estrin_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbfc55555555554c6),
-            f64::from_bits(0x3f81111111085e65),
-            f64::from_bits(0xbf2a019f70fb4d4f),
-            f64::from_bits(0x3ec718d179815e74),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         let sf = (xd * p) as f32;
 
@@ -98,14 +110,15 @@ fn sincosf_gen_impl(x: f32) -> (f32, f32) {
             xsqr,
             f64::from_bits(0x3ff0000000000000),
             f64::from_bits(0xbfdffffffffffcea),
-            f64::from_bits(0x3fa55555553d611a),
-            f64::from_bits(0xbf56c16b2e26561a),
-            f64::from_bits(0x3ef9faa67b9da80b),
+            opq_k[4],
+            opq_k[5],
+            opq_k[6],
         );
         return (sf, cf as f32);
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return (x + f32::NAN, x + f32::NAN);
     }
 
@@ -128,11 +141,23 @@ fn sincosf_gen_impl(x: f32) -> (f32, f32) {
 unsafe fn sincosf_fma_impl(x: f32) -> (f32, f32) {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0xbfc55555555554c6),
+        f64::from_bits(0x3f81111111085e65),
+        f64::from_bits(0xbf2a019f70fb4d4f),
+        f64::from_bits(0x3ec718d179815e74),
+        f64::from_bits(0x3fa55555553d611a),
+        f64::from_bits(0xbf56c16b2e26561a),
+        f64::from_bits(0x3ef9faa67b9da80b),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return (x, 1.0);
@@ -155,10 +180,10 @@ unsafe fn sincosf_fma_impl(x: f32) -> (f32, f32) {
         let p = d_estrin_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbfc55555555554c6),
-            f64::from_bits(0x3f81111111085e65),
-            f64::from_bits(0xbf2a019f70fb4d4f),
-            f64::from_bits(0x3ec718d179815e74),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         let sf = (xd * p) as f32;
 
@@ -171,14 +196,15 @@ unsafe fn sincosf_fma_impl(x: f32) -> (f32, f32) {
             xsqr,
             f64::from_bits(0x3ff0000000000000),
             f64::from_bits(0xbfdffffffffffcea),
-            f64::from_bits(0x3fa55555553d611a),
-            f64::from_bits(0xbf56c16b2e26561a),
-            f64::from_bits(0x3ef9faa67b9da80b),
+            opq_k[4],
+            opq_k[5],
+            opq_k[6],
         );
         return (sf, cf as f32);
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return (x + f32::NAN, x + f32::NAN);
     }
 

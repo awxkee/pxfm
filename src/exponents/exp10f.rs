@@ -144,6 +144,24 @@ fn exp10f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
             return x + f32::INFINITY;
         }
     }
+    static OPQ_K: crate::common::Opq<[f64; 14]> = crate::common::Opq([
+        f64::from_bits(0x40026bb1bbb55516),
+        f64::from_bits(0x40053524c73cfbf6),
+        f64::from_bits(0x4000470591de0b07),
+        f64::from_bits(0x3ff2bd760599f3a5),
+        f64::from_bits(0x3fe142a001511a6f),
+        f64::from_bits(0x3fca7feffa781d53),
+        f64::from_bits(0x3fb16e53492c0f0e),
+        f64::from_bits(0x407a934f0979a371),
+        f64::from_bits(0x3d0e7fbcc47c4acd),
+        f64::from_bits(0x3f634413509f0000),
+        f64::from_bits(0x40026bb1bbb55240),
+        f64::from_bits(0x400047060efca049),
+        f64::from_bits(0x40053524c73cedad),
+        f64::from_bits(0x3ff2bd75f6ae76b7),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if x_abs <= 0x3d000000u32 {
         // |x| < 1/32: no reduction, cheaper than the table on most machines.
@@ -159,14 +177,7 @@ fn exp10f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
 
         // See ./notes/exp10f_small.sollya
         let p = backend.polyeval7(
-            xd,
-            f64::from_bits(0x40026bb1bbb55516),
-            f64::from_bits(0x40053524c73cfbf6),
-            f64::from_bits(0x4000470591de0b07),
-            f64::from_bits(0x3ff2bd760599f3a5),
-            f64::from_bits(0x3fe142a001511a6f),
-            f64::from_bits(0x3fca7feffa781d53),
-            f64::from_bits(0x3fb16e53492c0f0e),
+            xd, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6],
         );
         return backend.fma(p, xd, 1.) as f32;
     }
@@ -174,7 +185,7 @@ fn exp10f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
     // 10^x = 2^(k/128) 10^dx with k = round(128 log2(10) x) and
     // dx = x - k log10(2)/128, |dx| <= log10(2)/256 (1 + 2^-38).
     let xd = x as f64;
-    let kd = backend.round(f64::from_bits(0x407a934f0979a371) * xd); // 128 log2(10)
+    let kd = backend.round(opq_k[7] * xd); // 128 log2(10)
     let k = unsafe { kd.to_int_unchecked::<i32>() }; // it's already not indeterminate.
     // 2^(k/128) from 2^((k mod 128)/128) by adding k >> 7 to the exponent
     let mh_bits = EXP2_128[(k & 127) as usize].wrapping_add(((k >> 7) as i64 as u64) << 52);
@@ -182,21 +193,13 @@ fn exp10f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
     // log10(2)/128 = LH + LL + 2^-100, LH with 38 bits: k LH is exact as
     // |k| < 2^14.3, and so is xd - k LH, even without fma. dx is within
     // 2^-53 |dx| + 2^-85.
-    const LH: f64 = f64::from_bits(0x3f634413509f0000);
-    const LL: f64 = f64::from_bits(0x3d0e7fbcc47c4acd);
-    let dx = backend.fma(kd, -LL, backend.fma(kd, -LH, xd));
+    let dx = backend.fma(kd, -opq_k[8], backend.fma(kd, -opq_k[9], xd));
     // Degree-4 polynomial with relative error below 2^-53.5:
     // > fpminimax(10^x, [|0,1,2,3,4|], [|1,D...|], [-log10(2)/256;log10(2)/256], relative)
-    const C: [u64; 4] = [
-        0x40026bb1bbb55240,
-        0x40053524c73cedad,
-        0x400047060efca049,
-        0x3ff2bd75f6ae76b7,
-    ];
     let dx2 = dx * dx;
-    let p0 = backend.fma(dx, f64::from_bits(C[0]), 1.0);
-    let p1 = backend.fma(dx, f64::from_bits(C[2]), f64::from_bits(C[1]));
-    let p1 = backend.fma(dx2, f64::from_bits(C[3]), p1);
+    let p0 = backend.fma(dx, opq_k[10], 1.0);
+    let p1 = backend.fma(dx, opq_k[11], opq_k[12]);
+    let p1 = backend.fma(dx2, opq_k[13], p1);
     let p = backend.fma(dx2, p1, p0);
     (p * mh) as f32
 }

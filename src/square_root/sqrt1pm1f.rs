@@ -86,6 +86,14 @@ pub fn f_sqrt1pm1f(x: f32) -> f32 {
         }
         return f32::NAN;
     }
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3faffffffc0d541c),
+        f64::from_bits(0xbfa3fffffa546ce5),
+        f64::from_bits(0x3f9c016d2be05c25),
+        f64::from_bits(0xbf95016d1ae9e058),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if ux <= 0x78eb_851eu32 {
         // |x| <= 0.015
@@ -94,23 +102,15 @@ pub fn f_sqrt1pm1f(x: f32) -> f32 {
         // d = [-0.015, 0.015];
         // sqrt1pm1 = sqrt(x + 1) - 1;
         // Q = fpminimax(sqrt1pm1, [|1,2,3,4,5,6|], [|D...|], d);
-        const C: [u64; 6] = [
-            0x3fe0000000000034,
-            0xbfc00000000002ee,
-            0x3faffffffc0d541c,
-            0xbfa3fffffa546ce5,
-            0x3f9c016d2be05c25,
-            0xbf95016d1ae9e058,
-        ];
         let dx = x as f64;
         let p = f_polyeval6(
             dx,
-            f64::from_bits(C[0]),
-            f64::from_bits(C[1]),
-            f64::from_bits(C[2]),
-            f64::from_bits(C[3]),
-            f64::from_bits(C[4]),
-            f64::from_bits(C[5]),
+            f64::from_bits(0x3fe0000000000034),
+            f64::from_bits(0xbfc00000000002ee),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         ) * dx;
         return p as f32;
     }

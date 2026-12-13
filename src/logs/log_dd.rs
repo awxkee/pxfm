@@ -60,15 +60,25 @@ pub(crate) fn log_poly_fast(z: f64) -> DoubleDouble {
       See ./notes/dd_log_fast.sollya
     */
     let x2 = DoubleDouble::from_exact_mult(z, z);
-    let r = f_polyeval7(
-        z,
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
         f64::from_bits(0xbfc5555555555555),
         f64::from_bits(0x3fc24924924924aa),
-        f64::from_bits(0xbfc000000000bc96),
         f64::from_bits(0x3fbc71c71c202bf0),
         f64::from_bits(0xbfb9999839f1aa36),
         f64::from_bits(0x3fb74612adef67e0),
         f64::from_bits(0xbfb5cb6ab20b8efa),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let r = f_polyeval7(
+        z,
+        opq_k[0],
+        opq_k[1],
+        f64::from_bits(0xbfc000000000bc96),
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
     );
     let mut p = DoubleDouble::f64_mul_f64_add(
         z,
@@ -127,7 +137,7 @@ pub(crate) fn log_dd(x: f64) -> DoubleDouble {
     t *= CY[c];
 
     let r = f64::from_bits(POW_INVERSE[(i - 181) as usize]);
-    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD[(i - 181) as usize]);
+    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD.0[(i - 181) as usize]);
 
     let z = f64::mul_add(r, t, -1.0);
 
@@ -180,7 +190,7 @@ pub(crate) fn log_dd_fast(x: f64) -> DoubleDouble {
     t *= CY[c];
 
     let r = f64::from_bits(POW_INVERSE[(i - 181) as usize]);
-    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD[(i - 181) as usize]);
+    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD.0[(i - 181) as usize]);
 
     let z = f64::mul_add(r, t, -1.0);
 

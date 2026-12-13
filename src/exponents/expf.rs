@@ -29,7 +29,7 @@
 #![allow(clippy::too_many_arguments)]
 use crate::common::{dd_fmla, dyad_fmla, f_fmla, f_fmlaf, fmlaf, pow2if, rintfk};
 use crate::double_double::DoubleDouble;
-use crate::rounding::{CpuFloor, CpuRound};
+use crate::rounding::CpuRound;
 
 const L2U_F: f32 = 0.693_145_751_953_125;
 const L2L_F: f32 = 1.428_606_765_330_187_045_e-6;
@@ -415,6 +415,8 @@ pub(crate) static EXP_M2: [u64; 128] = [
 ];
 
 pub(crate) trait ExpfBackend {
+    /// `fma` is a fused multiply-add (one rounding), not a multiply and an add.
+    const HAS_FMA: bool;
     fn fmaf(&self, x: f32, y: f32, z: f32) -> f32;
     fn fma(&self, x: f64, y: f64, z: f64) -> f64;
     fn dd_fma(&self, x: f64, y: f64, z: f64) -> f64;
@@ -435,17 +437,21 @@ pub(crate) trait ExpfBackend {
     ) -> f64;
     fn roundf(&self, x: f32) -> f32;
     fn round(&self, x: f64) -> f64;
-    fn floor(&self, x: f64) -> f64;
-    fn round_ties_even(&self, x: f64) -> f64;
     fn quick_mult(&self, x: DoubleDouble, y: DoubleDouble) -> DoubleDouble;
     fn quick_mult_f64(&self, x: DoubleDouble, y: f64) -> DoubleDouble;
-    fn quick_f64_mult(&self, x: f64, y: DoubleDouble) -> DoubleDouble;
     fn exact_mult(&self, x: f64, y: f64) -> DoubleDouble;
 }
 
 pub(crate) struct GenericExpfBackend {}
 
 impl ExpfBackend for GenericExpfBackend {
+    const HAS_FMA: bool = cfg!(any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "fma"
+        ),
+        target_arch = "aarch64"
+    ));
     #[inline(always)]
     fn fmaf(&self, x: f32, y: f32, z: f32) -> f32 {
         f_fmlaf(x, y, z)
@@ -510,17 +516,6 @@ impl ExpfBackend for GenericExpfBackend {
     }
 
     #[inline(always)]
-    fn floor(&self, x: f64) -> f64 {
-        x.cpu_floor()
-    }
-
-    #[inline(always)]
-    fn round_ties_even(&self, x: f64) -> f64 {
-        use crate::rounding::CpuRoundTiesEven;
-        x.cpu_round_ties_even()
-    }
-
-    #[inline(always)]
     fn quick_mult(&self, x: DoubleDouble, y: DoubleDouble) -> DoubleDouble {
         DoubleDouble::quick_mult(x, y)
     }
@@ -528,11 +523,6 @@ impl ExpfBackend for GenericExpfBackend {
     #[inline(always)]
     fn quick_mult_f64(&self, x: DoubleDouble, y: f64) -> DoubleDouble {
         DoubleDouble::quick_mult_f64(x, y)
-    }
-
-    #[inline(always)]
-    fn quick_f64_mult(&self, x: f64, y: DoubleDouble) -> DoubleDouble {
-        DoubleDouble::quick_mult_f64(y, x)
     }
 
     #[inline(always)]
@@ -546,6 +536,7 @@ pub(crate) struct FmaBackend {}
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 impl ExpfBackend for FmaBackend {
+    const HAS_FMA: bool = true;
     #[inline(always)]
     fn fmaf(&self, x: f32, y: f32, z: f32) -> f32 {
         f32::mul_add(x, y, z)
@@ -610,16 +601,6 @@ impl ExpfBackend for FmaBackend {
     }
 
     #[inline(always)]
-    fn floor(&self, x: f64) -> f64 {
-        x.floor()
-    }
-
-    #[inline(always)]
-    fn round_ties_even(&self, x: f64) -> f64 {
-        x.round_ties_even()
-    }
-
-    #[inline(always)]
     fn quick_mult(&self, x: DoubleDouble, y: DoubleDouble) -> DoubleDouble {
         DoubleDouble::quick_mult_fma(x, y)
     }
@@ -627,11 +608,6 @@ impl ExpfBackend for FmaBackend {
     #[inline(always)]
     fn quick_mult_f64(&self, x: DoubleDouble, y: f64) -> DoubleDouble {
         DoubleDouble::quick_mult_f64_fma(x, y)
-    }
-
-    #[inline(always)]
-    fn quick_f64_mult(&self, x: f64, y: DoubleDouble) -> DoubleDouble {
-        DoubleDouble::quick_mult_f64_fma(y, x)
     }
 
     #[inline(always)]
@@ -645,6 +621,7 @@ fn expf_gen_impl<B: ExpfBackend>(x: f32, backend: B) -> f32 {
     let x_u = x.to_bits();
     let x_abs = x_u & 0x7fff_ffffu32;
     if x_abs >= 0x42b2_0000u32 || x_abs <= 0x3280_0000u32 {
+        crate::common::cold_path();
         let exp = ((x_u >> 23) & 0xFF) as i32;
         // |x| < 2^-25
         if exp <= 101i32 {
@@ -699,13 +676,19 @@ fn expf_gen_impl<B: ExpfBackend>(x: f32, backend: B) -> f32 {
     // d = [-2^-8, 2^-8];
     // f_exp = expm1(x)/x;
     // Q = fpminimax(f_exp, 3, [|D...|], [-2^-8, 2^-8]);
+    static OPQ_K: crate::common::Opq<[f64; 2]> = crate::common::Opq([
+        f64::from_bits(0x3fc555566668e5e7),
+        f64::from_bits(0x3fa55555555ef243),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let p = backend.polyeval5(
         xd,
         1.,
         f64::from_bits(0x3feffffffffff777),
         f64::from_bits(0x3fe000000000071c),
-        f64::from_bits(0x3fc555566668e5e7),
-        f64::from_bits(0x3fa55555555ef243),
+        opq_k[0],
+        opq_k[1],
     );
     (p * exp_hi * exp_mid) as f32
 }
@@ -763,13 +746,19 @@ pub(crate) fn core_expf_gen<B: ExpfBackend>(x: f32, backend: &B) -> f64 {
     // d = [-2^-8, 2^-8];
     // f_exp = expm1(x)/x;
     // Q = fpminimax(f_exp, 3, [|D...|], [-2^-8, 2^-8]);
+    static OPQ_K: crate::common::Opq<[f64; 2]> = crate::common::Opq([
+        f64::from_bits(0x3fc555566668e5e7),
+        f64::from_bits(0x3fa55555555ef243),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let p = backend.polyeval5(
         xd,
         1.,
         f64::from_bits(0x3feffffffffff777),
         f64::from_bits(0x3fe000000000071c),
-        f64::from_bits(0x3fc555566668e5e7),
-        f64::from_bits(0x3fa55555555ef243),
+        opq_k[0],
+        opq_k[1],
     );
     p * exp_hi * exp_mid
 }
@@ -797,13 +786,19 @@ pub(crate) fn core_expdf(x: f64) -> f64 {
     // f_exp = expm1(x)/x;
     // Q = fpminimax(f_exp, 3, [|D...|], [-2^-8, 2^-8]);
     use crate::polyeval::f_polyeval5;
+    static OPQ_K: crate::common::Opq<[f64; 2]> = crate::common::Opq([
+        f64::from_bits(0x3fc555566668e5e7),
+        f64::from_bits(0x3fa55555555ef243),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let p = f_polyeval5(
         xd,
         1.,
         f64::from_bits(0x3feffffffffff777),
         f64::from_bits(0x3fe000000000071c),
-        f64::from_bits(0x3fc555566668e5e7),
-        f64::from_bits(0x3fa55555555ef243),
+        opq_k[0],
+        opq_k[1],
     );
     p * exp_hi * exp_mid
 }

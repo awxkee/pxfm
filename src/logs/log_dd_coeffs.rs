@@ -42,7 +42,7 @@ for r in real_array:
     print_double_double("", -RealField(120)(r).log())
 ```
 **/
-pub(crate) static LOG_NEG_DD: [(u64, u64); 182] = [
+pub(crate) static LOG_NEG_DD: crate::common::Al16<[(u64, u64); 182]> = crate::common::Al16([
     (0x3c6bc60efafc6f6e, 0xbfd5ff3070a793d4),
     (0x3c78ebcb7dee9a3d, 0xbfd5a42ab0f4cfe2),
     (0x3c6819cf7e308ddb, 0xbfd548a2c3add263),
@@ -225,4 +225,4 @@ pub(crate) static LOG_NEG_DD: [(u64, u64); 182] = [
     (0xbc76541148cbb8a2, 0x3fd5d5bddf595f30),
     (0xbc56e8920c09b73f, 0x3fd602d08af091ec),
     (0x3c6dc18ce51fff99, 0x3fd630030b3aac49),
-];
+]);

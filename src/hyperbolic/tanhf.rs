@@ -35,12 +35,32 @@ fn tanhf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
     let ux = t;
     let e = ux.wrapping_shr(23) & 0xff;
     if e == 0xff {
+        crate::common::cold_path();
         if ux << 9 != 0 {
             return x + x;
         } // x = nan
         const IR: [f32; 2] = [1.0, -1.0];
         return IR[ux.wrapping_shr(31) as usize]; // x = +-inf
     }
+    static OPQ_K: crate::common::Opq<[f64; 15]> = crate::common::Opq([
+        f64::from_bits(0x3fd5555560000000),
+        f64::from_bits(0x3fc30877b8b72d33),
+        f64::from_bits(0x3f14101377abb729),
+        f64::from_bits(0x3f7694aa09ae9e5e),
+        f64::from_bits(0x3e12533756e546f7),
+        f64::from_bits(0x3e9e0392b1db0018),
+        f64::from_bits(0x3c9b06be534182de),
+        f64::from_bits(0x3d6d62e5abe6ae8a),
+        f64::from_bits(0x3fded99131b0ebea),
+        f64::from_bits(0x3f47cbdaca0e9fcc),
+        f64::from_bits(0x3fa0d27ed6c95a69),
+        f64::from_bits(0x3e5a6f707c5c71ab),
+        f64::from_bits(0x3edb4e60b892578e),
+        f64::from_bits(0x3d0ca8230677aa01),
+        f64::from_bits(0x3dc35a8b6e2cd94c),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if e < 115 {
         // |x| < 2^-13
         if e < 102 {
@@ -57,50 +77,31 @@ fn tanhf_gen<B: HypBackend>(x: f32, bk: &B) -> f32 {
         }
         return if B::HAS_FMA {
             let x2 = x * x;
-            bk.fmaf(x, -f64::from_bits(0x3fd5555560000000) as f32 * x2, x)
+            bk.fmaf(x, -opq_k[0] as f32 * x2, x)
         } else {
             let dx = x as f64;
             let x2 = dx * dx;
-            bk.fma(dx, -f64::from_bits(0x3fd5555560000000) * x2, dx) as f32
+            bk.fma(dx, -opq_k[0] * x2, dx) as f32
         };
     }
     if ux.wrapping_shl(1) > (0x41102cb3u32 << 1) {
+        crate::common::cold_path();
         return f32::copysign(1.0, x) - f32::copysign(f64::from_bits(0x3e60000000000000) as f32, x);
     }
     let z2 = z * z;
     let z4 = z2 * z2;
     let z8 = z4 * z4;
-    const CN: [u64; 8] = [
-        0x3ff0000000000000,
-        0x3fc30877b8b72d33,
-        0x3f7694aa09ae9e5e,
-        0x3f14101377abb729,
-        0x3e9e0392b1db0018,
-        0x3e12533756e546f7,
-        0x3d6d62e5abe6ae8a,
-        0x3c9b06be534182de,
-    ];
-    const CD: [u64; 8] = [
-        0x3ff0000000000000,
-        0x3fded99131b0ebea,
-        0x3fa0d27ed6c95a69,
-        0x3f47cbdaca0e9fcc,
-        0x3edb4e60b892578e,
-        0x3e5a6f707c5c71ab,
-        0x3dc35a8b6e2cd94c,
-        0x3d0ca8230677aa01,
-    ];
-    let mut n0 = bk.fma(z2, f64::from_bits(CN[1]), f64::from_bits(CN[0]));
-    let n2 = bk.fma(z2, f64::from_bits(CN[3]), f64::from_bits(CN[2]));
-    let mut n4 = bk.fma(z2, f64::from_bits(CN[5]), f64::from_bits(CN[4]));
-    let n6 = bk.fma(z2, f64::from_bits(CN[7]), f64::from_bits(CN[6]));
+    let mut n0 = bk.fma(z2, opq_k[1], 1.0);
+    let n2 = bk.fma(z2, opq_k[2], opq_k[3]);
+    let mut n4 = bk.fma(z2, opq_k[4], opq_k[5]);
+    let n6 = bk.fma(z2, opq_k[6], opq_k[7]);
     n0 = bk.fma(z4, n2, n0);
     n4 = bk.fma(z4, n6, n4);
     n0 = bk.fma(z8, n4, n0);
-    let mut d0 = bk.fma(z2, f64::from_bits(CD[1]), f64::from_bits(CD[0]));
-    let d2 = bk.fma(z2, f64::from_bits(CD[3]), f64::from_bits(CD[2]));
-    let mut d4 = bk.fma(z2, f64::from_bits(CD[5]), f64::from_bits(CD[4]));
-    let d6 = bk.fma(z2, f64::from_bits(CD[7]), f64::from_bits(CD[6]));
+    let mut d0 = bk.fma(z2, opq_k[8], 1.0);
+    let d2 = bk.fma(z2, opq_k[9], opq_k[10]);
+    let mut d4 = bk.fma(z2, opq_k[11], opq_k[12]);
+    let d6 = bk.fma(z2, opq_k[13], opq_k[14]);
     d0 = bk.fma(z4, d2, d0);
     d4 = bk.fma(z4, d6, d4);
     d0 = bk.fma(z8, d4, d0);

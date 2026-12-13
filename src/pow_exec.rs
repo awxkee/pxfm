@@ -40,18 +40,19 @@ pub(crate) fn log_poly_1(z: f64) -> DoubleDouble {
     with absolute error < 2^-81.63
     and relative error < 2^-72.423 (see sollya/P_1.sollya).
     The relative error is for x - x^2/2 + P(x) with respect to log(1+x). */
-    const P_1: [u64; 6] = [
-        0x3fd5555555555558,
-        0xbfd0000000000003,
-        0x3fc999999981f535,
-        0xbfc55555553d1eb4,
-        0x3fc2494526fd4a06,
-        0xbfc0001f0c80e8ce,
-    ];
     let w = DoubleDouble::from_exact_mult(z, z);
-    let t = dd_fmla(f64::from_bits(P_1[5]), z, f64::from_bits(P_1[4]));
-    let mut u = dd_fmla(f64::from_bits(P_1[3]), z, f64::from_bits(P_1[2]));
-    let mut v = dd_fmla(f64::from_bits(P_1[1]), z, f64::from_bits(P_1[0]));
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbfc0001f0c80e8ce),
+        f64::from_bits(0x3fc2494526fd4a06),
+        f64::from_bits(0xbfc55555553d1eb4),
+        f64::from_bits(0x3fc999999981f535),
+        f64::from_bits(0x3fd5555555555558),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let t = dd_fmla(opq_k[0], z, opq_k[1]);
+    let mut u = dd_fmla(opq_k[2], z, opq_k[3]);
+    let mut v = dd_fmla(f64::from_bits(0xbfd0000000000003), z, opq_k[4]);
     u = dd_fmla(t, w.hi, u);
     v = dd_fmla(u, w.hi, v);
     u = v * w.hi;
@@ -120,7 +121,7 @@ pub(crate) fn pow_log_1(x: f64) -> (DoubleDouble, bool) {
         let r = ((r_bits - 0.5f64.to_bits()) >> 44) + 256 - (u64::from(c) << 8);
         ((m * r) as i64 - (1 << 61)) as f64 * f64::from_bits(0x3c20000000000000)
     };
-    let (l2, l1) = POW_LOG_INV[index];
+    let (l2, l1) = POW_LOG_INV.0[index];
     let l1 = f64::from_bits(l1);
     let l2 = f64::from_bits(l2);
 
@@ -220,23 +221,26 @@ pub(crate) const POW_EXP_RHO3: f64 = f64::from_bits(0x40862e4316ea5df9);
 /// so callers run the rounding test here and apply 2^m afterwards.
 #[inline(always)]
 pub(crate) fn pow_exp_core(r: DoubleDouble) -> (DoubleDouble, i64) {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
+        f64::from_bits(0x3f262e42fefa39ef),
+        f64::from_bits(0x3bbabc9e3b39803f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let k = (r.hi * INVLOG2).cpu_round();
+    let k = (r.hi * opq_k[0]).cpu_round();
 
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
-
-    let zh = dd_fmla(LOG2H, -k, r.hi);
+    let zh = dd_fmla(opq_k[1], -k, r.hi);
     // Not exact anyway; without FMA the product adds below |r| 2^-107.
-    let zl = f_fmla(LOG2L, -k, r.lo);
+    let zl = f_fmla(opq_k[2], -k, r.lo);
 
     let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[i1 as usize]);
     let de = DoubleDouble::quick_mult(t1, t0);
     let q = exp_poly_1(zh + zl);
     (DoubleDouble::quick_mult(de, q), bk >> 12)
@@ -301,14 +305,17 @@ pub(crate) fn round_scaled_dd(v: DoubleDouble, m: i64, err: f64, s: f64) -> Opti
 
 #[inline]
 pub(crate) fn exp_dd_fast(r: DoubleDouble) -> DoubleDouble {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
+        f64::from_bits(0x3bbabc9e3b39803f),
+        f64::from_bits(0x3f262e42fefa39ef),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let k = (r.hi * INVLOG2).cpu_round();
+    let k = (r.hi * opq_k[0]).cpu_round();
 
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
-
-    let mut z = DoubleDouble::mul_f64_add(DoubleDouble::new(LOG2L, LOG2H), -k, r);
+    let mut z = DoubleDouble::mul_f64_add(DoubleDouble::new(opq_k[1], opq_k[2]), -k, r);
     z = DoubleDouble::from_exact_add(z.hi, z.lo);
 
     let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
@@ -316,8 +323,8 @@ pub(crate) fn exp_dd_fast(r: DoubleDouble) -> DoubleDouble {
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[i1 as usize]);
     let mut de = DoubleDouble::quick_mult(t1, t0);
     // exp(hi + lo) = exp(hi) * exp(lo)
     let q_hi = exp_poly_1(z.hi);
@@ -345,15 +352,22 @@ pub(crate) fn exp_dd_fast(r: DoubleDouble) -> DoubleDouble {
 #[cfg(feature = "gamma")]
 #[inline(always)]
 pub(crate) fn exp_dd_split(r: DoubleDouble) -> (DoubleDouble, i64) {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
+        f64::from_bits(0x3f262e42fefa39ef),
+        f64::from_bits(0x3bbabc9e3b39803f),
+        f64::from_bits(0x3f81111111111111),
+        f64::from_bits(0x3fa5555555555555),
+        f64::from_bits(0x3fc5555555555555),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let k = (r.hi * INVLOG2).cpu_round();
-
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
+    let k = (r.hi * opq_k[0]).cpu_round();
 
     // r.hi - k * LOG2H is exact: it is a multiple of 2^-65 below 2^-12
-    let z = DoubleDouble::from_full_exact_add(dd_fmla(-k, LOG2H, r.hi), f_fmla(-k, LOG2L, r.lo));
+    let z =
+        DoubleDouble::from_full_exact_add(dd_fmla(-k, opq_k[1], r.hi), f_fmla(-k, opq_k[2], r.lo));
     let zh = z.hi;
     let zl = z.lo;
 
@@ -361,21 +375,13 @@ pub(crate) fn exp_dd_split(r: DoubleDouble) -> (DoubleDouble, i64) {
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[i1 as usize]);
     let de = DoubleDouble::quick_mult(t1, t0);
 
     let z2h = zh * zh;
     let z2l = dd_fmla(zh, zh, -z2h);
-    let tail = f_fmla(
-        z2h,
-        f64::from_bits(0x3f81111111111111),
-        f_fmla(
-            zh,
-            f64::from_bits(0x3fa5555555555555),
-            f64::from_bits(0x3fc5555555555555),
-        ),
-    ) * (z2h * zh);
+    let tail = f_fmla(z2h, opq_k[3], f_fmla(zh, opq_k[4], opq_k[5])) * (z2h * zh);
     // exp(zh + zl) = exp(zh) * (1 + zl)
     let s = DoubleDouble::from_exact_add(1., zh);
     let lo0 = f_fmla(z2h, 0.5, s.lo);
@@ -390,26 +396,30 @@ pub(crate) fn exp_dd_split(r: DoubleDouble) -> (DoubleDouble, i64) {
 #[cfg(feature = "gamma")]
 #[inline(always)]
 pub(crate) fn exp_d_fast(r: f64) -> f64 {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
+        f64::from_bits(0x3bbabc9e3b39803f),
+        f64::from_bits(0x3f262e42fefa39ef),
+        f64::from_bits(0x3fc5555555555555),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let k = (r * INVLOG2).cpu_round();
+    let k = (r * opq_k[0]).cpu_round();
 
-    const LOG2H: f64 = f64::from_bits(0x3f262e42fefa39ef);
-    const LOG2L: f64 = f64::from_bits(0x3bbabc9e3b39803f);
-
-    let z = f_fmla(-k, LOG2L, f_fmla(-k, LOG2H, r));
+    let z = f_fmla(-k, opq_k[1], f_fmla(-k, opq_k[2], r));
 
     let bk = unsafe { k.to_int_unchecked::<i64>() }; /* Note: k is an integer, this is just a conversion. */
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = f64::from_bits(EXP_REDUCE_T0[i2 as usize].1);
-    let t1 = f64::from_bits(EXP_REDUCE_T1[i1 as usize].1);
+    let t0 = f64::from_bits(EXP_REDUCE_T0.0[i2 as usize].1);
+    let t1 = f64::from_bits(EXP_REDUCE_T1.0[i1 as usize].1);
     let t = f64::from_bits((t0 * t1).to_bits().wrapping_add(((bk >> 12) as u64) << 52));
 
     // |z| < 2^-12.9: exp(z) = 1 + z + z^2/2 + z^3/6 + O(2^-56)
     let z2 = z * z;
-    let p = f_fmla(z2, f_fmla(z, f64::from_bits(0x3fc5555555555555), 0.5), z);
+    let p = f_fmla(z2, f_fmla(z, opq_k[3], 0.5), z);
     f_fmla(t, p, t)
 }
 

@@ -1,19 +1,48 @@
-# Math routines
+# pxfm
 
-Mostly fast and accurate math.
+Fast and accurate math functions for `f32` and `f64` in pure Rust.
 
-Most of the methods have ULP less than 0.5.
+Most functions have an error of 0.5 ULP or less. Each function's documentation gives its measured maximum error.
+Accuracy is tested against MPFR.
 
-## Features
+```toml
+pxfm = "0.2"
+```
+
+```rust
+let y = pxfm::f_exp(1.0);
+let z = pxfm::f_sinpif(0.25);
+```
+
+## Functions
+
+Every function is available for `f64` (`f_name`) and `f32` (`f_namef`), unless noted otherwise.
+
+- **Exponents:** `exp`, `exp2`, `exp10`, `expm1`, `exp2m1`, `exp10m1`, `logistic`
+- **Logarithms:** `log`, `log2`, `log10`, `log1p`, `log2p1`, `log10p1`, `log1pmx`, `logit`
+- **Powers and roots:** `pow`, `powm1`, `compound`, `compound_m1`, `compound_rootn_m1`, `cbrt`, `rcbrt`, `rsqrt`,
+  `sqrt1pm1`, `hypot`, `cathetus`, `hypot3f` (f32 only)
+- **Trigonometry:** `sin`, `cos`, `tan`, `sincos`, `sec`, `csc`, `cot`, `cosm1`, `sinmx`, `sinc`, and the `π`-scaled
+  `sinpi`, `cospi`, `tanpi`, `cotpi`, `sincospi`, `sincpi`
+- **Inverse trigonometry:** `asin`, `acos`, `atan`, `atan2`, `asinpi`, `acospi`, `atanpi`, `atan2pi`
+- **Hyperbolic:** `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
+
+Constant-context (`const fn`) helpers are also provided: `exp`, `log`, `pow`, `floor`, `ceil`, `round`, `trunc`, etc.
+These are simpler approximations and are not as accurate as the `f_*` functions.
+
+## Optional features
 
 Some function families are behind Cargo features, all off by default, to keep the crate's compile time down:
 
-- `gamma`: `f_tgamma`, `f_lgamma`, `f_lgamma_r`, `f_digamma`, `f_trigamma`, `f_beta`, `f_lnbeta`, `f_betainc_reg`,
-  `f_gamma_p`, `f_gamma_q` and their `f32` counterparts.
-- `bessel`: Bessel functions `f_j0`, `f_j1`, `f_y0`, `f_y1`, `f_i0`, `f_i1`, `f_i2`, `f_k0`, `f_k1`, the exponentially
-  scaled `f_i0e`, `f_i1e`, `f_k0e`, `f_k1e`, `f_jincpi` and their `f32` counterparts (plus `f_k2f`).
-- `erf`: `f_erf`, `f_erfc`, `f_erfcx`, `f_erfinv`, `f_erfcinv`, `f_rerf` and their `f32` counterparts.
+- `gamma`: `tgamma`, `lgamma`, `lgamma_r`, `digamma`, `trigamma`, `beta`, `lnbeta`, `betainc_reg`, `gamma_p`, `gamma_q`
+- `bessel`: `j0`, `j1`, `y0`, `y1`, `i0`, `i1`, `i2`, `k0`, `k1`, the exponentially scaled `i0e`, `i1e`, `k0e`, `k1e`,
+  `jincpi`, and `k2f` (f32 only)
+- `erf`: `erf`, `erfc`, `erfcx`, `erfinv`, `erfcinv`, `rerf`
 
 ```toml
 pxfm = { version = "0.2", features = ["gamma", "bessel", "erf"] }
 ```
+
+## License
+
+BSD-3-Clause OR Apache-2.0.

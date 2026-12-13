@@ -160,7 +160,7 @@ static ERR0: [u64; 128] = [
     0x3fffd3c22b8f71f1,
 ];
 
-static ERFC_COEFFS: [[u64; 16]; 2] = [
+static ERFC_COEFFS: crate::common::Al16<[[u64; 16]; 2]> = crate::common::Al16([
     [
         0x3fec162355429b28,
         0x400d99999999999a,
@@ -197,7 +197,7 @@ static ERFC_COEFFS: [[u64; 16]; 2] = [
         0xbe8c87618fcae3b3,
         0x3e8e8a6ffa0ba2c7,
     ],
-];
+]);
 
 /// Complementary error function
 ///
@@ -237,6 +237,21 @@ pub fn f_erfcf(x: f32) -> f32 {
         // 0x1p-149f * 0.25f rounds to 0 or 2^-149 depending on rounding
         return black_box(f32::from_bits(0x00000001)) * black_box(0.25);
     }
+    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
+        f64::from_bits(0x3f7553af09b8008e),
+        f64::from_bits(0xbf9b82c609607dcb),
+        f64::from_bits(0x3fbce2f218831d2f),
+        f64::from_bits(0xbfd812746b03610b),
+        f64::from_bits(0x3ff20dd750429b6d),
+        f64::from_bits(0x3ff71547652b82fe),
+        f64::from_bits(0x3d0cf79abd6f5dc8),
+        f64::from_bits(0x3f762e42fefa0000),
+        f64::from_bits(0x3f81111074cc7b22),
+        f64::from_bits(0xbfa55556666659b4),
+        f64::from_bits(0x3fc5555555556a14),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if at <= 0x3db80000u32 {
         // |x| <= 0x1.7p-4
         if t == 0xb76c9f62u32 {
@@ -253,50 +268,34 @@ pub fn f_erfcf(x: f32) -> f32 {
             return 1.0 + D[sgn as usize];
         }
         /* around 0, erfc(x) behaves as 1 - (odd polynomial) */
-        const C: [u64; 5] = [
-            0x3ff20dd750429b6d,
-            0xbfd812746b03610b,
-            0x3fbce2f218831d2f,
-            0xbf9b82c609607dcb,
-            0x3f7553af09b8008e,
-        ];
 
-        let fw0 = f_fmla(x2, f64::from_bits(C[4]), f64::from_bits(C[3]));
-        let fw1 = f_fmla(x2, fw0, f64::from_bits(C[2]));
-        let fw2 = f_fmla(x2, fw1, f64::from_bits(C[1]));
+        let fw0 = f_fmla(x2, opq_k[0], opq_k[1]);
+        let fw1 = f_fmla(x2, fw0, opq_k[2]);
+        let fw2 = f_fmla(x2, fw1, opq_k[3]);
 
-        let f0 = x as f64 * f_fmla(x2, fw2, f64::from_bits(C[0]));
+        let f0 = x as f64 * f_fmla(x2, fw2, opq_k[4]);
         return (1.0 - f0) as f32;
     }
 
     /* now -0x1.ea8f94p+1 <= x <= 0x1.41bbf8p+3, with |x| > 0x1.7p-4 */
-    const ILN2: f64 = f64::from_bits(0x3ff71547652b82fe);
-    const LN2H: f64 = f64::from_bits(0x3f762e42fefa0000);
-    const LN2L: f64 = f64::from_bits(0x3d0cf79abd6f5dc8);
 
-    let jt = dd_fmla(x2, ILN2, -(1024. + f64::from_bits(0x3f70000000000000))).to_bits();
+    let jt = dd_fmla(x2, opq_k[5], -(1024. + f64::from_bits(0x3f70000000000000))).to_bits();
     let j: i64 = ((jt << 12) as i64) >> 48;
     let sf = ((j >> 7) as u64)
         .wrapping_add(0x3ffu64 | (sgn as u64) << 11)
         .wrapping_shl(52);
 
-    const CH: [u64; 4] = [
-        0xbfdffffffffff333,
-        0x3fc5555555556a14,
-        0xbfa55556666659b4,
-        0x3f81111074cc7b22,
-    ];
-    let d = f_fmla(LN2L, j as f64, f_fmla(LN2H, j as f64, x2));
+    let d = f_fmla(opq_k[6], j as f64, f_fmla(opq_k[7], j as f64, x2));
     let d2 = d * d;
     let e0 = f64::from_bits(ERR0[(j & 127) as usize]);
 
-    let fw0 = f_fmla(d, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
-    let fw1 = f_fmla(d, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
+    let fw0 = f_fmla(d, opq_k[8], opq_k[9]);
+    let fw1 = f_fmla(d, opq_k[10], f64::from_bits(0xbfdffffffffff333));
     let fw2 = f_fmla(d2, fw0, fw1);
 
     let f = f_fmla(d2, fw2, d);
 
-    let ct = ERFC_COEFFS[i as usize];
+    let ct = ERFC_COEFFS.0[i as usize];
     let z = (axd - f64::from_bits(ct[0])) / (axd + f64::from_bits(ct[1]));
     let z2 = z * z;
     let z4 = z2 * z2;

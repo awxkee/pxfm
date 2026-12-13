@@ -36,11 +36,20 @@ fn cospif_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let x = f32::from_bits(x_abs);
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0xc013bd3cc9be43f7),
+        f64::from_bits(0x40103c1f08091fe0),
+        f64::from_bits(0xbff55d3ba3d94835),
+        f64::from_bits(0x3fce173c2a00e74e),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= 1/16
     if x_abs <= 0x3d80_0000u32 {
         // |x| < 0.00000009546391
         if x_abs < 0x38a2_f984u32 {
+            crate::common::cold_path();
             #[cfg(any(
                 all(
                     any(target_arch = "x86", target_arch = "x86_64"),
@@ -76,16 +85,17 @@ fn cospif_gen_impl(x: f32) -> f32 {
         let p = f_polyeval5(
             x2,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xc013bd3cc9be43f7),
-            f64::from_bits(0x40103c1f08091fe0),
-            f64::from_bits(0xbff55d3ba3d94835),
-            f64::from_bits(0x3fce173c2a00e74e),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return p as f32;
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
     if x_abs >= 0x4b00_0000u32 {
+        crate::common::cold_path();
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
@@ -122,11 +132,20 @@ unsafe fn cospif_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let x = f32::from_bits(x_abs);
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0xc013bd3cc9be43f7),
+        f64::from_bits(0x40103c1f08091fe0),
+        f64::from_bits(0xbff55d3ba3d94835),
+        f64::from_bits(0x3fce173c2a00e74e),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= 1/16
     if x_abs <= 0x3d80_0000u32 {
         // |x| < 0.00000009546391
         if x_abs < 0x38a2_f984u32 {
+            crate::common::cold_path();
             return f32::mul_add(x, f32::from_bits(0xb3000000), 1.);
         }
 
@@ -143,16 +162,17 @@ unsafe fn cospif_fma_impl(x: f32) -> f32 {
         let p = d_polyeval5(
             x2,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xc013bd3cc9be43f7),
-            f64::from_bits(0x40103c1f08091fe0),
-            f64::from_bits(0xbff55d3ba3d94835),
-            f64::from_bits(0x3fce173c2a00e74e),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return p as f32;
     }
 
     // Numbers greater or equal to 2^23 are always integers or NaN
     if x_abs >= 0x4b00_0000u32 {
+        crate::common::cold_path();
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }

@@ -28,201 +28,161 @@
  */
 use crate::double_double::DoubleDouble;
 use crate::exponents::auxiliary::fast_ldexp;
-use crate::exponents::exp::{EXP_REDUCE_T0, EXP_REDUCE_T1, to_denormal};
+use crate::exponents::exp::to_denormal;
 use crate::exponents::expf::{ExpfBackend, GenericExpfBackend};
-use crate::rounding::CpuRoundTiesEven;
-use std::hint::black_box;
+use crate::exponents::{EXP_SHIFT, exp2_table, rational128_exp10};
 
-#[inline]
-fn exp10_poly_dd(z: DoubleDouble) -> DoubleDouble {
-    const C: [(u64, u64); 6] = [
-        (0xbcaf48ad494ea102, 0x40026bb1bbb55516),
-        (0xbcae2bfab318d399, 0x40053524c73cea69),
-        (0x3ca81f50779e162b, 0x4000470591de2ca4),
-        (0x3c931a5cc5d3d313, 0x3ff2bd7609fd98c4),
-        (0x3c8910de8c68a0c2, 0x3fe1429ffd336aa3),
-        (0xbc605e703d496537, 0x3fca7ed7086882b4),
-    ];
+/// 10^x = 2^ie * z * 10^dx (see exp2_table) ~ 2^ie * (z.hi + z.hi*q + z.lo) with
+/// q ~ 10^dx - 1, |q| < 2^-15.5.
+#[inline(always)]
+pub(crate) fn exp10_reduce<B: ExpfBackend>(x: f64, bk: &B) -> (DoubleDouble, f64, i64) {
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0x40ea934f0979a371),
+        f64::from_bits(0x3ef3441350000000),
+        f64::from_bits(0x3d23ef3fde623e25),
+        f64::from_bits(0x4000470591dfbd0e),
+        f64::from_bits(0x40053524c73e9d27),
+        f64::from_bits(0xbcaf48ad494ea3e9),
+        f64::from_bits(0x40026bb1bbb55516),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let [r] = DoubleDouble::horner_pairs_quick_px(z, [&C[1..]]);
-    DoubleDouble::quick_mul_add(r, z, DoubleDouble::from_bit_pair(C[0]))
+    // k = round(x*S) (without FMA, x*S is rounded first, by at most 2^-29)
+    let kd = bk.fma(x, opq_k[0], EXP_SHIFT);
+    let (ie, z) = exp2_table(kd, bk);
+    let t = kd - EXP_SHIFT;
+    // log10(2)/2^14 = L10HI + L10LO + O(2^-98.3). L10HI has 28 bits and |t| < 2^23, so
+    // t*L10HI and x - t*L10HI are exact, with or without FMA; |dx| < 2^-15.7.
+    let dx = bk.fma(t, -opq_k[1], x);
+    let dx = bk.fma(t, -opq_k[2], dx);
+    // 10^dx - 1 = (C1HI + C1LO)*dx + dx^2*(C2 + C3*dx) within 2^-67.7 for
+    // |dx| <= log10(2)/2^15, where C1HI + C1LO is log(10) within 2^-106 (Sollya).
+    let r = bk.fma(dx, opq_k[3], opq_k[4]);
+    let w = bk.fma(dx * dx, r, dx * opq_k[5]);
+    (z, bk.fma(dx, opq_k[6], w), ie)
 }
 
+/// As EXP2_ERR for exp2, plus the error of dx (rounding 2^-70.7, log10(2) split
+/// 2^23*2^-98.3), times log(10) and z.hi: 1.15. Total 9.0, so EXP10_ERR = 10*2^-68.
+const EXP10_ERR: f64 = f64::from_bits(0x3be4000000000000);
+
 #[cold]
-fn as_exp10_accurate(x: f64) -> f64 {
-    let mut ix = x.to_bits();
-    let t = (f64::from_bits(0x40ca934f0979a371) * x).cpu_round_ties_even();
-    let jt: i64 = unsafe {
-        t.to_int_unchecked::<i64>() // t is already integer, this is just a conversion
-    };
-    let i1 = jt & 0x3f;
-    let i0 = (jt >> 6) & 0x3f;
-    let ie = jt >> 12;
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i0 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
-    let dt = DoubleDouble::quick_mult(t0, t1);
-
-    const L0: f64 = f64::from_bits(0x3f13441350800000);
-    const L1: f64 = f64::from_bits(0xbd1f79fef311f12b);
-    const L2: f64 = f64::from_bits(0xb9aac0b7c917826b);
-
-    let dx = x - L0 * t;
-    let dx_dd = DoubleDouble::quick_mult_f64(DoubleDouble::new(L2, L1), t);
-    let dz = DoubleDouble::full_add_f64(dx_dd, dx);
-    let mut f = exp10_poly_dd(dz);
-    f = DoubleDouble::quick_mult(dz, f);
-
-    let mut zfh: f64;
-
-    if ix < 0xc0733a7146f72a42u64 {
-        if (jt & 0xfff) == 0 {
-            f = DoubleDouble::from_exact_add(f.hi, f.lo);
-            let zt = DoubleDouble::from_exact_add(dt.hi, f.hi);
-            f.hi = zt.lo;
-            f = DoubleDouble::from_exact_add(f.hi, f.lo);
-            ix = f.hi.to_bits();
-            if (ix.wrapping_shl(12)) == 0 {
-                let l = f.lo.to_bits();
-                let sfh: i64 = ((ix as i64) >> 63) ^ ((l as i64) >> 63);
-                ix = ix.wrapping_add(((1i64 << 51) ^ sfh) as u64);
-            }
-            zfh = zt.hi + f64::from_bits(ix);
-        } else {
-            f = DoubleDouble::quick_mult(f, dt);
-            f = DoubleDouble::add(dt, f);
-            f = DoubleDouble::from_exact_add(f.hi, f.lo);
-            zfh = f.hi;
-        }
-        zfh = fast_ldexp(zfh, ie as i32);
-    } else {
-        ix = (1u64.wrapping_sub(ie as u64)) << 52;
-        f = DoubleDouble::quick_mult(f, dt);
-        f = DoubleDouble::add(dt, f);
-
-        let zt = DoubleDouble::from_exact_add(f64::from_bits(ix), f.hi);
-        f.hi = zt.hi;
-        f.lo += zt.lo;
-
-        zfh = to_denormal(f.to_f64());
+#[inline(never)]
+fn exp10_accurate(x: f64) -> f64 {
+    // 10^23 = 5^23*2^23, with 5^23 odd and of 54 bits, is the only midpoint among the
+    // values of 10^x (10^x is a dyadic number only for integers x >= 0): it rounds to
+    // even, which no approximation can decide.
+    if x == 23.0 {
+        return f64::from_bits(0x44b52d02c7e14af6);
     }
-    zfh
+    rational128_exp10(x).fast_as_f64()
+}
+
+/// |x| <= 2^-56, |x| > 307.65 (subnormal results, results near overflow,
+/// over/underflow), infinities and NaN.
+#[inline(always)]
+fn exp10_special<B: ExpfBackend>(x: f64, bk: B) -> f64 {
+    let ix = x.to_bits();
+    if ix.wrapping_sub(0xc0733a7146f72a42) < 0xc07439b746e36b53 - 0xc0733a7146f72a42 {
+        // log10(2^-1075) < x < log10(2^-1022): subnormal result, as for exp. With
+        // c = 2^(-1022-ie), which scales to 2^-1022, c + 10^x/2^ie rounds at the
+        // subnormal ulp, and clearing the exponent of the sum leaves the subnormal
+        // result. Here 10^x/2^ie < c.
+        let (z, q, ie) = exp10_reduce(x, &bk);
+        let c = f64::from_bits(((1 - ie) as u64) << 52);
+        let s = DoubleDouble::from_exact_add(c, z.hi);
+        // s.lo + lo is rounded within 2^-53*(c*2^-53 + 2^-14): add that to the bound.
+        let e = bk.fma(
+            c,
+            f64::from_bits(0x3950000000000000),
+            EXP10_ERR + f64::from_bits(0x3bc0000000000000),
+        );
+        let ub = s.hi + (s.lo + bk.fma(z.hi, q, z.lo + e));
+        let lb = s.hi + (s.lo + bk.fma(z.hi, q, z.lo - e));
+        if ub != lb {
+            return exp10_accurate(x);
+        }
+        return to_denormal(lb);
+    }
+    let aix = ix & 0x7fff_ffff_ffff_ffff;
+    // 10^x rounds to 1 to nearest for |x| <= 2^-56 (< 2^-54/log(10))
+    if aix <= 0x3c70000000000000 {
+        return 1.0 + x;
+    }
+    if aix >= 0x7ff0000000000000 {
+        if aix > 0x7ff0000000000000 {
+            return x + x; // NaN
+        }
+        return if (ix >> 63) != 0 { 0.0 } else { x };
+    }
+    if (ix >> 63) != 0 {
+        // x <= log10(2^-1075): rounds to 0
+        return f64::from_bits(0x18000000000000) * f64::from_bits(0x3c80000000000000);
+    }
+    if aix >= 0x40734413509f79ff {
+        // 10^x >= DBL_MAX + ulp/2
+        let z = std::hint::black_box(f64::from_bits(0x7fe0000000000000));
+        return z * z;
+    }
+    // log10(2^1022) <= x < log10(2^1024): ie can reach 1024, so scale through the
+    // exponent bits; the result stays finite.
+    let (z, q, ie) = exp10_reduce(x, &bk);
+    let ub = z.hi + bk.fma(z.hi, q, z.lo + EXP10_ERR);
+    let lb = z.hi + bk.fma(z.hi, q, z.lo - EXP10_ERR);
+    if ub != lb {
+        return exp10_accurate(x);
+    }
+    fast_ldexp(lb, ie as i32)
 }
 
 #[inline(always)]
-fn exp10_gen<B: ExpfBackend>(x: f64, backend: B) -> f64 {
-    let mut ix = x.to_bits();
-    let aix = ix & 0x7fff_ffff_ffff_ffff;
-    if aix > 0x40734413509f79feu64 {
-        // |x| > 0x40734413509f79fe
-        if aix > 0x7ff0000000000000u64 {
-            return x + x;
-        } // nan
-        if aix == 0x7ff0000000000000u64 {
-            return if (ix >> 63) != 0 { 0.0 } else { x };
-        }
-        if (ix >> 63) == 0 {
-            return f64::from_bits(0x7fe0000000000000) * 2.0; // x > 308.255
-        }
-        if aix > 0x407439b746e36b52u64 {
-            // x < -323.607
-            return black_box(f64::from_bits(0x0018000000000000))
-                * black_box(f64::from_bits(0x3c80000000000000));
-        }
+fn exp10_gen<B: ExpfBackend>(x: f64, bk: B, special: fn(f64) -> f64) -> f64 {
+    let aix = x.to_bits() & 0x7fff_ffff_ffff_ffff;
+    // 2^-56 < |x| <= 307.6526555685887, the largest double below log10(2^1022): the
+    // result is normal and -1022 <= ie <= 1022, so 2^ie is a normal double. Exact
+    // results (10^n for 0 <= n <= 22) lie on doubles, away from rounding boundaries.
+    if aix.wrapping_sub(0x3c70000000000001) >= 0x40733a7146f72a41 - 0x3c70000000000000 {
+        return special(x);
     }
-
-    // check x integer to avoid a spurious inexact exception
-    if ix.wrapping_shl(16) == 0 && (aix >> 48) <= 0x4036 {
-        let kx = backend.round_ties_even(x);
-        if kx == x {
-            let k = kx as i64;
-            if k >= 0 {
-                let mut r = 1.0;
-                for _ in 0..k {
-                    r *= 10.0;
-                }
-                return r;
-            }
-        }
+    let (z, q, ie) = exp10_reduce(x, &bk);
+    let ub = z.hi + bk.fma(z.hi, q, z.lo + EXP10_ERR);
+    let lb = z.hi + bk.fma(z.hi, q, z.lo - EXP10_ERR);
+    if ub != lb {
+        return exp10_accurate(x);
     }
-    /* avoid spurious underflow: for |x| <= 2.41082e-17
-    exp10(x) rounds to 1 to nearest */
-    if aix <= 0x3c7bcb7b1526e50eu64 {
-        return 1.0 + x; // |x| <= 2.41082e-17
-    }
-    let t = backend.round_ties_even(f64::from_bits(0x40ca934f0979a371) * x);
-    let jt: i64 = unsafe { t.to_int_unchecked::<i64>() }; // t is already integer this is just a conversion
-    let i1 = jt & 0x3f;
-    let i0 = (jt >> 6) & 0x3f;
-    let ie = jt >> 12;
-    let t00 = EXP_REDUCE_T0[i0 as usize];
-    let t01 = EXP_REDUCE_T1[i1 as usize];
-    let t0 = DoubleDouble::from_bit_pair(t00);
-    let t1 = DoubleDouble::from_bit_pair(t01);
-    let mut tz = backend.quick_mult(t0, t1);
-    const L0: f64 = f64::from_bits(0x3f13441350800000);
-    const L1: f64 = f64::from_bits(0x3d1f79fef311f12b);
-    let dx = backend.fma(-L1, t, backend.fma(-L0, t, x));
-    let dx2 = dx * dx;
+    lb * f64::from_bits(((ie + 1023) as u64) << 52)
+}
 
-    const CH: [u64; 4] = [
-        0x40026bb1bbb55516,
-        0x40053524c73cea69,
-        0x4000470591fd74e1,
-        0x3ff2bd760a1f32a5,
-    ];
+#[cold]
+#[inline(never)]
+fn exp10_special_gen(x: f64) -> f64 {
+    exp10_special(x, GenericExpfBackend {})
+}
 
-    let p0 = backend.fma(dx, f64::from_bits(CH[1]), f64::from_bits(CH[0]));
-    let p1 = backend.fma(dx, f64::from_bits(CH[3]), f64::from_bits(CH[2]));
-
-    let p = backend.fma(dx2, p1, p0);
-
-    let mut fh = tz.hi;
-    let fx = tz.hi * dx;
-    let mut fl = backend.fma(fx, p, tz.lo);
-    const EPS: f64 = 1.63e-19;
-    if ix < 0xc0733a7146f72a42u64 {
-        // x > -307.653
-        // x > -0x1.33a7146f72a42p+8
-        let ub = fh + (fl + EPS);
-        let lb = fh + (fl - EPS);
-
-        if lb != ub {
-            return as_exp10_accurate(x);
-        }
-        fh = fast_ldexp(fh + fl, ie as i32);
-    } else {
-        // x <= -307.653: exp10(x) < 2^-1022
-        ix = 1u64.wrapping_sub(ie as u64).wrapping_shl(52);
-        tz = DoubleDouble::from_exact_add(f64::from_bits(ix), fh);
-        fh = tz.hi;
-        fl += tz.lo;
-
-        let ub = fh + (fl + EPS);
-        let lb = fh + (fl - EPS);
-
-        if lb != ub {
-            return as_exp10_accurate(x);
-        }
-
-        fh = to_denormal(fh + fl);
-    }
-    fh
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cold]
+#[inline(never)]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn exp10_special_fma(x: f64) -> f64 {
+    use crate::exponents::expf::FmaBackend;
+    exp10_special(x, FmaBackend {})
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx", enable = "fma")]
 unsafe fn exp10_fma_impl(x: f64) -> f64 {
     use crate::exponents::expf::FmaBackend;
-    exp10_gen(x, FmaBackend {})
+    exp10_gen(x, FmaBackend {}, |x| unsafe { exp10_special_fma(x) })
 }
 
 /// Computes exp10
 ///
-/// Max found ULP 0.5
+/// Correctly rounded (to nearest).
 pub fn f_exp10(x: f64) -> f64 {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        exp10_gen(x, GenericExpfBackend {})
+        exp10_gen(x, GenericExpfBackend {}, exp10_special_gen)
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -235,7 +195,7 @@ pub fn f_exp10(x: f64) -> f64 {
                 exp10_fma_impl
             } else {
                 fn def_exp10(x: f64) -> f64 {
-                    exp10_gen(x, GenericExpfBackend {})
+                    exp10_gen(x, GenericExpfBackend {}, exp10_special_gen)
                 }
                 def_exp10
             }
@@ -250,6 +210,14 @@ mod tests {
 
     #[test]
     fn test_exp10f() {
+        // hard cases from the CORE-MATH worst-case list (checked against MPFR)
+        for (x, expected) in [
+            (0x3fd12e02aa997af2, 0x3ffdafa4a686c17f),
+            (0x3f57c3ddd23ac8ca, 0x3ff00db40291e4f5),
+            (0xbf0485426a688467, 0x3fefff4301df6b37),
+        ] {
+            assert_eq!(f_exp10(f64::from_bits(x)).to_bits(), expected, "x = {x:#x}");
+        }
         assert_eq!(f_exp10(-3.370739843267434), 0.00042585343701025656);
         assert_eq!(f_exp10(1.), 10.0);
         assert_eq!(f_exp10(2.), 100.0);
@@ -261,6 +229,29 @@ mod tests {
         assert_eq!(f_exp10(f64::INFINITY), f64::INFINITY);
         assert_eq!(f_exp10(f64::NEG_INFINITY), 0.);
         assert!(f_exp10(f64::NAN).is_nan());
+        // exact results, and 10^23, a midpoint rounding to even
+        let mut p = 1.0;
+        for n in 0..=22 {
+            assert_eq!(f_exp10(n as f64), p);
+            p *= 10.0;
+        }
+        assert_eq!(f_exp10(23.0).to_bits(), 0x44b52d02c7e14af6);
+        // overflow threshold, and around log10(2^1022) where the hot path ends
+        assert!(f_exp10(f64::from_bits(0x40734413509f79fe)).is_finite());
+        assert_eq!(f_exp10(f64::from_bits(0x40734413509f79ff)), f64::INFINITY);
+        for b in [
+            0x40733a7146f72a40u64,
+            0x40733a7146f72a41,
+            0x40733a7146f72a42,
+        ] {
+            let x = f64::from_bits(b);
+            let r = f_exp10(x);
+            assert!(r > 4.4e307 && r < 4.5e307, "x = {x}");
+        }
+        assert_eq!(
+            rational128_exp10(23.0).fast_as_f64().to_bits() & !1,
+            0x44b52d02c7e14af6
+        );
         for (x, expected) in [
             (f64::from_bits(0xc073_3a71_46f7_2a42), 0x000f_ffff_ffff_ffe3),
             (-308.0, 0x0007_30d6_7819_e8d2),
@@ -272,7 +263,10 @@ mod tests {
             (-324.0, 0x0000_0000_0000_0000),
         ] {
             assert_eq!(f_exp10(x).to_bits(), expected);
-            assert_eq!(exp10_gen(x, GenericExpfBackend {}).to_bits(), expected);
+            assert_eq!(
+                exp10_gen(x, GenericExpfBackend {}, exp10_special_gen).to_bits(),
+                expected
+            );
         }
     }
 }

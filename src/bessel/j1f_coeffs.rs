@@ -101,7 +101,7 @@ for i in range(0, len(intervals)):
 print("];")
 ```
 **/
-pub(crate) static J1F_COEFFS: [[u64; 14]; 47] = [
+pub(crate) static J1F_COEFFS: crate::common::Al16<[[u64; 14]; 47]> = crate::common::Al16([
     [
         0x3fe29ea3d19f035d,
         0xbce22d3695a081b6,
@@ -854,4 +854,4 @@ pub(crate) static J1F_COEFFS: [[u64; 14]; 47] = [
         0xbde9e8488fabd47c,
         0x3d7a620fb02a1ce9,
     ],
-];
+]);
