@@ -26,404 +26,33 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::acospi::{INV_PI_DD, INV_PI_F128};
-use crate::common::f_fmla;
-use crate::double_double::DoubleDouble;
-use crate::dyadic_float::DyadicFloat128;
-use crate::rounding::CpuRound;
-use crate::tangent::atan2::{ATAN_I, atan_eval, atan2_hard};
+use crate::exponents::GenericExpfBackend;
+use crate::tangent::atan2_core::atan2_fast;
 
-/// If one of arguments is too huge or too small, extended precision is required for
-/// case with big exponent difference
-#[cold]
-fn atan2pi_big_exp_difference_hard(
-    num: f64,
-    den: f64,
-    x_sign: usize,
-    y_sign: usize,
-    recip: bool,
-    final_sign: f64,
-) -> f64 {
-    const ZERO: DoubleDouble = DoubleDouble::new(0.0, 0.0);
-    const MZERO: DoubleDouble = DoubleDouble::new(-0.0, -0.0);
-    static CONST_ADJ_INV_PI: crate::common::Al16<[[[DoubleDouble; 2]; 2]; 2]> =
-        crate::common::Al16([
-            [
-                [ZERO, DoubleDouble::new(0., -1. / 2.)],
-                [MZERO, DoubleDouble::new(0., -1. / 2.)],
-            ],
-            [
-                [DoubleDouble::new(0., -1.), DoubleDouble::new(0., 1. / 2.)],
-                [DoubleDouble::new(0., -1.), DoubleDouble::new(0., 1. / 2.)],
-            ],
-        ]);
-    let const_term = CONST_ADJ_INV_PI.0[x_sign][y_sign][recip as usize];
-    let scaled_div = DyadicFloat128::from_div_f64(num, den) * INV_PI_F128;
-    let sign_f128 = DyadicFloat128::new_from_f64(final_sign);
-    let p = DyadicFloat128::new_from_f64(const_term.hi * final_sign);
-    let p1 = sign_f128 * (DyadicFloat128::new_from_f64(const_term.lo) + scaled_div);
-    let r = p + p1;
-    r.fast_as_f64()
-}
-
-/// The slow path as a separate function returning f64, so that the fast path
-/// needs no stack frame for the DyadicFloat128 result.
-#[cold]
-#[inline(never)]
-fn atan2pi_hard_f64(y: f64, x: f64) -> f64 {
-    (atan2_hard(y, x) * INV_PI_F128).fast_as_f64()
-}
-
-static IS_NEG: [f64; 2] = [1.0, -1.0];
-const ZERO: DoubleDouble = DoubleDouble::new(0.0, 0.0);
-const MZERO: DoubleDouble = DoubleDouble::new(-0.0, -0.0);
-const PI: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0x3ca1a62633145c07),
-    f64::from_bits(0x400921fb54442d18),
-);
-const MPI: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0xbca1a62633145c07),
-    f64::from_bits(0xc00921fb54442d18),
-);
-const PI_OVER_2: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0x3c91a62633145c07),
-    f64::from_bits(0x3ff921fb54442d18),
-);
-const MPI_OVER_2: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0xbc91a62633145c07),
-    f64::from_bits(0xbff921fb54442d18),
-);
-const PI_OVER_4: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0x3c81a62633145c07),
-    f64::from_bits(0x3fe921fb54442d18),
-);
-const THREE_PI_OVER_4: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0x3c9a79394c9e8a0a),
-    f64::from_bits(0x4002d97c7f3321d2),
-);
-
-// Adjustment for constant term:
-//   CONST_ADJ[x_sign][y_sign][recip]
-static CONST_ADJ: crate::common::Al16<[[[DoubleDouble; 2]; 2]; 2]> = crate::common::Al16([
-    [[ZERO, MPI_OVER_2], [MZERO, MPI_OVER_2]],
-    [[MPI, PI_OVER_2], [MPI, PI_OVER_2]],
-]);
-
-#[inline(always)]
-fn atan2pi_gen_impl(y: f64, x: f64) -> f64 {
-    let x_sign = x.is_sign_negative() as usize;
-    let y_sign = y.is_sign_negative() as usize;
-    let x_bits = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let y_bits = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let x_abs = x_bits;
-    let y_abs = y_bits;
-    let recip = x_abs < y_abs;
-    let mut min_abs = if recip { x_abs } else { y_abs };
-    let mut max_abs = if !recip { x_abs } else { y_abs };
-    let mut min_exp = min_abs.wrapping_shr(52);
-    let mut max_exp = max_abs.wrapping_shr(52);
-
-    let mut num = f64::from_bits(min_abs);
-    let mut den = f64::from_bits(max_abs);
-
-    // Check for exceptional cases, whether inputs are 0, inf, nan, or close to
-    // overflow, or close to underflow.
-    if max_exp > 0x7ffu64 - 128u64 || min_exp < 128u64 {
-        crate::common::cold_path();
-        if x.is_nan() || y.is_nan() {
-            return f64::NAN;
-        }
-        let x_except = if x == 0.0 {
-            0
-        } else if x.is_infinite() {
-            2
-        } else {
-            1
-        };
-        let y_except = if y == 0.0 {
-            0
-        } else if y.is_infinite() {
-            2
-        } else {
-            1
-        };
-
-        // Exceptional cases:
-        //   EXCEPT[y_except][x_except][x_is_neg]
-        // with x_except & y_except:
-        //   0: zero
-        //   1: finite, non-zero
-        //   2: infinity
-        static EXCEPTS: crate::common::Al16<[[[DoubleDouble; 2]; 3]; 3]> = crate::common::Al16([
-            [[ZERO, PI], [ZERO, PI], [ZERO, PI]],
-            [[PI_OVER_2, PI_OVER_2], [ZERO, ZERO], [ZERO, PI]],
-            [
-                [PI_OVER_2, PI_OVER_2],
-                [PI_OVER_2, PI_OVER_2],
-                [PI_OVER_4, THREE_PI_OVER_4],
-            ],
-        ]);
-
-        if (x_except != 1) || (y_except != 1) {
-            let mut r = EXCEPTS.0[y_except][x_except][x_sign];
-            r = DoubleDouble::quick_mult(r, INV_PI_DD);
-            return f_fmla(IS_NEG[y_sign], r.hi, IS_NEG[y_sign] * r.lo);
-        }
-        let scale_up = min_exp < 128u64;
-        let scale_down = max_exp > 0x7ffu64 - 128u64;
-        // At least one input is denormal, multiply both numerator and denominator
-        // by some large enough power of 2 to normalize denormal inputs.
-        if scale_up {
-            num *= f64::from_bits(0x43f0000000000000);
-            if !scale_down {
-                den *= f64::from_bits(0x43f0000000000000);
-            }
-        } else if scale_down {
-            den *= f64::from_bits(0x3bf0000000000000);
-            if !scale_up {
-                num *= f64::from_bits(0x3bf0000000000000);
-            }
-        }
-
-        min_abs = num.to_bits();
-        max_abs = den.to_bits();
-        min_exp = min_abs.wrapping_shr(52);
-        max_exp = max_abs.wrapping_shr(52);
-    }
-
-    let final_sign = IS_NEG[((x_sign != y_sign) != recip) as usize];
-    let const_term = CONST_ADJ.0[x_sign][y_sign][recip as usize];
-    let exp_diff = max_exp - min_exp;
-    // We have the following bound for normalized n and d:
-    //   2^(-exp_diff - 1) < n/d < 2^(-exp_diff + 1).
-    if exp_diff > 54 {
-        crate::common::cold_path();
-        if max_exp >= 1075 || min_exp < 970 {
-            return atan2pi_big_exp_difference_hard(num, den, x_sign, y_sign, recip, final_sign);
-        }
-        let z = DoubleDouble::from_exact_mult(final_sign, const_term.hi);
-        let mut divided = DoubleDouble::from_exact_div(num, den);
-        divided = DoubleDouble::f64_add(const_term.lo, divided);
-        divided = DoubleDouble::quick_mult_f64(divided, final_sign);
-        let r = DoubleDouble::add(z, divided);
-        let p = DoubleDouble::quick_mult(INV_PI_DD, r);
-        return p.to_f64();
-    }
-
-    let mut k = (64.0 * num / den).cpu_round();
-    let idx = k as u64;
-    // k = idx / 64
-    k *= f64::from_bits(0x3f90000000000000);
-
-    // Range reduction:
-    // atan(n/d) - atan(k/64) = atan((n/d - k/64) / (1 + (n/d) * (k/64)))
-    //                        = atan((n - d * k/64)) / (d + n * k/64))
-    let num_k = DoubleDouble::from_exact_mult(num, k);
-    let den_k = DoubleDouble::from_exact_mult(den, k);
-
-    // num_dd = n - d * k
-    let num_dd = DoubleDouble::from_exact_add(num - den_k.hi, -den_k.lo);
-    // den_dd = d + n * k
-    let mut den_dd = DoubleDouble::from_exact_add(den, num_k.hi);
-    den_dd.lo += num_k.lo;
-
-    // q = (n - d * k) / (d + n * k)
-    let q = DoubleDouble::div(num_dd, den_dd);
-    // p ~ atan(q)
-    let p = atan_eval(q);
-
-    // idx <= 64 as num <= den.
-    let vlo = DoubleDouble::from_bit_pair(ATAN_I.0[(idx as usize).min(64)]);
-    // const_term + atan(k/64) does not depend on q, so it overlaps the division
-    // and the polynomial. |s.hi| >= |p.hi| unless s = 0 (no table offset and no
-    // constant term, then r = p), so a fast two-sum is exact here.
-    let s = DoubleDouble::add(const_term, vlo);
-    let rh = DoubleDouble::from_exact_add(s.hi, p.hi);
-    let r = DoubleDouble::new(rh.lo + (s.lo + p.lo), rh.hi);
-
-    let r = DoubleDouble::quick_mult(r, INV_PI_DD);
-
-    // p = atan(q) has relative error below 2^-66 (atan_eval), and |p| <= |r|:
-    // r = p without table offset and constant term, |atan(k/64)| >= 2^-6 > 2^-7
-    // >= |p| otherwise, and |r| >= pi/4 with a constant term. The table, the
-    // constants, the double-double division and additions add less than 2^-97
-    // relative, so the total stays below 2^-65.9 |r|.
-    let err = r.hi.abs() * f64::from_bits(0x3be0000000000000);
-
-    let ub = r.hi + (r.lo + err);
-    let lb = r.hi + (r.lo - err);
-
-    if ub == lb {
-        // then r.hi + r.lo also rounds to lb
-        return lb * final_sign;
-    }
-
-    atan2pi_hard_f64(y, x)
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
 #[target_feature(enable = "avx", enable = "fma")]
-unsafe fn atan2pi_fma_impl(y: f64, x: f64) -> f64 {
-    let x_sign = x.is_sign_negative() as usize;
-    let y_sign = y.is_sign_negative() as usize;
-    let x_bits = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let y_bits = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let x_abs = x_bits;
-    let y_abs = y_bits;
-    let recip = x_abs < y_abs;
-    let mut min_abs = if recip { x_abs } else { y_abs };
-    let mut max_abs = if !recip { x_abs } else { y_abs };
-    let mut min_exp = min_abs.wrapping_shr(52);
-    let mut max_exp = max_abs.wrapping_shr(52);
-
-    let mut num = f64::from_bits(min_abs);
-    let mut den = f64::from_bits(max_abs);
-
-    // Check for exceptional cases, whether inputs are 0, inf, nan, or close to
-    // overflow, or close to underflow.
-    if max_exp > 0x7ffu64 - 128u64 || min_exp < 128u64 {
-        crate::common::cold_path();
-        if x.is_nan() || y.is_nan() {
-            return f64::NAN;
-        }
-        let x_except = if x == 0.0 {
-            0
-        } else if x.is_infinite() {
-            2
-        } else {
-            1
-        };
-        let y_except = if y == 0.0 {
-            0
-        } else if y.is_infinite() {
-            2
-        } else {
-            1
-        };
-
-        // Exceptional cases:
-        //   EXCEPT[y_except][x_except][x_is_neg]
-        // with x_except & y_except:
-        //   0: zero
-        //   1: finite, non-zero
-        //   2: infinity
-        static EXCEPTS: crate::common::Al16<[[[DoubleDouble; 2]; 3]; 3]> = crate::common::Al16([
-            [[ZERO, PI], [ZERO, PI], [ZERO, PI]],
-            [[PI_OVER_2, PI_OVER_2], [ZERO, ZERO], [ZERO, PI]],
-            [
-                [PI_OVER_2, PI_OVER_2],
-                [PI_OVER_2, PI_OVER_2],
-                [PI_OVER_4, THREE_PI_OVER_4],
-            ],
-        ]);
-
-        if (x_except != 1) || (y_except != 1) {
-            let mut r = EXCEPTS.0[y_except][x_except][x_sign];
-            r = DoubleDouble::quick_mult_fma(r, INV_PI_DD);
-            return f64::mul_add(IS_NEG[y_sign], r.hi, IS_NEG[y_sign] * r.lo);
-        }
-        let scale_up = min_exp < 128u64;
-        let scale_down = max_exp > 0x7ffu64 - 128u64;
-        // At least one input is denormal, multiply both numerator and denominator
-        // by some large enough power of 2 to normalize denormal inputs.
-        if scale_up {
-            num *= f64::from_bits(0x43f0000000000000);
-            if !scale_down {
-                den *= f64::from_bits(0x43f0000000000000);
-            }
-        } else if scale_down {
-            den *= f64::from_bits(0x3bf0000000000000);
-            if !scale_up {
-                num *= f64::from_bits(0x3bf0000000000000);
-            }
-        }
-
-        min_abs = num.to_bits();
-        max_abs = den.to_bits();
-        min_exp = min_abs.wrapping_shr(52);
-        max_exp = max_abs.wrapping_shr(52);
-    }
-
-    let final_sign = IS_NEG[((x_sign != y_sign) != recip) as usize];
-    let const_term = CONST_ADJ.0[x_sign][y_sign][recip as usize];
-    let exp_diff = max_exp - min_exp;
-    // We have the following bound for normalized n and d:
-    //   2^(-exp_diff - 1) < n/d < 2^(-exp_diff + 1).
-    if exp_diff > 54 {
-        crate::common::cold_path();
-        if max_exp >= 1075 || min_exp < 970 {
-            return atan2pi_big_exp_difference_hard(num, den, x_sign, y_sign, recip, final_sign);
-        }
-        let z = DoubleDouble::from_exact_mult_fma(final_sign, const_term.hi);
-        let mut divided = DoubleDouble::from_exact_div_fma(num, den);
-        divided = DoubleDouble::f64_add(const_term.lo, divided);
-        divided = DoubleDouble::quick_mult_f64_fma(divided, final_sign);
-        let r = DoubleDouble::add(z, divided);
-        let p = DoubleDouble::quick_mult_fma(INV_PI_DD, r);
-        return p.to_f64();
-    }
-
-    let mut k = (64.0 * num / den).round();
-    let idx = k as u64;
-    // k = idx / 64
-    k *= f64::from_bits(0x3f90000000000000);
-
-    // Range reduction:
-    // atan(n/d) - atan(k/64) = atan((n/d - k/64) / (1 + (n/d) * (k/64)))
-    //                        = atan((n - d * k/64)) / (d + n * k/64))
-    let num_k = DoubleDouble::from_exact_mult_fma(num, k);
-    let den_k = DoubleDouble::from_exact_mult_fma(den, k);
-
-    // num_dd = n - d * k
-    let num_dd = DoubleDouble::from_exact_add(num - den_k.hi, -den_k.lo);
-    // den_dd = d + n * k
-    let mut den_dd = DoubleDouble::from_exact_add(den, num_k.hi);
-    den_dd.lo += num_k.lo;
-
-    // q = (n - d * k) / (d + n * k)
-    let q = DoubleDouble::div_fma(num_dd, den_dd);
-    // p ~ atan(q)
-    use crate::tangent::atan2::atan_eval_fma;
-    let p = atan_eval_fma(q);
-
-    // idx <= 64 as num <= den.
-    let vlo = DoubleDouble::from_bit_pair(ATAN_I.0[(idx as usize).min(64)]);
-    // const_term + atan(k/64) does not depend on q, so it overlaps the division
-    // and the polynomial. |s.hi| >= |p.hi| unless s = 0 (no table offset and no
-    // constant term, then r = p), so a fast two-sum is exact here.
-    let s = DoubleDouble::add(const_term, vlo);
-    let rh = DoubleDouble::from_exact_add(s.hi, p.hi);
-    let r = DoubleDouble::new(rh.lo + (s.lo + p.lo), rh.hi);
-
-    let r = DoubleDouble::quick_mult_fma(r, INV_PI_DD);
-
-    // p = atan(q) has relative error below 2^-66 (atan_eval), and |p| <= |r|:
-    // r = p without table offset and constant term, |atan(k/64)| >= 2^-6 > 2^-7
-    // >= |p| otherwise, and |r| >= pi/4 with a constant term. The table, the
-    // constants, the double-double division and additions add less than 2^-97
-    // relative, so the total stays below 2^-65.9 |r|.
-    let err = r.hi.abs() * f64::from_bits(0x3be0000000000000);
-
-    let ub = r.hi + (r.lo + err);
-    let lb = r.hi + (r.lo - err);
-
-    if ub == lb {
-        // then r.hi + r.lo also rounds to lb
-        return lb * final_sign;
-    }
-
-    atan2pi_hard_f64(y, x)
+unsafe fn atan2pi_fma(y: f64, x: f64) -> f64 {
+    atan2_fast::<_, true>(y, x, &crate::exponents::FmaBackend {})
 }
 
-/// Computes atan(x)/PI
+/// Computes atan2(y, x) / pi, the angle of the point (x, y) in half-turns, in (-1, 1].
 ///
-/// Max found ULP 0.5
+/// Correctly rounded.
 pub fn f_atan2pi(y: f64, x: f64) -> f64 {
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
     {
-        atan2pi_gen_impl(y, x)
+        atan2_fast::<_, true>(y, x, &GenericExpfBackend {})
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
     {
         use std::sync::OnceLock;
         static EXECUTOR: OnceLock<unsafe fn(f64, f64) -> f64> = OnceLock::new();
@@ -431,10 +60,10 @@ pub fn f_atan2pi(y: f64, x: f64) -> f64 {
             if std::arch::is_x86_feature_detected!("avx")
                 && std::arch::is_x86_feature_detected!("fma")
             {
-                atan2pi_fma_impl
+                atan2pi_fma
             } else {
                 fn def_atan2pi(y: f64, x: f64) -> f64 {
-                    atan2pi_gen_impl(y, x)
+                    atan2_fast::<_, true>(y, x, &GenericExpfBackend {})
                 }
                 def_atan2pi
             }
@@ -480,5 +109,66 @@ mod tests {
         assert_eq!(f_atan2pi(2.5e-14, -0.75), 0.9999999999999893);
         assert_eq!(f_atan2pi(7e-3, 0.9), 0.0024756936386181928);
         assert_eq!(f_atan2pi(1e-200, 3e-190), 1.0610329539459689e-11);
+    }
+
+    #[test]
+    fn test_atan2pi_out_of_range() {
+        // |x| or |y| outside 2^-900..2^991: scaled by a power of two first
+        // (references: mpmath, 400 bits)
+        let cases: [(u64, u64, u64); 10] = [
+            (0x7fefffffffffffff, 0x7fe55c576d815726, 0x3fd4025e1dde2f7f),
+            (0xffeab36d48e1acf0, 0x7fee42d130773b76, 0xbfcd74f2bcf1a765),
+            (0x7fe1ccf385ebc8a0, 0xffec7b1f3cac7433, 0x3fea4f66424480f8),
+            (0x0008000000000001, 0x000c000000000003, 0x3fc7f516f1bbd0a0),
+            (0x8000000000000003, 0x0000000000000005, 0xbfc604c7a4a11c61),
+            (0x0010000000000001, 0x8000000000007fff, 0x3fe000000000517c),
+            (0x00003739a252b281, 0x800e61acf033d1a4, 0x3fefd8e3967180d7),
+            (0x01a56e1fc2f8f359, 0x03d2b6044942f855, 0x3da75515a31ab13b),
+            (0x3ff0000000000000, 0x3c814b37f4b51f71, 0x3fe0000000000000),
+            (0xc004000000000000, 0x01a56e1fc2f8f359, 0xbfe0000000000000),
+        ];
+        for (y, x, r) in cases {
+            let (y, x) = (f64::from_bits(y), f64::from_bits(x));
+            assert_eq!(f_atan2pi(y, x).to_bits(), r, "atan2pi({y:e}, {x:e})");
+        }
+    }
+
+    #[test]
+    fn test_atan2pi_hard() {
+        // CORE-MATH worst cases that neither the fast nor the double-double
+        // test can round (references: MPFR)
+        let cases: [(u64, u64, u64); 4] = [
+            (0x434b4ede9b9ec864, 0xc332ea18ac06ced9, 0x3fe36557cf4c4f4d),
+            (0x448a45f854d5b62a, 0xc33922693b7d2a34, 0x3fe000004df47ac5),
+            (0x42a050fc84b8c330, 0xc31d35ed83bcb81c, 0x3feff49ef1332128),
+            (0x4440b51da2510b25, 0xc33bacfa07f774c0, 0x3fe000086fb860f8),
+        ];
+        for (y, x, r) in cases {
+            let (y, x) = (f64::from_bits(y), f64::from_bits(x));
+            assert_eq!(f_atan2pi(y, x).to_bits(), r, "atan2pi({y:e}, {x:e})");
+            assert_eq!(f_atan2pi(-y, x).to_bits(), r ^ (1 << 63));
+        }
+    }
+
+    #[test]
+    fn test_atan2pi_exact() {
+        let inf = f64::INFINITY;
+        for v in [1e-300, 1.0, 3.0, 1e300, f64::MAX] {
+            assert_eq!(f_atan2pi(v, v), 0.25);
+            assert_eq!(f_atan2pi(-v, v), -0.25);
+            assert_eq!(f_atan2pi(v, -v), 0.75);
+            assert_eq!(f_atan2pi(-v, -v), -0.75);
+        }
+        assert_eq!(f_atan2pi(0.0, 0.0).to_bits(), 0);
+        assert_eq!(f_atan2pi(-0.0, -0.0), -1.0);
+        assert_eq!(f_atan2pi(0.0, -2.0), 1.0);
+        assert_eq!(f_atan2pi(2.0, 0.0), 0.5);
+        assert_eq!(f_atan2pi(-2.0, -0.0), -0.5);
+        assert_eq!(f_atan2pi(inf, inf), 0.25);
+        assert_eq!(f_atan2pi(inf, -inf), 0.75);
+        assert_eq!(f_atan2pi(-1.0, inf).to_bits(), 1 << 63);
+        assert_eq!(f_atan2pi(1.0, -inf), 1.0);
+        assert_eq!(f_atan2pi(-inf, 5.0), -0.5);
+        assert!(f_atan2pi(f64::NAN, 1.0).is_nan());
     }
 }

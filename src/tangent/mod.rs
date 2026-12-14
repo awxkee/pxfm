@@ -28,6 +28,8 @@
  */
 mod atan;
 mod atan2;
+mod atan2_core;
+mod atan2_mp;
 mod atan2f;
 mod atan2pi;
 mod atan2pif;
