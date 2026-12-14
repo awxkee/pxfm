@@ -41,7 +41,6 @@ mod sinhf;
 mod tanh;
 mod tanhf;
 
-use crate::double_double::DoubleDouble;
 use crate::dyadic_float::DyadicFloat128;
 use crate::exponents::{LN2_F128, dyadic_div_small, rational128_exp};
 use crate::logs::log_dyadic;

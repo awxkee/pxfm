@@ -45,7 +45,7 @@ pub(crate) fn near_f32_midpoint(r: f64) -> bool {
 
 /// Rounds a double-double to f32 without double rounding: the head is first rounded to odd
 /// toward the tail, which f64's 29 extra bits then round correctly.
-fn dd_to_f32(r: DoubleDouble) -> f32 {
+pub(crate) fn dd_to_f32(r: DoubleDouble) -> f32 {
     let r = DoubleDouble::from_full_exact_add(r.hi, r.lo);
     let mut h = r.hi;
     if r.lo != 0. && h.to_bits() & 1 == 0 {

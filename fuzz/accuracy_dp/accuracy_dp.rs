@@ -202,6 +202,10 @@ fn test_method_2vals_ignore_nan1(
 }
 
 fn log1pmx(x: f64) -> Float {
+    // log(1+x) - x -> -inf as x -> +inf; MPFR would give inf - inf = NaN.
+    if x == f64::INFINITY {
+        return Float::with_val(250, f64::NEG_INFINITY);
+    }
     Float::with_val(250, x)
         .ln_1p()
         .sub(&Float::with_val(250, x))

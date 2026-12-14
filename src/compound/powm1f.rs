@@ -26,8 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bigint::{Offset, dyadic_to_f32};
 use crate::common::*;
-use crate::compound::bigint::{Offset, dyadic_to_f32};
 use crate::compound::compound_core::{f32_round_ulps, f32_round_ulps_normal};
 use crate::compound::compound_m1f::compoundf_expf_poly;
 use crate::compound::compoundf::{

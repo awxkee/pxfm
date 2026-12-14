@@ -26,8 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bigint::{Big, Offset, checked_pow_u128, pow_offset, pow_offset_u128};
 use crate::common::{dd_fmla, f_fmla, is_integer};
-use crate::compound::bigint::{Big, Offset, checked_pow_u128, pow_offset, pow_offset_u128};
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use crate::exponents::{EXP_REDUCE_T0, EXP_REDUCE_T1};

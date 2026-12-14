@@ -29,7 +29,7 @@
 #![deny(unreachable_pub)]
 mod fast_log;
 mod fast_log_dd;
-mod hard_f32;
+pub(crate) mod hard_f32;
 mod log;
 mod log10;
 mod log10f;

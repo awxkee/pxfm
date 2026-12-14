@@ -30,8 +30,8 @@
 //! double-double log(1 + x), and the exact (midpoint) check.
 //! Error bounds are certified in notes/compound_bounds.py.
 
+use crate::bigint::{Big, Offset, dyadic_to_f32, pow_offset};
 use crate::common::f_fmla;
-use crate::compound::bigint::{Big, Offset, dyadic_to_f32, pow_offset};
 use crate::compound::powm1::{EXPM1_TAYLOR, expm1_dyadic, pow_exact_dyadic};
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};

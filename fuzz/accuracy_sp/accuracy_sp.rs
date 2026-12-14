@@ -132,6 +132,10 @@ fn test_method_allow_not_normals(
 }
 
 fn log1pmxf(x: f32) -> Float {
+    // log(1+x) - x -> -inf as x -> +inf; MPFR would give inf - inf = NaN.
+    if x == f32::INFINITY {
+        return Float::with_val(90, f32::NEG_INFINITY);
+    }
     Float::with_val(90, x).ln_1p().sub(&Float::with_val(90, x))
 }
 

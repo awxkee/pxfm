@@ -30,7 +30,6 @@
 /// Computes 1/sqrt(x)
 ///
 /// Max ULP 0.5
-#[inline]
 pub fn f_rsqrtf(x: f32) -> f32 {
     let ix = x.to_bits();
 

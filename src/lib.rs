@@ -56,6 +56,7 @@ mod asinpi;
 mod asinpif;
 #[cfg(feature = "bessel")]
 mod bessel;
+mod bigint;
 mod bits;
 mod common;
 mod compound;
@@ -96,7 +97,6 @@ mod sinmx;
 mod square_root;
 mod tangent;
 mod triangle;
-mod triple_double;
 
 pub use acos::f_acos;
 pub use acosf::f_acosf;
