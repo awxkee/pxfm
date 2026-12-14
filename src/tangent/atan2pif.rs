@@ -27,6 +27,7 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 use crate::common::f_fmla;
+use crate::tangent::atan2_core::atan2f_hard;
 
 static OFF: [f32; 8] = [0.0, 0.5, 1.0, 0.5, -0.0, -0.5, -1.0, -0.5];
 static SGNF: [f32; 2] = [1., -1.];
@@ -135,7 +136,18 @@ fn atan2pif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32
 
         r = cn0 / cd0;
     }
-    fma(z, r, OFF[i as usize] as f64) as f32
+    let r = fma(z, r, OFF[i as usize] as f64);
+    // r is within 64 ulps of the result (measured: 6.1 ulps; the fit is off
+    // by 2^-53.7 and its positive coefficients keep the evaluation below
+    // ~40 ulps), so unless r is that close to a binary32 number or midpoint,
+    // r rounds correctly. That test means nothing below 2^-126, where the
+    // binary32 grid is coarser: those results take the slow path too.
+    let res = r.to_bits();
+    if ((res.wrapping_add(64)) & 0xfffffff) <= 128 || (res << 1) < (0x381 << 53) {
+        crate::common::cold_path();
+        return atan2f_hard::<true>(y, x);
+    }
+    r as f32
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -147,7 +159,6 @@ unsafe fn atan2pif_fma_impl(y: f32, x: f32) -> f32 {
 /// Computes atan(x/y) / PI
 ///
 /// Max found ULP 0.5
-#[inline]
 pub fn f_atan2pif(y: f32, x: f32) -> f32 {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
@@ -181,5 +192,35 @@ mod tests {
         assert_eq!(f_atan2pif(0.32131, 0.987565), 0.10012555);
         assert_eq!(f_atan2pif(532.32131, 12.987565), 0.49223542);
         assert_eq!(f_atan2pif(-754.32131, 12.987565), -0.494520042);
+    }
+
+    #[test]
+    fn test_atan2pif_hard() {
+        // the slow path, and results below 2^-126 (references: MPFR, mpmath)
+        let cases: [(u32, u32, u32); 9] = [
+            (0x4980baa6, 0xcad4220a, 0x3f73bb35),
+            (0x4f86a78b, 0xcb466b13, 0x3f003c09),
+            (0x438eb1b3, 0x4b77ba10, 0x36bbc05c),
+            (0x53916468, 0x49dd3ea0, 0x3efffff1),
+            (0x539feea4, 0xcb463a9f, 0x3f000033),
+            (0x3b927d78, 0x4b67f7e5, 0x2ecdd707),
+            (0x000116c2, 0x3f800000, 0x000058bb),
+            (0x00080000, 0x40400000, 0x0000d94d),
+            (0x00000001, 0x501502f9, 0x00000000),
+        ];
+        for (y, x, r) in cases {
+            let (y, x) = (f32::from_bits(y), f32::from_bits(x));
+            assert_eq!(f_atan2pif(y, x).to_bits(), r, "atan2pif({y:e}, {x:e})");
+            assert_eq!(
+                f_atan2pif(-y, x).to_bits(),
+                r | 0x8000_0000,
+                "atan2pif({:e}, {x:e})",
+                -y
+            );
+        }
+        assert_eq!(f_atan2pif(0.0, -3.0), 1.0);
+        assert_eq!(f_atan2pif(-0.0, -3.0), -1.0);
+        assert_eq!(f_atan2pif(5.0, 0.0), 0.5);
+        assert_eq!(f_atan2pif(-5.0, -0.0), -0.5);
     }
 }

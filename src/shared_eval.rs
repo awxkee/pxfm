@@ -51,24 +51,3 @@ pub(crate) fn poly_dd_3(x: DoubleDouble, poly: [(u64, u64); 3], l: f64) -> Doubl
 
     ch
 }
-
-#[inline]
-pub(crate) fn poly_dekker_generic<const N: usize>(
-    x: DoubleDouble,
-    poly: [(u64, u64); N],
-) -> DoubleDouble {
-    let zch = poly.last().unwrap();
-    let ach = f64::from_bits(zch.0);
-    let acl = f64::from_bits(zch.1);
-    let mut ch = DoubleDouble::new(acl, ach);
-
-    for zch in poly.iter().rev().skip(1) {
-        ch = DoubleDouble::quick_mult(ch, x);
-        let th = ch.hi + f64::from_bits(zch.0);
-        let tl = (f64::from_bits(zch.0) - th) + ch.hi;
-        ch.hi = th;
-        ch.lo += tl + f64::from_bits(zch.1);
-    }
-
-    ch
-}

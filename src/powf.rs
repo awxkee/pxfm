@@ -303,7 +303,7 @@ fn powf_dd<B: PowfBackend>(
     let dx2 = backend.fma(1.0 + dx, f64::from_bits(POWF_R2[idx2]), -1.0); // Exact
 
     let dx_dd = DoubleDouble::new(0.0, dx2);
-    static OPQ_K: crate::common::Opq<[f64; 30]> = crate::common::Opq([
+    static OPQ_K: Opq<[f64; 30]> = Opq([
         f64::from_bits(0x3c7777d0ffda25e0),
         f64::from_bits(0x3ff71547652b82fe),
         f64::from_bits(0xbc6777d101cf0a84),
