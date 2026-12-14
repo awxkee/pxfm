@@ -28,7 +28,7 @@
  */
 use crate::common::f_fmla;
 use crate::gamma::digamma::{digamma_core, digamma_row, digamma_row_1p};
-use crate::gamma::digamma_tables::{DIGAMMA_POLY, DIGAMMA_ROOT, DIGAMMA_ROOT_POLY};
+use crate::gamma::digamma_tables::{DIGAMMA_POLY, DIGAMMA_ROOT_POLY};
 use crate::gamma::lgamma_rf::lgamma_polyf;
 use crate::gamma::tgammaf::round_f64_to_f32;
 use crate::logs::simple_fast_log;
@@ -45,15 +45,19 @@ use crate::tangent::cotpif_core;
 fn digamma_asymptoticf(x: f64, half: f64) -> f64 {
     let y = 1. / x;
     let y2 = y * y;
-    // -B(2n)/(2n), n = 1..=6, the first omitted term is below 2^-58
-    let p = f_polyeval6(
-        y2,
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
         f64::from_bits(0xbfb5555555555555),
         f64::from_bits(0x3f81111111111111),
         f64::from_bits(0xbf70410410410410),
         f64::from_bits(0x3f71111111111111),
         f64::from_bits(0xbf7f07c1f07c1f08),
         f64::from_bits(0x3f95995995995996),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    // -B(2n)/(2n), n = 1..=6, the first omitted term is below 2^-58
+    let p = f_polyeval6(
+        y2, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5],
     );
     f_fmla(y, f_fmla(y, p, half), simple_fast_log(x))
 }
@@ -70,9 +74,16 @@ fn digammaf_fast(x: f32) -> (f64, f64) {
     if ax < 0.03125 {
         // digamma(x) = digamma(1 + x) - 1/x for both signs
         let y = 1. / dx;
-        let r = lgamma_polyf(dx, &DIGAMMA_POLY[0]) - y;
+        let r = lgamma_polyf(dx, &DIGAMMA_POLY.0[0]) - y;
         return (r, f_fmla(ax.recip(), ERR_REL, ERR_ABS));
     }
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x3ff762d86356be3f), // x0 hi: positive zero of digamma (triple-double hi, mid, lo)
+        f64::from_bits(0x3c9b86a722197829), // x0 mid: positive zero of digamma (triple-double hi, mid, lo)
+        f64::from_bits(0x400921fb54442d18), // PI
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if x > 0. {
         if x >= 16. {
             let r = digamma_asymptoticf(dx, -0.5);
@@ -80,10 +91,10 @@ fn digammaf_fast(x: f32) -> (f64, f64) {
         }
         if x >= 1. {
             // x - x0 is exact, x0 = 1.4616321449683623 is the positive zero
-            let th = dx - f64::from_bits(DIGAMMA_ROOT[0]);
+            let th = dx - opq_k[0];
             if th.abs() < 0.015625 {
                 // digamma(x0 + t) = t * q(t) to keep relative accuracy around the zero
-                let t = th - f64::from_bits(DIGAMMA_ROOT[1]);
+                let t = th - opq_k[1];
                 let r = t * lgamma_polyf(t, &DIGAMMA_ROOT_POLY);
                 return (r, r.abs() * ERR_REL);
             }
@@ -94,12 +105,11 @@ fn digammaf_fast(x: f32) -> (f64, f64) {
         let i = (dx * 16. + 0.5) as usize;
         let t = dx - i as f64 * 0.0625;
         let y = 1. / dx;
-        let r = lgamma_polyf(t, &DIGAMMA_POLY[i]) - y;
+        let r = lgamma_polyf(t, &DIGAMMA_POLY.0[i]) - y;
         return (r, f_fmla(y, ERR_REL, ERR_ABS));
     }
     // reflection: digamma(-a) = digamma(1 + a) + pi * cot(pi * a)
-    const PI: f64 = f64::from_bits(0x400921fb54442d18);
-    let c = PI * cotpif_core(ax);
+    let c = opq_k[2] * cotpif_core(ax);
     let b = if ax < 15. {
         let (c, t, _) = digamma_row_1p(ax);
         lgamma_polyf(t, c)

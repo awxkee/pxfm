@@ -34,10 +34,20 @@ use crate::sin_cosf::sincosf_eval::sincospif_eval;
 fn sincpif_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbffa51a662530723),
+        f64::from_bits(0x3fe9f9cb401e8e85),
+        f64::from_bits(0xbfc86a8da89c9234),
+        f64::from_bits(0x3f9ac0a16798157e),
+        f64::from_bits(0x400921fb54442d18),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if x_abs <= 0x3d80_0000u32 {
         // |x| <= 1/16
         if x_abs < 0x3580_2126u32 {
+            crate::common::cold_path();
             // |x| < 0.0000009546391
             if x_abs == 0u32 {
                 // Signed zeros.
@@ -83,10 +93,10 @@ fn sincpif_gen_impl(x: f32) -> f32 {
         let p = f_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbffa51a662530723),
-            f64::from_bits(0x3fe9f9cb401e8e85),
-            f64::from_bits(0xbfc86a8da89c9234),
-            f64::from_bits(0x3f9ac0a16798157e),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return p as f32;
     }
@@ -96,6 +106,7 @@ fn sincpif_gen_impl(x: f32) -> f32 {
     // Smaller integers need no check: the reduction gives y = 0 and sin_k = 0
     // for them, so the kernel returns +0 and the division sets the sign.
     if x_abs >= 0x4b00_0000u32 {
+        crate::common::cold_path();
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
@@ -106,10 +117,10 @@ fn sincpif_gen_impl(x: f32) -> f32 {
     // precision, rounds to the wrong side: its result is 0.5 - 8e-10 ulp away
     // from the middle of two f32 values. Found by checking all inputs against MPFR.
     if x_abs == 0x4041_9d08u32 {
+        crate::common::cold_path();
         return f32::from_bits(0xbc08_631b);
     }
 
-    const PI: f64 = f64::from_bits(0x400921fb54442d18);
     let rs = sincospif_eval(xd);
     // sin_y is y * sin_p: multiplying y by cos_k first is a little more accurate
     // and shortens the dependency chain.
@@ -118,7 +129,7 @@ fn sincpif_gen_impl(x: f32) -> f32 {
         rs.sin_p,
         f_fmla(rs.cosm1_y, rs.sin_k, rs.sin_k),
     );
-    (sf / (PI * xd)) as f32
+    (sf / (opq_k[4] * xd)) as f32
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -126,10 +137,20 @@ fn sincpif_gen_impl(x: f32) -> f32 {
 unsafe fn sincpif_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbffa51a662530723),
+        f64::from_bits(0x3fe9f9cb401e8e85),
+        f64::from_bits(0xbfc86a8da89c9234),
+        f64::from_bits(0x3f9ac0a16798157e),
+        f64::from_bits(0x400921fb54442d18),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if x_abs <= 0x3d80_0000u32 {
         // |x| <= 1/16
         if x_abs < 0x3580_2126u32 {
+            crate::common::cold_path();
             // |x| < 0.0000009546391
             if x_abs == 0u32 {
                 // Signed zeros.
@@ -153,10 +174,10 @@ unsafe fn sincpif_fma_impl(x: f32) -> f32 {
         let p = d_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbffa51a662530723),
-            f64::from_bits(0x3fe9f9cb401e8e85),
-            f64::from_bits(0xbfc86a8da89c9234),
-            f64::from_bits(0x3f9ac0a16798157e),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return p as f32;
     }
@@ -166,6 +187,7 @@ unsafe fn sincpif_fma_impl(x: f32) -> f32 {
     // Smaller integers need no check: the reduction gives y = 0 and sin_k = 0
     // for them, so the kernel returns +0 and the division sets the sign.
     if x_abs >= 0x4b00_0000u32 {
+        crate::common::cold_path();
         if x_abs >= 0x7f80_0000u32 {
             return x + f32::NAN;
         }
@@ -176,10 +198,10 @@ unsafe fn sincpif_fma_impl(x: f32) -> f32 {
     // precision, rounds to the wrong side: its result is 0.5 - 8e-10 ulp away
     // from the middle of two f32 values. Found by checking all inputs against MPFR.
     if x_abs == 0x4041_9d08u32 {
+        crate::common::cold_path();
         return f32::from_bits(0xbc08_631b);
     }
 
-    const PI: f64 = f64::from_bits(0x400921fb54442d18);
     use crate::sin_cosf::sincosf_eval::sincospif_eval_fma;
     let rs = sincospif_eval_fma(xd);
     let sf = f64::mul_add(
@@ -187,7 +209,7 @@ unsafe fn sincpif_fma_impl(x: f32) -> f32 {
         rs.sin_p,
         f64::mul_add(rs.cosm1_y, rs.sin_k, rs.sin_k),
     );
-    (sf / (PI * xd)) as f32
+    (sf / (opq_k[4] * xd)) as f32
 }
 
 /// Computes sin(PI\*x)/(PI\*x)

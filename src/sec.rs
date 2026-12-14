@@ -72,6 +72,7 @@ pub fn f_sec(x: f64) -> f64 {
         if x_e < E_BIAS - 7 {
             // |x| < 2^-7
             if x_e < E_BIAS - 27 {
+                crate::common::cold_path();
                 // |x| < 2^-27
                 if x == 0.0 {
                     // Signed zeros.
@@ -100,8 +101,8 @@ pub fn f_sec(x: f64) -> f64 {
 
     // Fast look up version, but needs 256-entry table.
     // cos(k * pi/128) = sin(k * pi/128 + pi/2) = sin((k + 64) * pi/128).
-    let sk = SIN_K_PI_OVER_128[(k.wrapping_add(128) & 255) as usize];
-    let ck = SIN_K_PI_OVER_128[((k.wrapping_add(64)) & 255) as usize];
+    let sk = SIN_K_PI_OVER_128.0[(k.wrapping_add(128) & 255) as usize];
+    let ck = SIN_K_PI_OVER_128.0[((k.wrapping_add(64)) & 255) as usize];
     let msin_k = DoubleDouble::from_bit_pair(sk);
     let cos_k = DoubleDouble::from_bit_pair(ck);
 

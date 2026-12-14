@@ -179,6 +179,20 @@ fn exp2f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
             return r as f32;
         }
     }
+    static OPQ_K: crate::common::Opq<[f64; 10]> = crate::common::Opq([
+        f64::from_bits(0x3fe62e42fefa39f3),
+        f64::from_bits(0x3fcebfbdff82c57b),
+        f64::from_bits(0x3fac6b08d6f2d7aa),
+        f64::from_bits(0x3f83b2ab6fc92f5d),
+        f64::from_bits(0x3f55d897cfe27125),
+        f64::from_bits(0x3f243090e61e6af1),
+        f64::from_bits(0x3fe62e42fefa3685),
+        f64::from_bits(0x3fac6b09b180f046),
+        f64::from_bits(0x3fcebfbdff82ca48),
+        f64::from_bits(0x3f83b2ab5bb127a3),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if ux <= 0x7a000000u32 {
         // |x| < 1/32: no reduction, cheaper than the table on most machines.
@@ -194,23 +208,9 @@ fn exp2f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
         // Q = fpminimax(f_exp2f, 5, [|D...|], d, relative, floating);
 
         // See ./notes/exp2f_small.sollya
-        const C: [u64; 6] = [
-            0x3fe62e42fefa39f3,
-            0x3fcebfbdff82c57b,
-            0x3fac6b08d6f2d7aa,
-            0x3f83b2ab6fc92f5d,
-            0x3f55d897cfe27125,
-            0x3f243090e61e6af1,
-        ];
         let xd = x as f64;
         let p = backend.polyeval6(
-            xd,
-            f64::from_bits(C[0]),
-            f64::from_bits(C[1]),
-            f64::from_bits(C[2]),
-            f64::from_bits(C[3]),
-            f64::from_bits(C[4]),
-            f64::from_bits(C[5]),
+            xd, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5],
         );
         return backend.fma(p, xd, 1.) as f32;
     }
@@ -227,16 +227,10 @@ fn exp2f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
     // Degree-4 polynomial with relative error below 2^-53.5, see
     // ./notes/exp2f.sollya:
     // > fpminimax(2^x, [|0,1,2,3,4|], [|1,D...|], [-1/256;1/256], relative)
-    const C: [u64; 4] = [
-        0x3fe62e42fefa3685,
-        0x3fcebfbdff82ca48,
-        0x3fac6b09b180f046,
-        0x3f83b2ab5bb127a3,
-    ];
     let dx2 = dx * dx;
-    let p0 = backend.fma(dx, f64::from_bits(C[0]), 1.0);
-    let p1 = backend.fma(dx, f64::from_bits(C[2]), f64::from_bits(C[1]));
-    let p1 = backend.fma(dx2, f64::from_bits(C[3]), p1);
+    let p0 = backend.fma(dx, opq_k[6], 1.0);
+    let p1 = backend.fma(dx, opq_k[7], opq_k[8]);
+    let p1 = backend.fma(dx2, opq_k[9], p1);
     let p = backend.fma(dx2, p1, p0);
     (p * mh) as f32
 }

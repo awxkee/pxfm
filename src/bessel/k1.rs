@@ -110,13 +110,18 @@ fn i1_fast(x: f64) -> DoubleDouble {
         (0x3c06f1014b703de8, 0x3f6dfda17d0a2cef),
         (0xbbc2594d655d84db, 0x3f21b2c299108f7b),
     ];
-
-    let ps_num = f_polyeval3(
-        eval_x.hi,
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
         f64::from_bits(0x3ec37625c178f5e2),
         f64::from_bits(0x3e5843215f0d5088),
         f64::from_bits(0x3dd97f1f45f47244),
-    );
+        f64::from_bits(0xbee169811ef4f4a1),
+        f64::from_bits(0x3e6ebdab5dbe02a5),
+        f64::from_bits(0xbdeb1dbb29fec52a),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let ps_num = f_polyeval3(eval_x.hi, opq_k[0], opq_k[1], opq_k[2]);
 
     const Q: [(u64, u64); 3] = [
         (0x0000000000000000, 0x3ff0000000000000),
@@ -124,12 +129,7 @@ fn i1_fast(x: f64) -> DoubleDouble {
         (0xbbe1626e81e3c1bc, 0x3f482772320eab0e),
     ];
 
-    let ps_den = f_polyeval3(
-        eval_x.hi,
-        f64::from_bits(0xbee169811ef4f4a1),
-        f64::from_bits(0x3e6ebdab5dbe02a5),
-        f64::from_bits(0xbdeb1dbb29fec52a),
-    );
+    let ps_den = f_polyeval3(eval_x.hi, opq_k[3], opq_k[4], opq_k[5]);
     let [p_num, p_den] = DoubleDouble::horner_pairs_from(eval_x, [ps_num, ps_den], [&P, &Q]);
     let p = DoubleDouble::div(p_num, p_den);
 
@@ -192,13 +192,17 @@ pub(crate) fn k1_small_raw(x: f64) -> DoubleDouble {
         (0xbb097e0ec926785f, 0xbe98c4a9b608ae1f),
         (0xbaa029f31c786e81, 0xbe104efe2246ee51),
     ];
-
-    let ps_num = f_polyeval3(
-        x2.hi,
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
         f64::from_bits(0xbf0c850679678599),
         f64::from_bits(0xbe98c4a9b608ae1f),
         f64::from_bits(0xbe104efe2246ee51),
-    );
+        f64::from_bits(0x3e0981ded64a954b),
+        f64::from_bits(0xbe994a5dbec84e4d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let ps_num = f_polyeval3(x2.hi, opq_k[0], opq_k[1], opq_k[2]);
 
     const Q: [(u64, u64); 5] = [
         (0x0000000000000000, 0x3ff0000000000000),
@@ -208,11 +212,7 @@ pub(crate) fn k1_small_raw(x: f64) -> DoubleDouble {
         (0x3a9bae2028402903, 0x3e0981ded64a954b),
     ];
 
-    let ps_den = f_fmla(
-        x2.hi,
-        f64::from_bits(0x3e0981ded64a954b),
-        f64::from_bits(0xbe994a5dbec84e4d),
-    );
+    let ps_den = f_fmla(x2.hi, opq_k[3], opq_k[4]);
 
     let [p_num, p_den] =
         DoubleDouble::horner_pairs_from(x2, [ps_num, ps_den], [&P[..=2], &Q[..=2]]);

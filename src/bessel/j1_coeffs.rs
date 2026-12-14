@@ -100,7 +100,7 @@ print("];")
 ```
 See notes/bessel_j1_taylor.ipynb
 **/
-pub(crate) static J1_ZEROS: [(u64, u64); 48] = [
+pub(crate) static J1_ZEROS: crate::common::Al16<[(u64, u64); 48]> = crate::common::Al16([
     (0x0, 0x0),
     (0x3c5616d820cfdaeb, 0x3ffd757d1fec8a3a),
     (0xbca60155a9d1b257, 0x400ea75575af6f09),
@@ -149,7 +149,7 @@ pub(crate) static J1_ZEROS: [(u64, u64); 48] = [
     (0x3cfad20ca758a714, 0x4051dd600b743a9b),
     (0x3cf8eb4a94b63936, 0x4052425c7dcacdf6),
     (0xbcfa196892f68386, 0x4052a67859bc641e),
-];
+]);
 
 /**
 Precomputed values in exact Bessel J1 zero.
@@ -317,7 +317,7 @@ for i in range(0, len(intervals)):
 print("];")
 ```
 **/
-pub(crate) static J1_COEFFS: [[(u64, u64); 24]; 47] = [
+pub(crate) static J1_COEFFS: crate::common::Al16<[[(u64, u64); 24]; 47]> = crate::common::Al16([
     [
         (0x3c61f1c324453b22, 0x3fe29ea3d19f035f),
         (0x35fa0d84854cf50d, 0xb9a948d98c79544d),
@@ -1540,4 +1540,4 @@ pub(crate) static J1_COEFFS: [[(u64, u64); 24]; 47] = [
         (0x37f04d8f909b3d76, 0x3b57e93ad9acbcc3),
         (0x378249417d24489f, 0xbae648d6e71bec37),
     ],
-];
+]);

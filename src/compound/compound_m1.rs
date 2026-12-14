@@ -63,6 +63,7 @@ pub fn f_compound_m1(x: f64, y: f64) -> f64 {
         return crate::f_powm1(u.hi, y);
     }
     if y == 1.0 {
+        crate::common::cold_path();
         return x;
     }
     let (l, cancel) = compound_log1p(x, u);
@@ -86,6 +87,7 @@ pub(crate) fn compound_m1_core(
 
     let ar = r.hi.abs();
     if ar < f64::from_bits(0x3b30_0000_0000_0000) {
+        crate::common::cold_path();
         // |r| < 2^-76: expm1(r) = r * (1 + r/2 + ...), and r/2 is below
         // 2^-77, inside the error bound.
         if ar < f64::from_bits(0x0360_0000_0000_0000) {
@@ -107,6 +109,7 @@ pub(crate) fn compound_m1_core(
     }
 
     if !(r.hi >= EXPM1_LOWER && r.hi <= POW_EXP_RHO3) {
+        crate::common::cold_path();
         // Overflow, or (1 + x)^y < 2^-54 and the result rounds to -1.
         return if r.hi > 0.0 { f64::INFINITY } else { -1.0 };
     }

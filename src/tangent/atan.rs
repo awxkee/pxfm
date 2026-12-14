@@ -64,7 +64,7 @@ pub(crate) static ATAN_CIRCLE: [[u16; 3]; 31] = [
     [65467, 151, 44],
 ];
 
-pub(crate) static ATAN_REDUCE: [(u64, u64); 129] = [
+pub(crate) static ATAN_REDUCE: crate::common::Al16<[(u64, u64); 129]> = crate::common::Al16([
     (0x0000000000000000, 0x0000000000000000),
     (0x3f89224e047e368e, 0x3c1a3ca6c727c59d),
     (0x3f992346247a91f0, 0x3bf138b0ef96a186),
@@ -194,7 +194,7 @@ pub(crate) static ATAN_REDUCE: [(u64, u64); 129] = [
     (0x40445e2455e4aaa7, 0xbc3296d577b5e21d),
     (0x40545eed6854ce99, 0x3c02db53886013ca),
     (0x0000000000000000, 0x0000000000000000),
-];
+]);
 
 #[cold]
 fn atan_refine(x: f64, a: f64) -> f64 {
@@ -203,18 +203,24 @@ fn atan_refine(x: f64, a: f64) -> f64 {
         (0x3fc999999999999a, 0xbc6999999999bcb8),
         (0xbfc2492492492492, 0xbc6249242093c016),
     ];
-    const CL: [u64; 4] = [
-        0x3fbc71c71c71c71c,
-        0xbfb745d1745d1265,
-        0x3fb3b13b115bcbc4,
-        0xbfb1107c41ad3253,
-    ];
-    let phi = f_fmla(a.abs(), f64::from_bits(0x40545f306dc9c883), 256.5).to_bits();
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
+        f64::from_bits(0x40545f306dc9c883),
+        f64::from_bits(0xbfb1107c41ad3253),
+        f64::from_bits(0x3fb3b13b115bcbc4),
+        f64::from_bits(0xbfb745d1745d1265),
+        f64::from_bits(0x3fbc71c71c71c71c),
+        f64::from_bits(0x3f8921fb54442d00),
+        f64::from_bits(0xb97fc8f8cbb5bf80),
+        f64::from_bits(0x3c88469898cc5180),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let phi = f_fmla(a.abs(), opq_k[0], 256.5).to_bits();
     let i = ((phi >> (52 - 8)) & 0xff) as i64;
     let h: DoubleDouble = if i == 128 {
         DoubleDouble::from_quick_recip(-x)
     } else {
-        let ta = f64::copysign(f64::from_bits(ATAN_REDUCE[i as usize].0), x);
+        let ta = f64::copysign(f64::from_bits(ATAN_REDUCE.0[i as usize].0), x);
         let dzt = DoubleDouble::from_exact_mult(x, ta);
         let zmta = x - ta;
         let v = 1.0 + dzt.hi;
@@ -228,8 +234,8 @@ fn atan_refine(x: f64, a: f64) -> f64 {
     let h3 = DoubleDouble::quick_mult(h, h2);
     let h4 = h2.hi * h2.hi;
 
-    let zw0 = f_fmla(h2.hi, f64::from_bits(CL[3]), f64::from_bits(CL[2]));
-    let zw1 = f_fmla(h2.hi, f64::from_bits(CL[1]), f64::from_bits(CL[0]));
+    let zw0 = f_fmla(h2.hi, opq_k[1], opq_k[2]);
+    let zw1 = f_fmla(h2.hi, opq_k[3], opq_k[4]);
     let zfl = f_fmla(h2.hi, zw1, h4 * zw0);
 
     let mut f = poly_dd_3(h2, CH, zfl);
@@ -241,14 +247,11 @@ fn atan_refine(x: f64, a: f64) -> f64 {
     } else {
         let mut df = 0.;
         if i < 128 {
-            df = f64::copysign(1.0, x) * f64::from_bits(ATAN_REDUCE[i as usize].1);
+            df = f64::copysign(1.0, x) * f64::from_bits(ATAN_REDUCE.0[i as usize].1);
         }
         let id = f64::copysign(i as f64, x);
-        ah = f64::from_bits(0x3f8921fb54442d00) * id;
-        az = DoubleDouble::new(
-            f64::from_bits(0xb97fc8f8cbb5bf80) * id,
-            f64::from_bits(0x3c88469898cc5180) * id,
-        );
+        ah = opq_k[5] * id;
+        az = DoubleDouble::new(opq_k[6] * id, opq_k[7] * id);
         az = DoubleDouble::add(az, DoubleDouble::new(0., df));
         az = DoubleDouble::add(az, h);
         az = DoubleDouble::add(az, f);
@@ -262,7 +265,7 @@ fn atan_refine(x: f64, a: f64) -> f64 {
 /// Constants of the atan fast path: degree 7 odd polynomial for the reduced
 /// argument, degree 9 odd polynomial for |x| < 0x1.b21c475e6362ap-8, rounding
 /// test bounds, pi/2 and pi/256 (two words). On aarch64 they are read
-/// through black_box so that they are loaded from memory: otherwise each one
+/// through opaque_ref so that they are loaded from memory: otherwise each one
 /// is built from four mov/movk and an fmov.
 static ATAN_K: [u64; 17] = [
     0x3ff0000000000000,
@@ -298,10 +301,7 @@ fn atan_gen_impl<
     dd_fma: F,
     dyad_fma: D,
 ) -> f64 {
-    #[cfg(target_arch = "aarch64")]
-    let k = std::hint::black_box(&ATAN_K);
-    #[cfg(not(target_arch = "aarch64"))]
-    let k = &ATAN_K;
+    let k = crate::common::opaque_ref(&ATAN_K);
     let k = |i: usize| f64::from_bits(k[i]);
     let t = x.to_bits();
     let at = t & 0x7fffffffffffffff; // at encodes |x|
@@ -375,7 +375,7 @@ fn atan_gen_impl<
             .wrapping_add(ut * lc[1] as u64)
             .wrapping_sub(ut2 * lc[2] as u64))
             >> (16 + 9)) as i64;
-        let la = ATAN_REDUCE[i as usize];
+        let la = ATAN_REDUCE.0[i as usize];
         let ta = f64::copysign(1.0, x) * f64::from_bits(la.0);
         let id = f64::copysign(1.0, x) * i as f64;
         al = dd_fma(f64::copysign(1.0, x), f64::from_bits(la.1), k(12) * id);

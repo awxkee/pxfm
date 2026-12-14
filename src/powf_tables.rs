@@ -372,7 +372,7 @@ pub(crate) static LOG2_R_TD: [(u64, u64, u64); 128] = [
 //     c = round(a - b, D, RN);
 //     print("{", c, ", ", b, "},");
 //    };
-pub(crate) static LOG2_R2_DD: [(u64, u64); 193] = [
+pub(crate) static LOG2_R2_DD: crate::common::Al16<[(u64, u64); 193]> = crate::common::Al16([
     (0x3c1ff25180953e64, 0xbf7720c2ab2312a9),
     (0xbc115ffd79560d8f, 0xbf76c4c92b1478ff),
     (0x3c1b8d6d6f2e3579, 0xbf7668ce3c873549),
@@ -566,4 +566,4 @@ pub(crate) static LOG2_R2_DD: [(u64, u64); 193] = [
     (0xbc22aaa11ccddcae, 0x3f86a0e8140311aa),
     (0x3c23d979ddf4746c, 0x3f86cf6ddd2611d4),
     (0xbc0dc930484501f8, 0x3f86fdf461d2e4f8),
-];
+]);

@@ -48,19 +48,19 @@ fn tgammaf_fast(x: f32) -> (f64, f64) {
         if x >= 1. {
             let i = (dx * 16. - 15.5) as usize;
             let t = dx - (1. + i as f64 * 0.0625);
-            return (lgamma_polyf(t, &TGAMMA_POLY[i]), ERR_POLY);
+            return (lgamma_polyf(t, &TGAMMA_POLY.0[i]), ERR_POLY);
         }
         // gamma(x) = gamma(1 + x) / x
         let i = (dx * 16. + 0.5) as usize;
         let t = dx - i as f64 * 0.0625;
-        return (lgamma_polyf(t, &TGAMMA_POLY[i]) / dx, ERR_POLY);
+        return (lgamma_polyf(t, &TGAMMA_POLY.0[i]) / dx, ERR_POLY);
     }
     let ax = -dx;
     if ax < 1. {
         // gamma(x) = gamma(2 + x) / (x * (1 + x))
         let i = ((2. + dx) * 16. - 15.5) as usize;
         let t = dx + (16 - i as i64) as f64 * 0.0625;
-        let p = lgamma_polyf(t, &TGAMMA_POLY[i]);
+        let p = lgamma_polyf(t, &TGAMMA_POLY.0[i]);
         return (p / (dx * (1. + dx)), ERR_POLY);
     }
     // reflection: |gamma(-a)| = 1 / (a * f * sinc(f) * gamma(a))
@@ -68,13 +68,13 @@ fn tgammaf_fast(x: f32) -> (f64, f64) {
     let f0 = ax - fl;
     let f = if f0 > 0.5 { (fl + 1.) - ax } else { f0 };
     let j = (f * 32. + 0.5) as usize;
-    let hs = lgamma_polyf(f - j as f64 * 0.03125, &TGAMMA_SINC[j]);
+    let hs = lgamma_polyf(f - j as f64 * 0.03125, &TGAMMA_SINC.0[j]);
     // gamma(x) is negative on (-n-1, -n) for even n
     let sign = if (fl as i64 & 1) == 0 { -1. } else { 1. };
     if ax < 12. {
         let i = (ax * 16. - 15.5) as usize;
         let t = ax - (1. + i as f64 * 0.0625);
-        let g = lgamma_polyf(t, &TGAMMA_POLY[i]);
+        let g = lgamma_polyf(t, &TGAMMA_POLY.0[i]);
         return (sign / ((ax * f) * (hs * g)), ERR_POLY);
     }
     // a * gamma(a) = exp((a + 1/2) * log(a) - a + log(sqrt(2*pi)) + stirling series)

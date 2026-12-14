@@ -47,7 +47,6 @@ fn asinf_gen_impl<Q: Fn(f64, f64, f64) -> f64, F: Fn(f32, f32, f32) -> f32>(
     fma: Q,
     dd_fma: F,
 ) -> f32 {
-    const PI2: f64 = f64::from_bits(0x3ff921fb54442d18);
     let xs = x as f64;
     let mut r;
     let t = x.to_bits();
@@ -58,6 +57,13 @@ fn asinf_gen_impl<Q: Fn(f64, f64, f64) -> f64, F: Fn(f32, f32, f32) -> f32>(
     if ax < 115 << 24 {
         return dd_fma(x, f64::from_bits(0x3e60000000000000) as f32, x);
     }
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x3fe75b8a20000000),
+        f64::from_bits(0x3fe1f4b640000000),
+        f64::from_bits(0x3ff921fb54442d18),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     // |x| < 0.5: x + x^3 P(x^2) alone is correctly rounded here (checked on
     // all inputs, with and without FMA), so the former first stage (a
     // 16-coefficient polynomial with a rounding test, falling back to this)
@@ -69,17 +75,17 @@ fn asinf_gen_impl<Q: Fn(f64, f64, f64) -> f64, F: Fn(f32, f32, f32) -> f32>(
         r = z + (z * z2) * c0;
     } else {
         if ax == 0x7e55688au32 {
-            return f32::copysign(f64::from_bits(0x3fe75b8a20000000) as f32, x)
+            return f32::copysign(opq_k[0] as f32, x)
                 + f32::copysign(f64::from_bits(0x3e50000000000000) as f32, x);
         }
         if ax == 0x7e107434u32 {
-            return f32::copysign(f64::from_bits(0x3fe1f4b640000000) as f32, x)
+            return f32::copysign(opq_k[1] as f32, x)
                 + f32::copysign(f64::from_bits(0x3e50000000000000) as f32, x);
         }
         let bx = xs.abs();
         let z = 1.0 - bx;
         let s = z.sqrt();
-        r = PI2 - s * poly12(z, &ASINF_SQRT, &fma);
+        r = opq_k[2] - s * poly12(z, &ASINF_SQRT, &fma);
         r = f64::copysign(r, xs);
     }
     r as f32

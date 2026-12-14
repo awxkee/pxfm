@@ -39,6 +39,7 @@ pub fn f_cotpif(x: f32) -> f32 {
     let ix = x.to_bits();
     let e = ix & (0xff << 23);
     if e > (150 << 23) {
+        crate::common::cold_path();
         // |x| > 2^23
         if e == (0xff << 23) {
             // x = nan or inf
@@ -56,6 +57,7 @@ pub fn f_cotpif(x: f32) -> f32 {
     let (y, k) = argument_reduction.reduce();
 
     if y == 0.0 {
+        crate::common::cold_path();
         let km = (k.abs() & 31) as i32; // k mod 32
 
         match km {
@@ -68,19 +70,22 @@ pub fn f_cotpif(x: f32) -> f32 {
     }
 
     let ax = ix & 0x7fff_ffff;
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0xbfe60c8539c1dc14),
+        f64::from_bits(0xbff0c152382d7366),
+        f64::from_bits(0x3fd45f306dc9c883),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if ax < 0x3bc49ba6u32 {
+        crate::common::cold_path();
         // taylor series for cot(PI*x) where |x| < 0.006
         let dx = x as f64;
         let dx_sqr = dx * dx;
         // cot(PI*x) ~ 1/(PI*x) - PI*x/3 - PI^3*x^3/45 + O(x^5)
-        const ONE_OVER_PI: f64 = f64::from_bits(0x3fd45f306dc9c883);
-        let r = f_fmla(
-            dx_sqr,
-            f64::from_bits(0xbfe60c8539c1dc14),
-            f64::from_bits(0xbff0c152382d7366),
-        );
+        let r = f_fmla(dx_sqr, opq_k[0], opq_k[1]);
         let rcp = 1. / dx;
-        return f_fmla(rcp, ONE_OVER_PI, r * dx) as f32;
+        return f_fmla(rcp, opq_k[2], r * dx) as f32;
     }
 
     // tanpif_eval returns:

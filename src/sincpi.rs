@@ -46,6 +46,29 @@ See ./notes/sincpi_at_zero_dd.sollya
 **/
 #[cold]
 fn as_sincpi_zero<B: SinCosPiBackend>(x: f64, backend: &B) -> f64 {
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    if B::HAS_FMA {
+        // SAFETY: an FMA backend is created only when the CPU has FMA.
+        return unsafe { as_sincpi_zero_fma(x) };
+    }
+    as_sincpi_zero_impl::<B>(x, backend)
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[cold]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn as_sincpi_zero_fma(x: f64) -> f64 {
+    as_sincpi_zero_impl(x, &crate::sincospi::FmaSinCosPiBackend {})
+}
+
+#[inline(always)]
+fn as_sincpi_zero_impl<B: SinCosPiBackend>(x: f64, backend: &B) -> f64 {
     const C: [(u64, u64); 8] = [
         (0x0000000000000000, 0x3ff0000000000000),
         (0xbc81873d89121e16, 0xbffa51a6625307d3),
@@ -66,6 +89,7 @@ fn sincpi_gen_impl(x: f64) -> f64 {
     let ix = x.to_bits();
     let ax = ix & 0x7fff_ffff_ffff_ffff;
     if ax == 0 {
+        crate::common::cold_path();
         return 1.;
     }
     let e: i32 = (ax >> 52) as i32;
@@ -74,6 +98,7 @@ fn sincpi_gen_impl(x: f64) -> f64 {
     let m = ((m0 as i64) ^ sgn).wrapping_sub(sgn);
     let mut s: i32 = 1063i32.wrapping_sub(e);
     if s < 0 {
+        crate::common::cold_path();
         if e == 0x7ff {
             if (ix << 12) == 0 {
                 return f64::NAN;
@@ -89,11 +114,21 @@ fn sincpi_gen_impl(x: f64) -> f64 {
             return f64::copysign(0.0, x);
         }
     }
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbffa51a6625307d3),
+        f64::from_bits(0x3fe9f9cb402bbeaa),
+        f64::from_bits(0xbfc86a8e466bbb5b),
+        f64::from_bits(0x3f9ac66d887e2f38),
+        f64::from_bits(0xbf628473a38d289a),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if ax <= 0x3fa2000000000000u64 {
         // |x| <= 0.03515625
 
         if ax < 0x3c90000000000000u64 {
+            crate::common::cold_path();
             // |x| < f64::EPSILON
             if ax <= 0x3b05798ee2308c3au64 {
                 // |x| <= 2.2204460492503131e-24
@@ -109,8 +144,7 @@ fn sincpi_gen_impl(x: f64) -> f64 {
                 target_arch = "aarch64"
             ))]
             {
-                const M_SQR_PI_OVER_6: f64 = f64::from_bits(0xbffa51a6625307d3);
-                let p = f_fmla(x, M_SQR_PI_OVER_6 * x, 1.);
+                let p = f_fmla(x, opq_k[0] * x, 1.);
                 return p;
             }
             #[cfg(not(any(
@@ -148,25 +182,10 @@ fn sincpi_gen_impl(x: f64) -> f64 {
             f64::from_bits(0x3ba0000000000000), // 2^-69
         );
 
-        const C: [u64; 5] = [
-            0xbffa51a6625307d3,
-            0x3fe9f9cb402bbeaa,
-            0xbfc86a8e466bbb5b,
-            0x3f9ac66d887e2f38,
-            0xbf628473a38d289a,
-        ];
-
         const F: DoubleDouble =
             DoubleDouble::from_bit_pair((0xbb93f0a925810000, 0x3ff0000000000000));
 
-        let p = f_estrin_polyeval5(
-            x2,
-            f64::from_bits(C[0]),
-            f64::from_bits(C[1]),
-            f64::from_bits(C[2]),
-            f64::from_bits(C[3]),
-            f64::from_bits(C[4]),
-        );
+        let p = f_estrin_polyeval5(x2, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4]);
         let v = DoubleDouble::from_exact_mult(p, x2);
         let z = DoubleDouble::add(F, v);
 
@@ -180,6 +199,7 @@ fn sincpi_gen_impl(x: f64) -> f64 {
 
     let si = e.wrapping_sub(1011);
     if si >= 0 && (m0.wrapping_shl(si.wrapping_add(1) as u32)) == 0 {
+        crate::common::cold_path();
         // x is integer or half-integer
         if (m0.wrapping_shl(si as u32)) == 0 {
             return f64::copysign(0.0, x); // x is integer
@@ -248,9 +268,9 @@ fn sincpi_gen_impl(x: f64) -> f64 {
     let (y, k) = reduce_pi_64_even(x);
 
     // cos(k * pi/64) = sin(k * pi/64 + pi/2) = sin((k + 32) * pi/64).
-    let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64[((k as u64) & 127) as usize]);
+    let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64.0[((k as u64) & 127) as usize]);
     let cos_k = DoubleDouble::from_bit_pair(
-        SINPI_K_PI_OVER_64[((k as u64).wrapping_add(32) & 127) as usize],
+        SINPI_K_PI_OVER_64.0[((k as u64).wrapping_add(32) & 127) as usize],
     );
 
     let r_sincos = crate::sincospi::sincospi_eval_tight(y, &GenSinCosPiBackend {});
@@ -286,6 +306,7 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
     let ix = x.to_bits();
     let ax = ix & 0x7fff_ffff_ffff_ffff;
     if ax == 0 {
+        crate::common::cold_path();
         return 1.;
     }
     let e: i32 = (ax >> 52) as i32;
@@ -294,6 +315,7 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
     let m = ((m0 as i64) ^ sgn).wrapping_sub(sgn);
     let mut s: i32 = 1063i32.wrapping_sub(e);
     if s < 0 {
+        crate::common::cold_path();
         if e == 0x7ff {
             if (ix << 12) == 0 {
                 return f64::NAN;
@@ -309,11 +331,21 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
             return f64::copysign(0.0, x);
         }
     }
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0xbffa51a6625307d3),
+        f64::from_bits(0x3fe9f9cb402bbeaa),
+        f64::from_bits(0xbfc86a8e466bbb5b),
+        f64::from_bits(0x3f9ac66d887e2f38),
+        f64::from_bits(0xbf628473a38d289a),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if ax <= 0x3fa2000000000000u64 {
         // |x| <= 0.03515625
 
         if ax < 0x3c90000000000000u64 {
+            crate::common::cold_path();
             // |x| < f64::EPSILON
             if ax <= 0x3b05798ee2308c3au64 {
                 // |x| <= 2.2204460492503131e-24
@@ -321,8 +353,7 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
             }
             // Small values approximated with Taylor poly
             // sincpi(x) ~ 1 - x^2*Pi^2/6 + O(x^4)
-            const M_SQR_PI_OVER_6: f64 = f64::from_bits(0xbffa51a6625307d3);
-            return f64::mul_add(x, M_SQR_PI_OVER_6 * x, 1.);
+            return f64::mul_add(x, opq_k[0] * x, 1.);
         }
 
         // Poly generated by Sollya:
@@ -347,26 +378,11 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
             f64::from_bits(0x3ba0000000000000), // 2^-69
         );
 
-        const C: [u64; 5] = [
-            0xbffa51a6625307d3,
-            0x3fe9f9cb402bbeaa,
-            0xbfc86a8e466bbb5b,
-            0x3f9ac66d887e2f38,
-            0xbf628473a38d289a,
-        ];
-
         const F: DoubleDouble =
             DoubleDouble::from_bit_pair((0xbb93f0a925810000, 0x3ff0000000000000));
 
         use crate::polyeval::d_estrin_polyeval5;
-        let p = d_estrin_polyeval5(
-            x2,
-            f64::from_bits(C[0]),
-            f64::from_bits(C[1]),
-            f64::from_bits(C[2]),
-            f64::from_bits(C[3]),
-            f64::from_bits(C[4]),
-        );
+        let p = d_estrin_polyeval5(x2, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4]);
         let v = DoubleDouble::from_exact_mult_fma(p, x2);
         let z = DoubleDouble::add(F, v);
 
@@ -380,6 +396,7 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
 
     let si = e.wrapping_sub(1011);
     if si >= 0 && (m0.wrapping_shl(si.wrapping_add(1) as u32)) == 0 {
+        crate::common::cold_path();
         // x is integer or half-integer
         if (m0.wrapping_shl(si as u32)) == 0 {
             return f64::copysign(0.0, x); // x is integer
@@ -403,9 +420,9 @@ unsafe fn sincpi_fma_impl(x: f64) -> f64 {
     let (y, k) = reduce_pi_64_even_fma(x);
 
     // cos(k * pi/64) = sin(k * pi/64 + pi/2) = sin((k + 32) * pi/64).
-    let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64[((k as u64) & 127) as usize]);
+    let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64.0[((k as u64) & 127) as usize]);
     let cos_k = DoubleDouble::from_bit_pair(
-        SINPI_K_PI_OVER_64[((k as u64).wrapping_add(32) & 127) as usize],
+        SINPI_K_PI_OVER_64.0[((k as u64).wrapping_add(32) & 127) as usize],
     );
 
     let r_sincos = crate::sincospi::sincospi_eval_tight(y, &FmaSinCosPiBackend {});

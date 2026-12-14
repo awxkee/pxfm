@@ -102,38 +102,36 @@ print_expansion_at_0()
 **/
 #[inline]
 pub(crate) fn j0_maclaurin_series_fast(x: f64) -> f64 {
-    const C: [u64; 12] = [
-        0x3ff0000000000000,
-        0xbfd0000000000000,
-        0x3f90000000000000,
-        0xbf3c71c71c71c71c,
-        0x3edc71c71c71c71c,
-        0xbe723456789abcdf,
-        0x3e002e85c0898b71,
-        0xbd8522a43f65486a,
-        0x3d0522a43f65486a,
-        0xbc80b313289be0b9,
-        0x3bf5601885e63e5d,
-        0xbb669ca9cf3b7f54,
-    ];
-
     let dx2 = DoubleDouble::from_exact_mult(x, x);
+    static OPQ_K: crate::common::Opq<[f64; 9]> = crate::common::Opq([
+        f64::from_bits(0xbf3c71c71c71c71c),
+        f64::from_bits(0x3edc71c71c71c71c),
+        f64::from_bits(0xbe723456789abcdf),
+        f64::from_bits(0x3e002e85c0898b71),
+        f64::from_bits(0xbd8522a43f65486a),
+        f64::from_bits(0x3d0522a43f65486a),
+        f64::from_bits(0xbc80b313289be0b9),
+        f64::from_bits(0x3bf5601885e63e5d),
+        f64::from_bits(0xbb669ca9cf3b7f54),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let p = f_polyeval10(
         dx2.hi,
-        f64::from_bits(C[2]),
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
-        f64::from_bits(C[10]),
-        f64::from_bits(C[11]),
+        f64::from_bits(0x3f90000000000000),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
     );
-    let mut z = DoubleDouble::mul_f64_add_f64(dx2, p, f64::from_bits(C[1]));
-    z = DoubleDouble::mul_add_f64(dx2, z, f64::from_bits(C[0]));
+    let mut z = DoubleDouble::mul_f64_add_f64(dx2, p, -0.25);
+    z = DoubleDouble::mul_add_f64(dx2, z, 1.0);
 
     // squaring error (2^-56) + poly error 2^-75
     let err = f_fmla(
@@ -170,37 +168,44 @@ print_expansion_at_0()
 **/
 #[cold]
 pub(crate) fn j0_maclaurin_series(x: f64) -> f64 {
-    const C: [(u64, u64); 12] = [
-        (0x0000000000000000, 0x3ff0000000000000),
-        (0x0000000000000000, 0xbfd0000000000000),
-        (0x0000000000000000, 0x3f90000000000000),
-        (0xbbdc71c71c71c71c, 0xbf3c71c71c71c71c),
-        (0x3b7c71c71c71c71c, 0x3edc71c71c71c71c),
-        (0xbab23456789abcdf, 0xbe723456789abcdf),
-        (0xba8b6edec0692e65, 0x3e002e85c0898b71),
-        (0x3a2604db055bd075, 0xbd8522a43f65486a),
-        (0xb9a604db055bd075, 0x3d0522a43f65486a),
-        (0x3928824198c6f6e1, 0xbc80b313289be0b9),
-        (0xb869b0b430eb27b8, 0x3bf5601885e63e5d),
-        (0x380ee6b4638f3a25, 0xbb669ca9cf3b7f54),
-    ];
-
     let dx2 = DoubleDouble::from_exact_mult(x, x);
+    static OPQ_K: crate::common::Opq<[f64; 18]> = crate::common::Opq([
+        f64::from_bits(0xbbdc71c71c71c71c),
+        f64::from_bits(0xbf3c71c71c71c71c),
+        f64::from_bits(0x3b7c71c71c71c71c),
+        f64::from_bits(0x3edc71c71c71c71c),
+        f64::from_bits(0xbab23456789abcdf),
+        f64::from_bits(0xbe723456789abcdf),
+        f64::from_bits(0xba8b6edec0692e65),
+        f64::from_bits(0x3e002e85c0898b71),
+        f64::from_bits(0x3a2604db055bd075),
+        f64::from_bits(0xbd8522a43f65486a),
+        f64::from_bits(0xb9a604db055bd075),
+        f64::from_bits(0x3d0522a43f65486a),
+        f64::from_bits(0x3928824198c6f6e1),
+        f64::from_bits(0xbc80b313289be0b9),
+        f64::from_bits(0xb869b0b430eb27b8),
+        f64::from_bits(0x3bf5601885e63e5d),
+        f64::from_bits(0x380ee6b4638f3a25),
+        f64::from_bits(0xbb669ca9cf3b7f54),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let p = f_polyeval12(
         dx2,
-        DoubleDouble::from_bit_pair(C[0]),
-        DoubleDouble::from_bit_pair(C[1]),
-        DoubleDouble::from_bit_pair(C[2]),
-        DoubleDouble::from_bit_pair(C[3]),
-        DoubleDouble::from_bit_pair(C[4]),
-        DoubleDouble::from_bit_pair(C[5]),
-        DoubleDouble::from_bit_pair(C[6]),
-        DoubleDouble::from_bit_pair(C[7]),
-        DoubleDouble::from_bit_pair(C[8]),
-        DoubleDouble::from_bit_pair(C[9]),
-        DoubleDouble::from_bit_pair(C[10]),
-        DoubleDouble::from_bit_pair(C[11]),
+        DoubleDouble::new(0.0, 1.0),
+        DoubleDouble::new(0.0, -0.25),
+        DoubleDouble::new(0.0, f64::from_bits(0x3f90000000000000)),
+        DoubleDouble::new(opq_k[0], opq_k[1]),
+        DoubleDouble::new(opq_k[2], opq_k[3]),
+        DoubleDouble::new(opq_k[4], opq_k[5]),
+        DoubleDouble::new(opq_k[6], opq_k[7]),
+        DoubleDouble::new(opq_k[8], opq_k[9]),
+        DoubleDouble::new(opq_k[10], opq_k[11]),
+        DoubleDouble::new(opq_k[12], opq_k[13]),
+        DoubleDouble::new(opq_k[14], opq_k[15]),
+        DoubleDouble::new(opq_k[16], opq_k[17]),
     );
     let r = DoubleDouble::from_exact_add(p.hi, p.lo);
     const ERR: f64 = f64::from_bits(0x39d0000000000000); // 2^-98
@@ -315,7 +320,7 @@ pub(crate) fn j0_small_argument_fast(x: f64) -> f64 {
     const INV_STEP: f64 = 0.6299043751549631;
 
     let fx = x * INV_STEP;
-    const J0_ZEROS_COUNT: f64 = (J0_ZEROS.len() - 1) as f64;
+    const J0_ZEROS_COUNT: f64 = (J0_ZEROS.0.len() - 1) as f64;
     let idx0 = unsafe { fx.min(J0_ZEROS_COUNT).to_int_unchecked::<usize>() };
     let idx1 = unsafe {
         fx.cpu_ceil()
@@ -323,8 +328,8 @@ pub(crate) fn j0_small_argument_fast(x: f64) -> f64 {
             .to_int_unchecked::<usize>()
     };
 
-    let found_zero0 = DoubleDouble::from_bit_pair(J0_ZEROS[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(J0_ZEROS[idx1]);
+    let found_zero0 = DoubleDouble::from_bit_pair(J0_ZEROS.0[idx0]);
+    let found_zero1 = DoubleDouble::from_bit_pair(J0_ZEROS.0[idx1]);
 
     let dist0 = (found_zero0.hi - x).abs();
     let dist1 = (found_zero1.hi - x).abs();
@@ -342,9 +347,9 @@ pub(crate) fn j0_small_argument_fast(x: f64) -> f64 {
     let is_too_close_too_zero = dist.abs() < 1e-3;
 
     let c = if is_too_close_too_zero {
-        &J0_COEFFS_TAYLOR[idx - 1]
+        &J0_COEFFS_TAYLOR.0[idx - 1]
     } else {
-        &J0_COEFFS_REMEZ[idx - 1]
+        &J0_COEFFS_REMEZ.0[idx - 1]
     };
 
     let r = DoubleDouble::full_add_f64(-found_zero, x.abs());

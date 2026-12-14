@@ -59,6 +59,46 @@ fn inverf_newton_accurate(x: DoubleDouble, y: f64) -> f64 {
 /// With `X_IS_F64`, x.lo is zero and the products skip it.
 #[inline(always)]
 pub(crate) fn inverf_core<const X_IS_F64: bool>(x: DoubleDouble) -> f64 {
+    static OPQ_K: crate::common::Opq<[f64; 35]> = crate::common::Opq([
+        f64::from_bits(0x3fcdb29fb2fee5e4),
+        f64::from_bits(0x3fc053c2c0ab91c5),
+        f64::from_bits(0x3fb62847c47dda48),
+        f64::from_bits(0x3fb0a13189c6ef7a),
+        f64::from_bits(0x3faa7c85c89bb08b),
+        f64::from_bits(0x3fa5eeb1d488e312),
+        f64::from_bits(0x3fa2aba98b98c6bc),
+        f64::from_bits(0x3fa0398a906bd082),
+        f64::from_bits(0x3f93c2fc5d00e0c8),
+        f64::from_bits(0xbfc76fcfd022e3ff),
+        f64::from_bits(0x3fe6f8443546010a),
+        f64::from_bits(0xbff80996754ceb79),
+        f64::from_bits(0x3ffcf778d5ef0504),
+        f64::from_bits(0xbff433be821423d0),
+        f64::from_bits(0x3fdf15f19e9d8da4),
+        f64::from_bits(0xbfb770b6827e0829),
+        f64::from_bits(0x3f7a98a2980282bb),
+        f64::from_bits(0xbf142a246fd2c07c),
+        f64::from_bits(0x3f92388d5d757e3a),
+        f64::from_bits(0xbfc6ca7da581358c),
+        f64::from_bits(0x3fe7c82ce417b4e0),
+        f64::from_bits(0xbffad58651fd1a51),
+        f64::from_bits(0x4001bdb67e93a242),
+        f64::from_bits(0xbffbdaeff6fbb81c),
+        f64::from_bits(0x3fe91b12cf47da3a),
+        f64::from_bits(0xbfc7c5d0ffb7f1da),
+        f64::from_bits(0x3f939ada247f7609),
+        f64::from_bits(0xbf41be65038ccfe6),
+        f64::from_bits(0x3fc5555555555555),
+        f64::from_bits(0x3fa5555555555555),
+        f64::from_bits(0x3f81111111111111),
+        f64::from_bits(0x3f56c16c16c16c17),
+        f64::from_bits(0x3f2a01a01a01a01a),
+        f64::from_bits(0x3efa01a01a01a01a),
+        f64::from_bits(0x3fec5bf891b4ef6b),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
     // Each branch returns when the rounding test passes, and otherwise passes
     // its result to [inverf_newton_accurate].
     let k = if x.hi <= 0.0095 {
@@ -77,13 +117,7 @@ pub(crate) fn inverf_core<const X_IS_F64: bool>(x: DoubleDouble) -> f64 {
         } else {
             DoubleDouble::quick_mult(x, x)
         };
-        let p = f_polyeval4(
-            z2.hi,
-            f64::from_bits(0x3fcdb29fb2fee5e4),
-            f64::from_bits(0x3fc053c2c0ab91c5),
-            f64::from_bits(0x3fb62847c47dda48),
-            f64::from_bits(0x3fb0a13189c6ef7a),
-        );
+        let p = f_polyeval4(z2.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3]);
         let r = DoubleDouble::mul_f64_add(z2, p, SQRT_PI_OVER_2);
         if X_IS_F64 {
             DoubleDouble::quick_mult_f64(r, x.hi)
@@ -101,14 +135,7 @@ pub(crate) fn inverf_core<const X_IS_F64: bool>(x: DoubleDouble) -> f64 {
             DoubleDouble::quick_mult(x, x)
         };
         let p = f_polyeval7(
-            z2.hi,
-            f64::from_bits(0x3fc053c2c0ab91c5),
-            f64::from_bits(0x3fb62847c47dda48),
-            f64::from_bits(0x3fb0a13189c6ef7a),
-            f64::from_bits(0x3faa7c85c89bb08b),
-            f64::from_bits(0x3fa5eeb1d488e312),
-            f64::from_bits(0x3fa2aba98b98c6bc),
-            f64::from_bits(0x3fa0398a906bd082),
+            z2.hi, opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
         );
         let mut r = DoubleDouble::mul_f64_add(
             z2,
@@ -140,30 +167,12 @@ pub(crate) fn inverf_core<const X_IS_F64: bool>(x: DoubleDouble) -> f64 {
         // coeffs=Table[SeriesCoefficient[den[x],{x,x0,k}],{k,0,9}];
         let vz = f_fmla(x.hi, x.hi, -0.5625);
         let num = f_polyeval10(
-            vz,
-            f64::from_bits(0x3f93c2fc5d00e0c8),
-            f64::from_bits(0xbfc76fcfd022e3ff),
-            f64::from_bits(0x3fe6f8443546010a),
-            f64::from_bits(0xbff80996754ceb79),
-            f64::from_bits(0x3ffcf778d5ef0504),
-            f64::from_bits(0xbff433be821423d0),
-            f64::from_bits(0x3fdf15f19e9d8da4),
-            f64::from_bits(0xbfb770b6827e0829),
-            f64::from_bits(0x3f7a98a2980282bb),
-            f64::from_bits(0xbf142a246fd2c07c),
+            vz, opq_k[8], opq_k[9], opq_k[10], opq_k[11], opq_k[12], opq_k[13], opq_k[14],
+            opq_k[15], opq_k[16], opq_k[17],
         );
         let den = f_polyeval10(
-            vz,
-            f64::from_bits(0x3f92388d5d757e3a),
-            f64::from_bits(0xbfc6ca7da581358c),
-            f64::from_bits(0x3fe7c82ce417b4e0),
-            f64::from_bits(0xbffad58651fd1a51),
-            f64::from_bits(0x4001bdb67e93a242),
-            f64::from_bits(0xbffbdaeff6fbb81c),
-            f64::from_bits(0x3fe91b12cf47da3a),
-            f64::from_bits(0xbfc7c5d0ffb7f1da),
-            f64::from_bits(0x3f939ada247f7609),
-            f64::from_bits(0xbf41be65038ccfe6),
+            vz, opq_k[18], opq_k[19], opq_k[20], opq_k[21], opq_k[22], opq_k[23], opq_k[24],
+            opq_k[25], opq_k[26], opq_k[27],
         );
         let y0 = x.hi * (num / den);
         let e = erf_fast(y0).result;
@@ -177,14 +186,14 @@ pub(crate) fn inverf_core<const X_IS_F64: bool>(x: DoubleDouble) -> f64 {
             f64::from_bits(0x3ff0000000000000),
             f64::from_bits(0x3ff0000000000000),
             f64::from_bits(0x3fe0000000000000),
-            f64::from_bits(0x3fc5555555555555),
-            f64::from_bits(0x3fa5555555555555),
-            f64::from_bits(0x3f81111111111111),
-            f64::from_bits(0x3f56c16c16c16c17),
-            f64::from_bits(0x3f2a01a01a01a01a),
-            f64::from_bits(0x3efa01a01a01a01a),
+            opq_k[28],
+            opq_k[29],
+            opq_k[30],
+            opq_k[31],
+            opq_k[32],
+            opq_k[33],
         );
-        DoubleDouble::from_exact_add(y0, r * (g * SQRT_PI_OVER_2.hi))
+        DoubleDouble::from_exact_add(y0, r * (g * opq_k[34]))
     };
     let err = k.hi * f64::from_bits(0x3bd0000000000000); // 2^-66
     let ub = k.hi + (k.lo + err);

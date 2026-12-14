@@ -158,7 +158,7 @@ pub(crate) fn log1p_dd(z: f64) -> DoubleDouble {
     t *= CY[c];
 
     let r = f64::from_bits(POW_INVERSE[(i - 181) as usize]);
-    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD[(i - 181) as usize]);
+    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD.0[(i - 181) as usize]);
 
     let z = f64::mul_add(r, t, -1.0);
 
@@ -230,7 +230,7 @@ pub(crate) fn log1p_fast_dd(z: f64) -> DoubleDouble {
     t *= CY[c];
 
     let r = f64::from_bits(POW_INVERSE[(i - 181) as usize]);
-    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD[(i - 181) as usize]);
+    let log_r = DoubleDouble::from_bit_pair(LOG_NEG_DD.0[(i - 181) as usize]);
 
     let z = dd_fmla(r, t, -1.0);
 

@@ -100,7 +100,7 @@ for z in j0_zeros:
 print("];")
 ```
 **/
-pub(crate) static J0_ZEROS: [(u64, u64); 48] = [
+pub(crate) static J0_ZEROS: crate::common::Al16<[(u64, u64); 48]> = crate::common::Al16([
     (0x0, 0x0),
     (0xbca0f539d7da258e, 0x40033d152e971b40),
     (0xbca60155a9d1b256, 0x400ea75575af6f09),
@@ -149,7 +149,7 @@ pub(crate) static J0_ZEROS: [(u64, u64); 48] = [
     (0xbcf5328276c045f2, 0x4051de4554a1c2dd),
     (0x3cf8eb4a94b63936, 0x4052425c7dcacdf6),
     (0x3cff05f585843675, 0x4052a753fa820480),
-];
+]);
 
 /**
 Roots and values for extremums and J0 zeros.
@@ -294,7 +294,7 @@ for i in range(0, len(intervals)):
 print("];")
 ```
 **/
-pub(crate) static J0F_COEFFS: [[u64; 14]; 47] = [
+pub(crate) static J0F_COEFFS: crate::common::Al16<[[u64; 14]; 47]> = crate::common::Al16([
     [
         0xbca69de51bcc0120,
         0xbfe09cdb3655127d,
@@ -1047,4 +1047,4 @@ pub(crate) static J0F_COEFFS: [[u64; 14]; 47] = [
         0x3db0950fae2cbe6f,
         0x3dafc6492b94025c,
     ],
-];
+]);

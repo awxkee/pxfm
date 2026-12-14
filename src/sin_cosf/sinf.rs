@@ -34,11 +34,20 @@ use crate::sin_cosf::sincosf_eval::sincosf_eval;
 fn sinf_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0xbfc55555555554c6),
+        f64::from_bits(0x3f81111111085e65),
+        f64::from_bits(0xbf2a019f70fb4d4f),
+        f64::from_bits(0x3ec718d179815e74),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x39e8_9769u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return x;
@@ -78,15 +87,16 @@ fn sinf_gen_impl(x: f32) -> f32 {
         let p = f_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbfc55555555554c6),
-            f64::from_bits(0x3f81111111085e65),
-            f64::from_bits(0xbf2a019f70fb4d4f),
-            f64::from_bits(0x3ec718d179815e74),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return (xd * p) as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 
@@ -113,11 +123,20 @@ fn sinf_gen_impl(x: f32) -> f32 {
 unsafe fn sinf_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0xbfc55555555554c6),
+        f64::from_bits(0x3f81111111085e65),
+        f64::from_bits(0xbf2a019f70fb4d4f),
+        f64::from_bits(0x3ec718d179815e74),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x39e8_9769u32 {
+            crate::common::cold_path();
             if x_abs == 0u32 {
                 // For signed zeros.
                 return x;
@@ -138,15 +157,16 @@ unsafe fn sinf_fma_impl(x: f32) -> f32 {
         let p = d_polyeval5(
             xsqr,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0xbfc55555555554c6),
-            f64::from_bits(0x3f81111111085e65),
-            f64::from_bits(0xbf2a019f70fb4d4f),
-            f64::from_bits(0x3ec718d179815e74),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
         );
         return (xd * p) as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 

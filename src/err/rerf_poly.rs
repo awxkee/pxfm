@@ -79,7 +79,7 @@ for i in range(0, 96):
 print("];")
 ```
 **/
-pub(crate) static RERF_HARD: [[(u64, u64); 11]; 96] = [
+pub(crate) static RERF_HARD: crate::common::Al16<[[(u64, u64); 11]; 96]> = crate::common::Al16([
     [
         (0xbc8618f13eb7ca89, 0x3fec5bf891b4ef6b),
         (0xbc6d7696fe4a8276, 0x3fd2e7fb0bcdf4f2),
@@ -1328,4 +1328,4 @@ pub(crate) static RERF_HARD: [[(u64, u64); 11]; 96] = [
         (0xb976d5e23edcbf48, 0x3cfe234f6246180b),
         (0xb8f27fdcff9e8dc4, 0xbc73605c0a952524),
     ],
-];
+]);

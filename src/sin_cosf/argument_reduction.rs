@@ -79,12 +79,16 @@ impl ArgumentReducer {
            print(double_to_hex(x_mid), ",")
            print(double_to_hex(x_lo), ",")
         */
-        const THIRTYTWO_OVER_PI: [u64; 3] =
-            [0x40245f306dc9c883, 0xbcc6b01ec5417056, 0xb966447e493ad4ce];
 
-        let kd = (self.x * f64::from_bits(THIRTYTWO_OVER_PI[0])).cpu_round_ties_even();
-        let mut y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[0]), -kd);
-        y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), y);
+        static OPQ_K: crate::common::Opq<[f64; 2]> = crate::common::Opq([
+            f64::from_bits(0x40245f306dc9c883), // THIRTYTWO_OVER_PI[0]
+            f64::from_bits(0xbcc6b01ec5417056), // THIRTYTWO_OVER_PI[1]
+        ]);
+        #[allow(unused_variables)]
+        let opq_k = crate::common::opaque_consts(&OPQ_K);
+        let kd = (self.x * opq_k[0]).cpu_round_ties_even();
+        let mut y = f_fmla(self.x, opq_k[0], -kd);
+        y = f_fmla(self.x, opq_k[1], y);
         (y, unsafe {
             kd.to_int_unchecked::<i64>() // |x| < 2^45 here, so |kd| < 2^49
         })
@@ -101,6 +105,14 @@ impl ArgumentReducer {
     )))]
     #[inline(always)]
     pub(crate) fn reduce_small(self) -> (f64, i64) {
+        static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+            f64::from_bits(0x40245f306e000000),
+            f64::from_bits(0xbe3b1bbeae000000),
+            f64::from_bits(0x3c63f84eb0000000),
+        ]);
+        #[allow(unused_variables)]
+        let opq_k = crate::common::opaque_consts(&OPQ_K);
+
         /*
            Generated in SageMath:
            z = RealField(300)(32) / RealField(300).pi()
@@ -112,14 +124,12 @@ impl ArgumentReducer {
            print(double_to_hex(x_mid), ",")
            print(double_to_hex(x_lo), ",")
         */
-        const THIRTYTWO_OVER_PI: [u64; 3] =
-            [0x40245f306e000000, 0xbe3b1bbeae000000, 0x3c63f84eb0000000];
-        let prod = self.x * f64::from_bits(THIRTYTWO_OVER_PI[0]);
+        let prod = self.x * opq_k[0];
         // |x| < 2^22 on this path, so |prod| < 2^26
         let kd = round_small(prod);
         let mut y = prod - kd;
-        y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), y);
-        y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[2]), y);
+        y = f_fmla(self.x, opq_k[1], y);
+        y = f_fmla(self.x, opq_k[2], y);
         (y, unsafe {
             kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
         })
@@ -138,12 +148,16 @@ impl ArgumentReducer {
            print(double_to_hex(x_mid), ",")
            print(double_to_hex(x_lo), ",")
         */
-        const THIRTYTWO_OVER_PI: [u64; 3] =
-            [0x40245f306dc9c883, 0xbcc6b01ec5417056, 0xb966447e493ad4ce];
 
-        let kd = (self.x * f64::from_bits(THIRTYTWO_OVER_PI[0])).round_ties_even();
-        let mut y = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[0]), -kd);
-        y = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), y);
+        static OPQ_K: crate::common::Opq<[f64; 2]> = crate::common::Opq([
+            f64::from_bits(0x40245f306dc9c883), // THIRTYTWO_OVER_PI[0]
+            f64::from_bits(0xbcc6b01ec5417056), // THIRTYTWO_OVER_PI[1]
+        ]);
+        #[allow(unused_variables)]
+        let opq_k = crate::common::opaque_consts(&OPQ_K);
+        let kd = (self.x * opq_k[0]).round_ties_even();
+        let mut y = f64::mul_add(self.x, opq_k[0], -kd);
+        y = f64::mul_add(self.x, opq_k[1], y);
         (y, unsafe {
             kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
         })
@@ -182,6 +196,14 @@ impl ArgumentReducer {
             0x360e21c820ff28b2,
             0xb29508510ea79237,
         ];
+        static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+            f64::from_bits(0x40245f306dc9c883),
+            f64::from_bits(0xbcc6b01ec5417056),
+            f64::from_bits(0xb966447e493ad4ce),
+            f64::from_bits(0x360e21c820ff28b2),
+        ]);
+        #[allow(unused_variables)]
+        let opq_k = crate::common::opaque_consts(&OPQ_K);
 
         // 2^45 <= |x| < 2^99
         if exponent < 99 {
@@ -191,7 +213,7 @@ impl ArgumentReducer {
             // in the last 12 bits of double(x * THIRTYTWO_OVER_PI[0]).
             // - When |x| >= 2^55, the LSB of double(x * THIRTYTWO_OVER_PI[0]) is at
             // least 2^6.
-            let mut prod_hi = self.x * f64::from_bits(THIRTYTWO_OVER_PI[0]);
+            let mut prod_hi = self.x * opq_k[0];
             prod_hi = f64::from_bits(
                 prod_hi.to_bits()
                     & (if exponent < 55 {
@@ -201,16 +223,12 @@ impl ArgumentReducer {
                     }),
             ); // |x| < 2^55
             let k_hi = prod_hi.cpu_round_ties_even();
-            let truncated_prod = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[0]), -k_hi);
-            let prod_lo = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), truncated_prod);
+            let truncated_prod = f_fmla(self.x, opq_k[0], -k_hi);
+            let prod_lo = f_fmla(self.x, opq_k[1], truncated_prod);
             let k_lo = prod_lo.cpu_round_ties_even();
-            let mut y = f_fmla(
-                self.x,
-                f64::from_bits(THIRTYTWO_OVER_PI[1]),
-                truncated_prod - k_lo,
-            );
-            y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[2]), y);
-            y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[3]), y);
+            let mut y = f_fmla(self.x, opq_k[1], truncated_prod - k_lo);
+            y = f_fmla(self.x, opq_k[2], y);
+            y = f_fmla(self.x, opq_k[3], y);
 
             return (y, k_lo as i64);
         }
@@ -232,7 +250,7 @@ impl ArgumentReducer {
             // SAFETY: reads an immutable, always initialized static.
             core::ptr::read_volatile(&THIRTYTWO_OVER_PI_LAST)
         });
-        let mut prod_hi = self.x * f64::from_bits(THIRTYTWO_OVER_PI[1]);
+        let mut prod_hi = self.x * opq_k[1];
         prod_hi = f64::from_bits(
             prod_hi.to_bits()
                 & (if exponent < 110 {
@@ -242,15 +260,11 @@ impl ArgumentReducer {
                 }),
         ); // |x| < 2^110
         let k_hi = prod_hi.cpu_round_ties_even();
-        let truncated_prod = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), -k_hi);
-        let prod_lo = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[2]), truncated_prod);
+        let truncated_prod = f_fmla(self.x, opq_k[1], -k_hi);
+        let prod_lo = f_fmla(self.x, opq_k[2], truncated_prod);
         let k_lo = prod_lo.cpu_round_ties_even();
-        let mut y = f_fmla(
-            self.x,
-            f64::from_bits(THIRTYTWO_OVER_PI[2]),
-            truncated_prod - k_lo,
-        );
-        y = f_fmla(self.x, f64::from_bits(THIRTYTWO_OVER_PI[3]), y);
+        let mut y = f_fmla(self.x, opq_k[2], truncated_prod - k_lo);
+        y = f_fmla(self.x, opq_k[3], y);
         y = f_fmla(self.x, last_part, y);
 
         (y, k_lo as i64)
@@ -283,6 +297,15 @@ impl ArgumentReducer {
             0x360e21c820ff28b2,
             0xb29508510ea79237,
         ];
+        static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+            f64::from_bits(0x40245f306dc9c883),
+            f64::from_bits(0xbcc6b01ec5417056),
+            f64::from_bits(0xb966447e493ad4ce),
+            f64::from_bits(0x360e21c820ff28b2),
+            f64::from_bits(0xb29508510ea79237),
+        ]);
+        #[allow(unused_variables)]
+        let opq_k = crate::common::opaque_consts(&OPQ_K);
 
         // 2^45 <= |x| < 2^99
         if exponent < 99 {
@@ -292,7 +315,7 @@ impl ArgumentReducer {
             // in the last 12 bits of double(x * THIRTYTWO_OVER_PI[0]).
             // - When |x| >= 2^55, the LSB of double(x * THIRTYTWO_OVER_PI[0]) is at
             // least 2^6.
-            let mut prod_hi = self.x * f64::from_bits(THIRTYTWO_OVER_PI[0]);
+            let mut prod_hi = self.x * opq_k[0];
             prod_hi = f64::from_bits(
                 prod_hi.to_bits()
                     & (if exponent < 55 {
@@ -302,17 +325,12 @@ impl ArgumentReducer {
                     }),
             ); // |x| < 2^55
             let k_hi = prod_hi.round_ties_even();
-            let truncated_prod = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[0]), -k_hi);
-            let prod_lo =
-                f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), truncated_prod);
+            let truncated_prod = f64::mul_add(self.x, opq_k[0], -k_hi);
+            let prod_lo = f64::mul_add(self.x, opq_k[1], truncated_prod);
             let k_lo = prod_lo.round_ties_even();
-            let mut y = f64::mul_add(
-                self.x,
-                f64::from_bits(THIRTYTWO_OVER_PI[1]),
-                truncated_prod - k_lo,
-            );
-            y = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[2]), y);
-            y = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[3]), y);
+            let mut y = f64::mul_add(self.x, opq_k[1], truncated_prod - k_lo);
+            y = f64::mul_add(self.x, opq_k[2], y);
+            y = f64::mul_add(self.x, opq_k[3], y);
 
             return (y, k_lo as i64);
         }
@@ -323,7 +341,7 @@ impl ArgumentReducer {
         // in the last 12 bits of double(x * THIRTYTWO_OVER_PI[1]).
         // - When |x| >= 2^110, the LSB of double(x * THIRTYTWO_OVER_PI[1]) is at
         // least 64.
-        let mut prod_hi = self.x * f64::from_bits(THIRTYTWO_OVER_PI[1]);
+        let mut prod_hi = self.x * opq_k[1];
         prod_hi = f64::from_bits(
             prod_hi.to_bits()
                 & (if exponent < 110 {
@@ -333,16 +351,12 @@ impl ArgumentReducer {
                 }),
         ); // |x| < 2^110
         let k_hi = prod_hi.round_ties_even();
-        let truncated_prod = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[1]), -k_hi);
-        let prod_lo = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[2]), truncated_prod);
+        let truncated_prod = f64::mul_add(self.x, opq_k[1], -k_hi);
+        let prod_lo = f64::mul_add(self.x, opq_k[2], truncated_prod);
         let k_lo = prod_lo.round_ties_even();
-        let mut y = f64::mul_add(
-            self.x,
-            f64::from_bits(THIRTYTWO_OVER_PI[2]),
-            truncated_prod - k_lo,
-        );
-        y = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[3]), y);
-        y = f64::mul_add(self.x, f64::from_bits(THIRTYTWO_OVER_PI[4]), y);
+        let mut y = f64::mul_add(self.x, opq_k[2], truncated_prod - k_lo);
+        y = f64::mul_add(self.x, opq_k[3], y);
+        y = f64::mul_add(self.x, opq_k[4], y);
 
         (y, k_lo as i64)
     }

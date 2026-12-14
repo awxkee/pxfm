@@ -71,40 +71,31 @@ See notes/bessel_asympt.ipynb for generation
 **/
 #[inline]
 pub(crate) fn bessel_1_asympt_alpha_fast(recip: DoubleDouble) -> DoubleDouble {
-    const C: [u64; 12] = [
-        0xbfd8000000000000,
-        0x3fc5000000000000,
-        0xbfd7bccccccccccd,
-        0x4002f486db6db6db,
-        0xc03e9fbf40000000,
-        0x4084997b55945d17,
-        0xc0d4a914195269d9,
-        0x412cd1b53816aec1,
-        0xc18aa4095d419351,
-        0x41ef809305f11b9d,
-        0xc2572e6809ed618b,
-        0x42c4c5b6057839f9,
-    ];
-
     // Doing (1/x)*(1/x) instead (1/(x*x)) to avoid spurious overflow/underflow
     let x2 = DoubleDouble::quick_mult(recip, recip);
+    static OPQ_K: crate::common::Opq<[f64; 10]> = crate::common::Opq([
+        f64::from_bits(0x4002f486db6db6db),
+        f64::from_bits(0xc03e9fbf40000000),
+        f64::from_bits(0x4084997b55945d17),
+        f64::from_bits(0xc0d4a914195269d9),
+        f64::from_bits(0x412cd1b53816aec1),
+        f64::from_bits(0xc18aa4095d419351),
+        f64::from_bits(0x41ef809305f11b9d),
+        f64::from_bits(0xc2572e6809ed618b),
+        f64::from_bits(0x42c4c5b6057839f9),
+        f64::from_bits(0xbfd7bccccccccccd),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let p = f_polyeval9(
-        x2.hi,
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
-        f64::from_bits(C[10]),
-        f64::from_bits(C[11]),
+        x2.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+        opq_k[8],
     );
 
-    let mut z = DoubleDouble::mul_f64_add_f64(x2, p, f64::from_bits(C[2]));
-    z = DoubleDouble::mul_add_f64(x2, z, f64::from_bits(C[1]));
-    z = DoubleDouble::mul_add_f64(x2, z, f64::from_bits(C[0]));
+    let mut z = DoubleDouble::mul_f64_add_f64(x2, p, opq_k[9]);
+    z = DoubleDouble::mul_add_f64(x2, z, f64::from_bits(0x3fc5000000000000));
+    z = DoubleDouble::mul_add_f64(x2, z, -0.375);
     DoubleDouble::quick_mult(z, recip)
 }
 
@@ -168,10 +159,17 @@ pub(crate) fn bessel_1_asympt_alpha(recip: DoubleDouble) -> DoubleDouble {
     let x2 = DoubleDouble::quick_mult(recip, recip);
 
     let [mut p] = DoubleDouble::horner_pairs(x2, [&C[4..]]);
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[3].1));
-    p = DoubleDouble::mul_add(x2, p, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[1].1));
-    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(C[0].1));
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x4002f486db6db6db),
+        f64::from_bits(0x3c6999999999999a),
+        f64::from_bits(0xbfd7bccccccccccd),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    p = DoubleDouble::mul_add_f64(x2, p, opq_k[0]);
+    p = DoubleDouble::mul_add(x2, p, DoubleDouble::new(opq_k[1], opq_k[2]));
+    p = DoubleDouble::mul_add_f64(x2, p, f64::from_bits(0x3fc5000000000000));
+    p = DoubleDouble::mul_add_f64(x2, p, -0.375);
 
     let z = DoubleDouble::quick_mult(p, recip);
 

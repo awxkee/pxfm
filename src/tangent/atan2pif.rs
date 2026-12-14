@@ -41,6 +41,7 @@ fn atan2pif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32
     let ax: u32 = ux & 0x7fff_ffff;
     let ay = uy & 0x7fff_ffff;
     if ay >= (0xff << 23) || ax >= (0xff << 23) {
+        crate::common::cold_path();
         if ay > (0xff << 23) {
             return x + y;
         } // nan
@@ -68,6 +69,7 @@ fn atan2pif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32
         }
     }
     if ay == 0 {
+        crate::common::cold_path();
         if (ay | ax) == 0 {
             let i: u32 = (uy >> 31) * 4 + (ux >> 31) * 2;
             return OFF[i as usize];
@@ -77,6 +79,7 @@ fn atan2pif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32
         }
     }
     if ax == ay {
+        crate::common::cold_path();
         static S: [f32; 4] = [0.25, 0.75, -0.25, -0.75];
         let i = (uy >> 31) * 2 + (ux >> 31);
         return S[i as usize];
@@ -89,46 +92,43 @@ fn atan2pif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32
     static M: [f64; 2] = [0., 1.];
 
     let mut z = fma(M[gt], zx, M[1 - gt] * zy) / fma(M[gt], zy, M[1 - gt] * zx);
+    static OPQ_K: crate::common::Opq<[f64; 13]> = crate::common::Opq([
+        f64::from_bits(0x3fd45f306dc9c883),
+        f64::from_bits(0x3fe988d83a142ada),
+        f64::from_bits(0x3fd2cc5645094ff3),
+        f64::from_bits(0x3fe747bebf492057),
+        f64::from_bits(0x3f6881b8058b9a0d),
+        f64::from_bits(0x3faa0521c711ab66),
+        f64::from_bits(0x3efb16ff514a0af0),
+        f64::from_bits(0x4006b8b143a3f6da),
+        f64::from_bits(0x3ff8221d086914eb),
+        f64::from_bits(0x4008421201d18ed5),
+        f64::from_bits(0x3fa0f4951fd1e72d),
+        f64::from_bits(0x3fd670657e3a07ba),
+        f64::from_bits(0x3f4b3874b8798286),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    const CN: [u64; 7] = [
-        0x3fd45f306dc9c883,
-        0x3fe988d83a142ada,
-        0x3fe747bebf492057,
-        0x3fd2cc5645094ff3,
-        0x3faa0521c711ab66,
-        0x3f6881b8058b9a0d,
-        0x3efb16ff514a0af0,
-    ];
-
-    let mut r = f64::from_bits(CN[0]);
+    let mut r = opq_k[0];
     let z2 = z * z;
     z *= SGN[gt];
     // avoid spurious underflow in the polynomial evaluation excluding tiny arguments
     if z2 > f64::from_bits(0x3c90000000000000) {
         let z4 = z2 * z2;
         let z8 = z4 * z4;
-        let mut cn0 = fma(z2, f64::from_bits(CN[1]), r);
-        let cn2 = fma(z2, f64::from_bits(CN[3]), f64::from_bits(CN[2]));
-        let mut cn4 = fma(z2, f64::from_bits(CN[5]), f64::from_bits(CN[4]));
-        let cn6 = f64::from_bits(CN[6]);
+        let mut cn0 = fma(z2, opq_k[1], r);
+        let cn2 = fma(z2, opq_k[2], opq_k[3]);
+        let mut cn4 = fma(z2, opq_k[4], opq_k[5]);
+        let cn6 = opq_k[6];
         cn0 += z4 * cn2;
         cn4 += z4 * cn6;
         cn0 += z8 * cn4;
 
-        const CD: [u64; 7] = [
-            0x3ff0000000000000,
-            0x4006b8b143a3f6da,
-            0x4008421201d18ed5,
-            0x3ff8221d086914eb,
-            0x3fd670657e3a07ba,
-            0x3fa0f4951fd1e72d,
-            0x3f4b3874b8798286,
-        ];
-
-        let mut cd0 = fma(z2, f64::from_bits(CD[1]), f64::from_bits(CD[0]));
-        let cd2 = fma(z2, f64::from_bits(CD[3]), f64::from_bits(CD[2]));
-        let mut cd4 = fma(z2, f64::from_bits(CD[5]), f64::from_bits(CD[4]));
-        let cd6 = f64::from_bits(CD[6]);
+        let mut cd0 = fma(z2, opq_k[7], 1.0);
+        let cd2 = fma(z2, opq_k[8], opq_k[9]);
+        let mut cd4 = fma(z2, opq_k[10], opq_k[11]);
+        let cd6 = opq_k[12];
         cd0 = fma(z4, cd2, cd0);
         cd4 = fma(z4, cd6, cd4);
         cd0 = fma(z8, cd4, cd0);

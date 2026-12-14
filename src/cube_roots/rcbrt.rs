@@ -115,18 +115,11 @@ fn rcbrt_reduce(a: f64) -> Result<(f64, f64, f64, f64), f64> {
     Ok((m, mm, f64::from_bits(rcbrt_coeffs()[6 + r as usize]), sc))
 }
 
-/// On aarch64 the table is read through black_box so that it is loaded from
+/// On aarch64 the table is read through opaque_ref so that it is loaded from
 /// memory: otherwise each coefficient is built from four mov/movk and an fmov.
 #[inline(always)]
 pub(crate) fn rcbrt_coeffs() -> &'static [u64; 9] {
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::hint::black_box(&RCBRT_C)
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        &RCBRT_C
-    }
+    crate::common::opaque_ref(&RCBRT_C)
 }
 
 #[inline(always)]

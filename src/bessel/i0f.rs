@@ -277,16 +277,26 @@ fn i0f_small_gen<B: I0fBackend>(x: f32, backend: &B) -> f64 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
-
-    let p = backend.estrin7(
-        eval_x,
-        f64::from_bits(0x3ff000000000013a),
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
         f64::from_bits(0x3fcffffffffc20b6),
         f64::from_bits(0x3f9c71c71e6cd6a2),
         f64::from_bits(0x3f5c71c65b0af15f),
         f64::from_bits(0x3f1234796fceb081),
         f64::from_bits(0x3ec0280faf31678c),
         f64::from_bits(0x3e664fd494223545),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let p = backend.estrin7(
+        eval_x,
+        f64::from_bits(0x3ff000000000013a),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
     );
     backend.fma(p, eval_x, 1.)
 }
@@ -318,23 +328,36 @@ fn i0f_1_to_3p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
-
-    let p_num = backend.polyeval6(
-        eval_x,
-        f64::from_bits(0x3feffffffffffb69),
+    static OPQ_K: crate::common::Opq<[f64; 9]> = crate::common::Opq([
         f64::from_bits(0x3fc9ed7bd9dc97a7),
         f64::from_bits(0x3f915c14693c842e),
         f64::from_bits(0x3f45c6dc6a719e42),
         f64::from_bits(0x3eeacb79eba725f7),
         f64::from_bits(0x3e7b51e2acfc4355),
-    );
-    let p_den = backend.estrin5(
-        eval_x,
-        f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfa84a10988f28eb),
         f64::from_bits(0x3f50f5599197a4be),
         f64::from_bits(0xbeea420cf9b13b1b),
         f64::from_bits(0x3e735d0c1eb6ed7d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let p_num = backend.polyeval6(
+        eval_x,
+        f64::from_bits(0x3feffffffffffb69),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+    );
+    let p_den = backend.estrin5(
+        eval_x,
+        f64::from_bits(0x3ff0000000000000),
+        opq_k[5],
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
     );
 
     round_f32_or(backend.fma(p_num / p_den, eval_x, 1.), x, i0f_exact)
@@ -353,15 +376,26 @@ fn i0f_1_to_3p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
 // poly=Denominator[approx][[1]];
 // coeffs=CoefficientList[poly,z];
 // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-#[inline]
+// Inlined into the x86 FMA path so that the FMA backend keeps its target features.
+#[cfg_attr(
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ),
+    inline(always)
+)]
+#[cfg_attr(
+    not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )),
+    inline
+)]
 fn i0f_6_to_7p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
-
-    let p_num = backend.estrin8(
-        eval_x,
-        f64::from_bits(0x3fefffffffffff7d),
+    static OPQ_K: crate::common::Opq<[f64; 13]> = crate::common::Opq([
         f64::from_bits(0x3fcb373b00569ccf),
         f64::from_bits(0x3f939069c3363b81),
         f64::from_bits(0x3f4c2095c90c66b3),
@@ -369,16 +403,36 @@ fn i0f_6_to_7p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
         f64::from_bits(0x3e947efa2f9936b4),
         f64::from_bits(0x3e2486a182f49420),
         f64::from_bits(0x3da213034a33de33),
-    );
-    let p_den = backend.estrin7(
-        eval_x,
-        f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfa32313fea59d9e),
         f64::from_bits(0x3f460594c2ec6706),
         f64::from_bits(0xbedf725fb714690f),
         f64::from_bits(0x3e6d9cb39b19555c),
         f64::from_bits(0xbdf1900e3abcb7a6),
         f64::from_bits(0x3d64a21a2ea78ef6),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let p_num = backend.estrin8(
+        eval_x,
+        f64::from_bits(0x3fefffffffffff7d),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+    );
+    let p_den = backend.estrin7(
+        eval_x,
+        f64::from_bits(0x3ff0000000000000),
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
+        opq_k[10],
+        opq_k[11],
+        opq_k[12],
     );
 
     round_f32_or(backend.fma(p_num / p_den, eval_x, 1.), x, i0f_exact)
@@ -397,29 +451,52 @@ fn i0f_6_to_7p5<B: I0fBackend>(x: f32, backend: &B) -> f32 {
 // poly=Denominator[approx][[1]];
 // coeffs=CoefficientList[poly,z];
 // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-#[inline]
+// Inlined into the x86 FMA path so that the FMA backend keeps its target features.
+#[cfg_attr(
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ),
+    inline(always)
+)]
+#[cfg_attr(
+    not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )),
+    inline
+)]
 fn i0f_3p5_to_6<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     const C: f64 = 1. / 4.;
     let eval_x = dx * dx * C;
-
-    let p_num = backend.polyeval6(
-        eval_x,
+    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
         f64::from_bits(0x3feffffffffd9550),
         f64::from_bits(0x3fc97e18ee033fb4),
         f64::from_bits(0x3f90b3199079bce1),
         f64::from_bits(0x3f442c300a425372),
         f64::from_bits(0x3ee7831030ae18ca),
         f64::from_bits(0x3e76387d67354932),
-    );
-    let p_den = backend.polyeval6(
-        eval_x,
-        f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfaa079c484e406a),
         f64::from_bits(0x3f5452098f1556fb),
         f64::from_bits(0xbef33efb4a8128ac),
         f64::from_bits(0x3e865996e19448ca),
         f64::from_bits(0xbe09acbb64533c3e),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let p_num = backend.polyeval6(
+        eval_x, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5],
+    );
+    let p_den = backend.polyeval6(
+        eval_x,
+        f64::from_bits(0x3ff0000000000000),
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
+        opq_k[10],
     );
 
     round_f32_or(backend.fma(p_num / p_den, eval_x, 1.), x, i0f_exact)
@@ -451,8 +528,7 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Nu
 fn i0f_asympt<B: I0fBackend>(x: f32, backend: &B) -> f32 {
     let dx = x as f64;
     let recip = 1. / dx;
-    let p_num = backend.estrin9(
-        recip,
+    static OPQ_K: crate::common::Opq<[f64; 17]> = crate::common::Opq([
         f64::from_bits(0x3fd9884533d44829),
         f64::from_bits(0xc02c940f40595581),
         f64::from_bits(0x406d41c495c2f762),
@@ -462,10 +538,6 @@ fn i0f_asympt<B: I0fBackend>(x: f32, backend: &B) -> f32 {
         f64::from_bits(0x40f34759deefbd40),
         f64::from_bits(0xc0ef4b7fb49fa116),
         f64::from_bits(0x40c409a6f882ba00),
-    );
-    let p_den = backend.estrin9(
-        recip,
-        f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xc041f8a9131ad229),
         f64::from_bits(0x408278e56af035bb),
         f64::from_bits(0xc0b5a34a108f3e35),
@@ -474,6 +546,24 @@ fn i0f_asympt<B: I0fBackend>(x: f32, backend: &B) -> f32 {
         f64::from_bits(0x4109982b87f75651),
         f64::from_bits(0xc10618cc3c91e2db),
         f64::from_bits(0x40e30895aec6fc4f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let p_num = backend.estrin9(
+        recip, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+        opq_k[8],
+    );
+    let p_den = backend.estrin9(
+        recip,
+        f64::from_bits(0x3ff0000000000000),
+        opq_k[9],
+        opq_k[10],
+        opq_k[11],
+        opq_k[12],
+        opq_k[13],
+        opq_k[14],
+        opq_k[15],
+        opq_k[16],
     );
     let z = p_num / p_den;
 

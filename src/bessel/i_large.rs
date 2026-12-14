@@ -57,8 +57,8 @@ pub(crate) struct ILargeTables {
 
 pub(crate) static I0_LARGE: ILargeTables = ILargeTables {
     order: 0,
-    poly_dd: &I0_POLY_DD,
-    poly_f: &I0_POLY_F,
+    poly_dd: &I0_POLY_DD.0,
+    poly_f: &I0_POLY_F.0,
     hankel_q: &I0_HANKEL_Q,
     hankel_hard: &I0_HANKEL_HARD,
     series: &I0_SERIES,
@@ -66,8 +66,8 @@ pub(crate) static I0_LARGE: ILargeTables = ILargeTables {
 
 pub(crate) static I1_LARGE: ILargeTables = ILargeTables {
     order: 1,
-    poly_dd: &I1_POLY_DD,
-    poly_f: &I1_POLY_F,
+    poly_dd: &I1_POLY_DD.0,
+    poly_f: &I1_POLY_F.0,
     hankel_q: &I1_HANKEL_Q,
     hankel_hard: &I1_HANKEL_HARD,
     series: &I1_SERIES,
@@ -75,8 +75,8 @@ pub(crate) static I1_LARGE: ILargeTables = ILargeTables {
 
 pub(crate) static I2_LARGE: ILargeTables = ILargeTables {
     order: 2,
-    poly_dd: &I2_POLY_DD,
-    poly_f: &I2_POLY_F,
+    poly_dd: &I2_POLY_DD.0,
+    poly_f: &I2_POLY_F.0,
     hankel_q: &I2_HANKEL_Q,
     hankel_hard: &I2_HANKEL_HARD,
     series: &I2_SERIES,
@@ -977,7 +977,7 @@ pub(crate) const I0_HANKEL_Q: [u64; 13] = [
 
 /// sqrt(x) e^-x I0(x) = sum_k c_k (x - c)^k on 33 intervals of 1/8 binade
 /// covering [7.5, 128); c is the interval midpoint. c_0..c_5 as double-doubles.
-pub(crate) static I0_POLY_DD: [[(u64, u64); 6]; 33] = [
+pub(crate) static I0_POLY_DD: crate::common::Al16<[[(u64, u64); 6]; 33]> = crate::common::Al16([
     [
         (0xbc7060770e257351, 0x3fd9faa9769fe92f),
         (0xbbf23b84ed6ce36b, 0xbf5024a75d075f30),
@@ -1242,10 +1242,10 @@ pub(crate) static I0_POLY_DD: [[(u64, u64); 6]; 33] = [
         (0x39f0034f5c72d976, 0x3d7e9f04d19ba861),
         (0xb9a1d7863c7a1436, 0xbd0fc1a7114194f0),
     ],
-];
+]);
 
 /// c_6..c_14 for [I0_POLY_DD]
-pub(crate) static I0_POLY_F: [[u64; 9]; 33] = [
+pub(crate) static I0_POLY_F: crate::common::Al16<[[u64; 9]; 33]> = crate::common::Al16([
     [
         0x3e7234e93862cbbd,
         0xbe460d72c16b6425,
@@ -1609,7 +1609,7 @@ pub(crate) static I0_POLY_F: [[u64; 9]; 33] = [
         0xb995584d81b03969,
         0x392623e1e87b20ab,
     ],
-];
+]);
 
 /// 1/(2^(2k+1) k! (k+1)!), k = 0..103: I1(x) = x^1 sum_k c_k x^(2k)
 pub(crate) static I1_SERIES: [DyadicFloat128; 104] = [
@@ -2363,7 +2363,7 @@ pub(crate) const I1_HANKEL_Q: [u64; 13] = [
 
 /// sqrt(x) e^-x I1(x) = sum_k c_k (x - c)^k on 33 intervals of 1/8 binade
 /// covering [7.5, 128); c is the interval midpoint. c_0..c_5 as double-doubles.
-pub(crate) static I1_POLY_DD: [[(u64, u64); 6]; 33] = [
+pub(crate) static I1_POLY_DD: crate::common::Al16<[[(u64, u64); 6]; 33]> = crate::common::Al16([
     [
         (0x3c7417a7afe55c75, 0x3fd83d719e5156e5),
         (0xbc038864a9fa4657, 0x3f666ef79004469c),
@@ -2628,10 +2628,10 @@ pub(crate) static I1_POLY_DD: [[(u64, u64); 6]; 33] = [
         (0xba222d24677f576c, 0xbd96bb899da8f168),
         (0xb9c4b1e145fef702, 0x3d2786ded614f240),
     ],
-];
+]);
 
 /// c_6..c_14 for [I1_POLY_DD]
-pub(crate) static I1_POLY_F: [[u64; 9]; 33] = [
+pub(crate) static I1_POLY_F: crate::common::Al16<[[u64; 9]; 33]> = crate::common::Al16([
     [
         0xbe834e38b07ced62,
         0x3e5625d461e7c0b1,
@@ -2995,7 +2995,7 @@ pub(crate) static I1_POLY_F: [[u64; 9]; 33] = [
         0x39af1a07edefefa3,
         0xb94018950050b308,
     ],
-];
+]);
 
 /// 1/(2^(2k+2) k! (k+2)!), k = 0..103: I2(x) = x^2 sum_k c_k x^(2k)
 pub(crate) static I2_SERIES: [DyadicFloat128; 104] = [
@@ -3749,7 +3749,7 @@ pub(crate) const I2_HANKEL_Q: [u64; 13] = [
 
 /// sqrt(x) e^-x I2(x) = sum_k c_k (x - c)^k on 33 intervals of 1/8 binade
 /// covering [7.5, 128); c is the interval midpoint. c_0..c_5 as double-doubles.
-pub(crate) static I2_POLY_DD: [[(u64, u64); 6]; 33] = [
+pub(crate) static I2_POLY_DD: crate::common::Al16<[[(u64, u64); 6]; 33]> = crate::common::Al16([
     [
         (0xbc5c70fcee27b918, 0x3fd3b941d1e5c23e),
         (0x3c2ee9bfe495218f, 0x3f865d2816572c34),
@@ -4014,10 +4014,10 @@ pub(crate) static I2_POLY_DD: [[(u64, u64); 6]; 33] = [
         (0x3a1a9d7562d7ae8f, 0xbdbb8e15d0994f84),
         (0xb9e49d6447943053, 0x3d4c56fd8dbf785a),
     ],
-];
+]);
 
 /// c_6..c_14 for [I2_POLY_DD]
-pub(crate) static I2_POLY_F: [[u64; 9]; 33] = [
+pub(crate) static I2_POLY_F: crate::common::Al16<[[u64; 9]; 33]> = crate::common::Al16([
     [
         0xbe8b03d93fdc5bdc,
         0x3e548aaa81f38755,
@@ -4381,7 +4381,7 @@ pub(crate) static I2_POLY_F: [[u64; 9]; 33] = [
         0x39d1caa17af704cc,
         0xb9624b3b6bdd2c9a,
     ],
-];
+]);
 
 #[cfg(test)]
 mod tests {

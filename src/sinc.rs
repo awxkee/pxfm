@@ -101,8 +101,8 @@ pub fn f_sinc(x: f64) -> f64 {
 
     // Fast look up version, but needs 256-entry table.
     // cos(k * pi/128) = sin(k * pi/128 + pi/2) = sin((k + 64) * pi/128).
-    let sk = SIN_K_PI_OVER_128[(k & 255) as usize];
-    let ck = SIN_K_PI_OVER_128[((k.wrapping_add(64)) & 255) as usize];
+    let sk = SIN_K_PI_OVER_128.0[(k & 255) as usize];
+    let ck = SIN_K_PI_OVER_128.0[((k.wrapping_add(64)) & 255) as usize];
 
     let sin_k = DoubleDouble::from_bit_pair(sk);
     let cos_k = DoubleDouble::from_bit_pair(ck);

@@ -34,6 +34,7 @@ fn atanpif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     let e: i32 = ((t >> 23) & 0xff) as i32;
     let gt = e >= 127;
     if e > 127 + 24 {
+        crate::common::cold_path();
         // |x| >= 2^25
         let f = f32::copysign(0.5, x);
         if e == 0xff {
@@ -50,26 +51,48 @@ fn atanpif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
         };
     }
     let mut z = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 14]> = crate::common::Opq([
+        f64::from_bits(0x3fd45f306dc9c883),
+        f64::from_bits(0x3fd5555555555555),
+        f64::from_bits(0x3fe733b561bc23d5),
+        f64::from_bits(0x3fd45f306dc9c882),
+        f64::from_bits(0x3fc8c3ba966ae287),
+        f64::from_bits(0x3fe28d9805bdfbf2),
+        f64::from_bits(0x3f4a6bbf6127a6df),
+        f64::from_bits(0x3f994a7f81ee634b),
+        f64::from_bits(0x4004e3b3ecc2518f),
+        f64::from_bits(0x3ff0f1dc55bad551),
+        f64::from_bits(0x4003ef4a360ff063),
+        f64::from_bits(0x3f88fa87803776bf),
+        f64::from_bits(0x3fc8da0fecc018a4),
+        f64::from_bits(0x3f1dadf2ca0acb43),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if e < 127 - 13 {
+        crate::common::cold_path();
         // |x| < 2^-13
-        let sx = z * f64::from_bits(0x3fd45f306dc9c883);
+        let sx = z * opq_k[0];
         if e < 127 - 25 {
             // |x| < 2^-25
             return sx as f32;
         }
-        let zz0 = sx - (f64::from_bits(0x3fd5555555555555) * sx) * (x as f64 * x as f64);
+        let zz0 = sx - (opq_k[1] * sx) * (x as f64 * x as f64);
         return zz0 as f32;
     }
     let ax = t & 0x7fff_ffff;
     if ax == 0x3fa267ddu32 {
+        crate::common::cold_path();
         return f32::copysign(f32::from_bits(0x3e933802), x)
             - f32::copysign(f32::from_bits(0x24000000), x);
     };
     if ax == 0x3f693531u32 {
+        crate::common::cold_path();
         return f32::copysign(f32::from_bits(0x3e70d331), x)
             + f32::copysign(f32::from_bits(0x31800000), x);
     };
     if ax == 0x3f800000u32 {
+        crate::common::cold_path();
         return f32::copysign(f32::from_bits(0x3e800000), x);
     };
     if gt {
@@ -78,35 +101,17 @@ fn atanpif_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
     let z2 = z * z;
     let z4 = z2 * z2;
     let z8 = z4 * z4;
-    const CN: [u64; 6] = [
-        0x3fd45f306dc9c882,
-        0x3fe733b561bc23d5,
-        0x3fe28d9805bdfbf2,
-        0x3fc8c3ba966ae287,
-        0x3f994a7f81ee634b,
-        0x3f4a6bbf6127a6df,
-    ];
-    let mut cn0 = fma(z2, f64::from_bits(CN[1]), f64::from_bits(CN[0]));
-    let cn2 = fma(z2, f64::from_bits(CN[3]), f64::from_bits(CN[2]));
-    let cn4 = fma(z2, f64::from_bits(CN[5]), f64::from_bits(CN[4]));
+    let mut cn0 = fma(z2, opq_k[2], opq_k[3]);
+    let cn2 = fma(z2, opq_k[4], opq_k[5]);
+    let cn4 = fma(z2, opq_k[6], opq_k[7]);
     cn0 += z4 * cn2;
     cn0 += z8 * cn4;
     cn0 *= z;
 
-    const CD: [u64; 7] = [
-        0x3ff0000000000000,
-        0x4004e3b3ecc2518f,
-        0x4003ef4a360ff063,
-        0x3ff0f1dc55bad551,
-        0x3fc8da0fecc018a4,
-        0x3f88fa87803776bf,
-        0x3f1dadf2ca0acb43,
-    ];
-
-    let mut cd0 = fma(z2, f64::from_bits(CD[1]), f64::from_bits(CD[0]));
-    let cd2 = fma(z2, f64::from_bits(CD[3]), f64::from_bits(CD[2]));
-    let mut cd4 = fma(z2, f64::from_bits(CD[5]), f64::from_bits(CD[4]));
-    let cd6 = f64::from_bits(CD[6]);
+    let mut cd0 = fma(z2, opq_k[8], 1.0);
+    let cd2 = fma(z2, opq_k[9], opq_k[10]);
+    let mut cd4 = fma(z2, opq_k[11], opq_k[12]);
+    let cd6 = opq_k[13];
     cd0 += z4 * cd2;
     cd4 += z4 * cd6;
     cd0 = fma(z8, cd4, cd0);

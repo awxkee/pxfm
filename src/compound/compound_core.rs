@@ -30,8 +30,8 @@
 //! double-double log(1 + x), and the exact (midpoint) check.
 //! Error bounds are certified in notes/compound_bounds.py.
 
+use crate::bigint::{Big, Offset, dyadic_to_f32, pow_offset};
 use crate::common::f_fmla;
-use crate::compound::bigint::{Big, Offset, dyadic_to_f32, pow_offset};
 use crate::compound::powm1::{EXPM1_TAYLOR, expm1_dyadic, pow_exact_dyadic};
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
@@ -199,14 +199,18 @@ pub(crate) fn one_plus(x: f64) -> DoubleDouble {
 fn log1p_small(x: f64) -> DoubleDouble {
     let sq = DoubleDouble::from_exact_mult(x, x);
     let x2 = sq.hi;
-    // 1/3 - x/4 + x^2 * (1/5 - x/6 + x^2/7)
-    let a = f_fmla(x, -0.25, f64::from_bits(0x3fd5555555555555));
-    let b = f_fmla(
-        x,
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3fd5555555555555),
         f64::from_bits(0xbfc5555555555555),
         f64::from_bits(0x3fc999999999999a),
-    );
-    let b = f_fmla(x2, f64::from_bits(0x3fc2492492492492), b);
+        f64::from_bits(0x3fc2492492492492),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    // 1/3 - x/4 + x^2 * (1/5 - x/6 + x^2/7)
+    let a = f_fmla(x, -0.25, opq_k[0]);
+    let b = f_fmla(x, opq_k[1], opq_k[2]);
+    let b = f_fmla(x2, opq_k[3], b);
     let c = f_fmla(x2, b, a);
     let p = x2 * x * c;
     // |x| > x^2/2, so the fast two-sum is exact.

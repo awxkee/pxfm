@@ -43,6 +43,7 @@ fn acospif_gen_impl<Q: Fn(f64, f64, f64) -> f64, F: Fn(f64, f64, f64) -> f64>(
     let t: u32 = x.to_bits();
     let e: i32 = ((t >> 23) & 0xff) as i32;
     if e >= 127 {
+        crate::common::cold_path();
         if x == 1.0 {
             return 0.0;
         }
@@ -59,7 +60,7 @@ fn acospif_gen_impl<Q: Fn(f64, f64, f64) -> f64, F: Fn(f64, f64, f64) -> f64>(
     if s < 32 {
         i = (((t & 0x007fffff) | 1 << 23) >> s) as i32;
     }
-    let c = ASINCOSF_PI_TABLE[i as usize & 15];
+    let c = ASINCOSF_PI_TABLE.0[i as usize & 15];
     let z2 = z * z;
     let z4 = z2 * z2;
     if i == 0 {

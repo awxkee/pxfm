@@ -26,41 +26,41 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! Fixed-width unsigned integers for the exact (midpoint) paths of the
-//! powm1 and compound functions. Only cold paths use them.
+//! Fixed-width unsigned integers for the exact (midpoint) paths of pow, powm1
+//! and the compound functions. Only cold paths use them.
 
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use std::cmp::Ordering;
 
-/// Number of 64-bit limbs: 2304 bits, enough for 1 + x as an integer
+/// Default number of 64-bit limbs: 2304 bits, enough for 1 + x as an integer
 /// (below 2^2100) and for x^y below 2^1400 next to 1 down to 2^-1460.
 pub(crate) const LIMBS: usize = 36;
 
-/// Little-endian unsigned integer below 2^(64 * LIMBS). Operations wrap or
+/// Little-endian unsigned integer below 2^(64 * L). Operations wrap or
 /// truncate above that; callers bound their sizes.
 #[derive(Clone, Copy)]
-pub(crate) struct Big {
-    d: [u64; LIMBS],
+pub(crate) struct Big<const L: usize = LIMBS> {
+    d: [u64; L],
 }
 
-impl Big {
-    pub(crate) const ZERO: Big = Big { d: [0; LIMBS] };
+impl<const L: usize> Big<L> {
+    pub(crate) const ZERO: Self = Big { d: [0; L] };
 
-    pub(crate) fn from_u64(v: u64) -> Big {
-        let mut b = Big::ZERO;
+    pub(crate) fn from_u64(v: u64) -> Self {
+        let mut b = Self::ZERO;
         b.d[0] = v;
         b
     }
 
-    /// 2^k for k < 64 * LIMBS.
-    pub(crate) fn pow2(k: usize) -> Big {
-        let mut b = Big::ZERO;
+    /// 2^k for k < 64 * L.
+    pub(crate) fn pow2(k: usize) -> Self {
+        let mut b = Self::ZERO;
         b.d[k / 64] = 1u64 << (k % 64);
         b
     }
 
     fn len(&self) -> usize {
-        let mut n = LIMBS;
+        let mut n = L;
         while n > 0 && self.d[n - 1] == 0 {
             n -= 1;
         }
@@ -87,7 +87,7 @@ impl Big {
                 return 64 * i + limb.trailing_zeros() as usize;
             }
         }
-        64 * LIMBS
+        64 * L
     }
 
     /// The low 64 bits.
@@ -95,10 +95,10 @@ impl Big {
         self.d[0]
     }
 
-    pub(crate) fn shl(&self, s: usize) -> Big {
+    pub(crate) fn shl(&self, s: usize) -> Self {
         let (w, b) = (s / 64, s % 64);
-        let mut r = Big::ZERO;
-        for i in (w..LIMBS).rev() {
+        let mut r = Self::ZERO;
+        for i in (w..L).rev() {
             let mut v = self.d[i - w] << b;
             if b != 0 && i > w {
                 v |= self.d[i - w - 1] >> (64 - b);
@@ -108,12 +108,12 @@ impl Big {
         r
     }
 
-    pub(crate) fn shr(&self, s: usize) -> Big {
+    pub(crate) fn shr(&self, s: usize) -> Self {
         let (w, b) = (s / 64, s % 64);
-        let mut r = Big::ZERO;
-        for i in 0..LIMBS.saturating_sub(w) {
+        let mut r = Self::ZERO;
+        for i in 0..L.saturating_sub(w) {
             let mut v = self.d[i + w] >> b;
-            if b != 0 && i + w + 1 < LIMBS {
+            if b != 0 && i + w + 1 < L {
                 v |= self.d[i + w + 1] << (64 - b);
             }
             r.d[i] = v;
@@ -121,10 +121,10 @@ impl Big {
         r
     }
 
-    pub(crate) fn add(&self, o: &Big) -> Big {
-        let mut r = Big::ZERO;
+    pub(crate) fn add(&self, o: &Self) -> Self {
+        let mut r = Self::ZERO;
         let mut carry = 0u64;
-        for i in 0..LIMBS {
+        for i in 0..L {
             let (s1, c1) = self.d[i].overflowing_add(o.d[i]);
             let (s2, c2) = s1.overflowing_add(carry);
             r.d[i] = s2;
@@ -134,10 +134,10 @@ impl Big {
     }
 
     /// self - o, wrapping when o > self.
-    pub(crate) fn sub(&self, o: &Big) -> Big {
-        let mut r = Big::ZERO;
+    pub(crate) fn sub(&self, o: &Self) -> Self {
+        let mut r = Self::ZERO;
         let mut borrow = 0u64;
-        for i in 0..LIMBS {
+        for i in 0..L {
             let (d1, b1) = self.d[i].overflowing_sub(o.d[i]);
             let (d2, b2) = d1.overflowing_sub(borrow);
             r.d[i] = d2;
@@ -146,8 +146,8 @@ impl Big {
         r
     }
 
-    pub(crate) fn cmp(&self, o: &Big) -> Ordering {
-        for i in (0..LIMBS).rev() {
+    pub(crate) fn cmp(&self, o: &Self) -> Ordering {
+        for i in (0..L).rev() {
             if self.d[i] != o.d[i] {
                 return self.d[i].cmp(&o.d[i]);
             }
@@ -155,21 +155,21 @@ impl Big {
         Ordering::Equal
     }
 
-    /// The product, truncated to LIMBS limbs.
-    pub(crate) fn mul(&self, o: &Big) -> Big {
+    /// The product, truncated to L limbs.
+    pub(crate) fn mul(&self, o: &Self) -> Self {
         let (la, lb) = (self.len(), o.len());
-        let mut r = Big::ZERO;
+        let mut r = Self::ZERO;
         for i in 0..la {
             let mut carry = 0u128;
             for j in 0..lb {
-                if i + j >= LIMBS {
+                if i + j >= L {
                     break;
                 }
                 let t = self.d[i] as u128 * o.d[j] as u128 + r.d[i + j] as u128 + carry;
                 r.d[i + j] = t as u64;
                 carry = t >> 64;
             }
-            if i + lb < LIMBS {
+            if i + lb < L {
                 r.d[i + lb] = carry as u64;
             }
         }
@@ -183,16 +183,16 @@ impl Big {
     /// the ratio self / 2^(bits - 1) < 2: for max_bits = 1400 that is below
     /// 2^2218 (3^1399), so no product truncates (see
     /// notes/powm1_bounds.py).
-    pub(crate) fn pow(&self, n: u64, max_bits: usize) -> Option<Big> {
+    pub(crate) fn pow(&self, n: u64, max_bits: usize) -> Option<Self> {
         let bits = self.bits() as u64;
         if bits == 0 {
-            return Some(Big::ZERO);
+            return Some(Self::ZERO);
         }
         // self^n has at least (bits - 1) * n + 1 bits.
         if (bits - 1).saturating_mul(n) + 1 > max_bits as u64 {
             return None;
         }
-        let mut acc = Big::from_u64(1);
+        let mut acc = Self::from_u64(1);
         let mut base = *self;
         let mut k = n;
         loop {
@@ -214,15 +214,15 @@ impl Big {
     }
 
     /// The square root when self is a perfect square, None otherwise.
-    pub(crate) fn sqrt_exact(&self) -> Option<Big> {
+    pub(crate) fn sqrt_exact(&self) -> Option<Self> {
         // Digit-by-digit square root, two bits at a time.
         let mut rem = *self;
-        let mut res = Big::ZERO;
+        let mut res = Self::ZERO;
         let bits = self.bits();
         if bits == 0 {
-            return Some(Big::ZERO);
+            return Some(Self::ZERO);
         }
-        let mut bit = Big::pow2((bits - 1) & !1);
+        let mut bit = Self::pow2((bits - 1) & !1);
         while !bit.is_zero() {
             let t = res.add(&bit);
             if rem.cmp(&t) != Ordering::Less {
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn test_sqrt_exact() {
-        let a = Big::from_u64(0xffff_ffff_ffff_fff1);
+        let a: Big = Big::from_u64(0xffff_ffff_ffff_fff1);
         let sq = a.mul(&a);
         assert_eq!(sq.sqrt_exact().unwrap().cmp(&a), Ordering::Equal);
         assert!(sq.add(&Big::from_u64(1)).sqrt_exact().is_none());

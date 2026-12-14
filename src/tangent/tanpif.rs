@@ -35,6 +35,7 @@ fn tanpif_gen_impl(x: f32) -> f32 {
     let ix = x.to_bits();
     let e = ix & (0xff << 23);
     if e > (150 << 23) {
+        crate::common::cold_path();
         // |x| > 2^23
         if e == (0xff << 23) {
             // x = nan or inf
@@ -52,6 +53,7 @@ fn tanpif_gen_impl(x: f32) -> f32 {
     let (y, k) = argument_reduction.reduce();
 
     if y == 0.0 {
+        crate::common::cold_path();
         let km = (k.abs() & 31) as i32; // k mod 32
 
         match km {
@@ -65,6 +67,7 @@ fn tanpif_gen_impl(x: f32) -> f32 {
 
     let ax = ix & 0x7fff_ffff;
     if ax < 0x38d1b717u32 {
+        crate::common::cold_path();
         // taylor series for tan(PI*x) where |x| < 0.0001
         let dx = x as f64;
         let dx_sqr = dx * dx;
@@ -96,6 +99,7 @@ unsafe fn tanpif_fma_impl(x: f32) -> f32 {
     let ix = x.to_bits();
     let e = ix & (0xff << 23);
     if e > (150 << 23) {
+        crate::common::cold_path();
         // |x| > 2^23
         if e == (0xff << 23) {
             // x = nan or inf
@@ -113,6 +117,7 @@ unsafe fn tanpif_fma_impl(x: f32) -> f32 {
     let (y, k) = argument_reduction.reduce_fma();
 
     if y == 0.0 {
+        crate::common::cold_path();
         let km = (k.abs() & 31) as i32; // k mod 32
 
         match km {
@@ -126,6 +131,7 @@ unsafe fn tanpif_fma_impl(x: f32) -> f32 {
 
     let ax = ix & 0x7fff_ffff;
     if ax < 0x38d1b717u32 {
+        crate::common::cold_path();
         // taylor series for tan(PI*x) where |x| < 0.0001
         let dx = x as f64;
         let dx_sqr = dx * dx;

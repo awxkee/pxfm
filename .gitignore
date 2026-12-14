@@ -9,3 +9,4 @@ rust-toolchain.toml
 notes/coefficients.txt
 notes/tmp_interval.sollya
 notes/known_mismatches.md
+.DS_Store

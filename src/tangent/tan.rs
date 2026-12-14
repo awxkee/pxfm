@@ -48,21 +48,22 @@ pub(crate) fn tan_eval_b<B: SinCosPiBackend>(u: DoubleDouble, backend: &B) -> (D
     // ~ u_hi + u_hi^3 * (1/3 + u_hi^2 * (2/15 + u_hi^2 * (17/315 +
     //                                                     + u_hi^2 * 62/2835))) +
     //        + u_lo (1 + u_hi^2 * (1 + u_hi^2 * 2/3))
-    let u_hi_sq = u.hi * u.hi; // Error < ulp(u_hi^2) < 2^(-6 - 52) = 2^-58.
-    // p1 ~ 17/315 + u_hi^2 62 / 2835.
-    let p1 = backend.fma(
-        u_hi_sq,
+    let u_hi_sq = u.hi * u.hi;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
         f64::from_bits(0x3f9664f4882c10fa),
         f64::from_bits(0x3faba1ba1ba1ba1c),
-    );
-    // p2 ~ 1/3 + u_hi^2 2 / 15.
-    let p2 = backend.fma(
-        u_hi_sq,
         f64::from_bits(0x3fc1111111111111),
         f64::from_bits(0x3fd5555555555555),
-    );
+        f64::from_bits(0x3fe5555555555555),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K); // Error < ulp(u_hi^2) < 2^(-6 - 52) = 2^-58.
+    // p1 ~ 17/315 + u_hi^2 62 / 2835.
+    let p1 = backend.fma(u_hi_sq, opq_k[0], opq_k[1]);
+    // p2 ~ 1/3 + u_hi^2 2 / 15.
+    let p2 = backend.fma(u_hi_sq, opq_k[2], opq_k[3]);
     // q1 ~ 1 + u_hi^2 * 2/3.
-    let q1 = backend.fma(u_hi_sq, f64::from_bits(0x3fe5555555555555), 1.0);
+    let q1 = backend.fma(u_hi_sq, opq_k[4], 1.0);
     let u_hi_3 = u_hi_sq * u.hi;
     let u_hi_4 = u_hi_sq * u_hi_sq;
     // p3 ~ 1/3 + u_hi^2 * (2/15 + u_hi^2 * (17/315 + u_hi^2 * 62/2835))
@@ -89,23 +90,26 @@ pub(crate) fn tan_eval_dd(y: DoubleDouble) -> DoubleDouble {
     // f = tan(x)/x;
     // Q = fpminimax(f, [|0,2,4,6,8,10,12|], [|1, 107, 107, 107, D, D, D|], d, relative, floating);
     // The relative error of Q is 2^-109.6.
-    const C: [(u64, u64); 3] = [
-        (0x3c75555555538829, 0x3fd5555555555555),
-        (0x3c4111291f45ede4, 0x3fc1111111111111),
-        (0x3c4afce5ddd4a364, 0x3faba1ba1ba1ba1b),
-    ];
     let y2 = DoubleDouble::quick_mult(y, y);
-    // The terms in y^8 and above are below 2^-55 of the result:
-    // double precision is enough for them.
-    let t = f_polyeval3(
-        y2.hi,
+    static OPQ_K: crate::common::Opq<[f64; 9]> = crate::common::Opq([
         f64::from_bits(0x3f9664f4882c2cae),
         f64::from_bits(0x3f8226e34ead2747),
         f64::from_bits(0x3f6d6f17ff689fd7),
-    );
-    let mut p = DoubleDouble::mul_f64_add(y2, t, DoubleDouble::from_bit_pair(C[2]));
-    p = DoubleDouble::mul_add(y2, p, DoubleDouble::from_bit_pair(C[1]));
-    p = DoubleDouble::mul_add(y2, p, DoubleDouble::from_bit_pair(C[0]));
+        f64::from_bits(0x3c4afce5ddd4a364),
+        f64::from_bits(0x3faba1ba1ba1ba1b),
+        f64::from_bits(0x3c4111291f45ede4),
+        f64::from_bits(0x3fc1111111111111),
+        f64::from_bits(0x3c75555555538829),
+        f64::from_bits(0x3fd5555555555555),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    // The terms in y^8 and above are below 2^-55 of the result:
+    // double precision is enough for them.
+    let t = f_polyeval3(y2.hi, opq_k[0], opq_k[1], opq_k[2]);
+    let mut p = DoubleDouble::mul_f64_add(y2, t, DoubleDouble::new(opq_k[3], opq_k[4]));
+    p = DoubleDouble::mul_add(y2, p, DoubleDouble::new(opq_k[5], opq_k[6]));
+    p = DoubleDouble::mul_add(y2, p, DoubleDouble::new(opq_k[7], opq_k[8]));
     p = DoubleDouble::mul_add_f64(y2, p, 1.0);
     DoubleDouble::quick_mult(p, y)
 }
@@ -161,7 +165,7 @@ pub(crate) fn tan_accurate<const COT: bool>(x: f64, y: DoubleDouble, k: u64, red
         (true, 0) => tan_y.recip(),
         _ => {
             // tan(a + b) = (tan(a) + tan(b)) / (1 - tan(a) * tan(b))
-            let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128[(k & 255) as usize]);
+            let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128.0[(k & 255) as usize]);
             let num = DoubleDouble::full_dd_add(tan_y, tan_k);
             let den = DoubleDouble::mul_add_f64(tan_y, -tan_k, 1.);
             if COT {
@@ -213,6 +217,15 @@ fn tan_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
 
     let y: DoubleDouble;
     let k;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3fc1111111113497),
+        f64::from_bits(0x3fd5555555555555),
+        f64::from_bits(0x3f966549653ed736),
+        f64::from_bits(0x3faba1ba13a6b643),
+        f64::from_bits(0x3f80fbf5281dddd4),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if x_e < E_BIAS + 16 {
         // |x| < 2^16
@@ -233,16 +246,9 @@ fn tan_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
             // g = (tan(x)-x)/x^3;
             // Q = fpminimax(g, [|0,2,4,6,8|], [|D...|], d, relative, floating);
             // The relative error of x + x^3*Q to tan(x) is 2^-68.7.
-            const C: [u64; 5] = [
-                0x3fd5555555555555,
-                0x3fc1111111113497,
-                0x3faba1ba13a6b643,
-                0x3f966549653ed736,
-                0x3f80fbf5281dddd4,
-            ];
-            let p01 = backend.fma(x2, f64::from_bits(C[1]), f64::from_bits(C[0]));
-            let p23 = backend.fma(x2, f64::from_bits(C[3]), f64::from_bits(C[2]));
-            let p234 = backend.fma(x4, f64::from_bits(C[4]), p23);
+            let p01 = backend.fma(x2, opq_k[0], opq_k[1]);
+            let p23 = backend.fma(x2, opq_k[2], opq_k[3]);
+            let p234 = backend.fma(x4, opq_k[4], p23);
             let w0 = backend.fma(x4, p234, p01);
             let w1 = x2 * w0 * x;
             let r = DoubleDouble::from_exact_add(x, w1);
@@ -286,7 +292,7 @@ fn tan_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
 
     // Computes tan(x) through identities.
     // tan(a+b) = (tan(a) + tan(b)) / (1 - tan(a)tan(b)) = (tan(y) + tan(k*pi/128)) / (1 - tan(y)*tan(k*pi/128))
-    let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128[(k & 255) as usize]);
+    let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128.0[(k & 255) as usize]);
 
     // num = tan(y) + tan(k*pi/128): |tan(k*pi/128)| >= tan(pi/128) > |tan(y)|
     // unless it is 0, so the fast two-sum is exact.

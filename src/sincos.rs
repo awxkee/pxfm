@@ -46,6 +46,17 @@ fn sincos_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> (f64, f64) {
     let k;
 
     let mut argument_reduction = LargeArgumentReduction::default();
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0x3f8111111110e45a),
+        f64::from_bits(0xbfc5555555555555),
+        f64::from_bits(0x3ec71819b9bf01ef),
+        f64::from_bits(0xbf2a019ffd7fdaaf),
+        f64::from_bits(0x3fa55555555554a4),
+        f64::from_bits(0x3efa013d3d01cf7f),
+        f64::from_bits(0xbf56c16c1619b84a),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 2^16
     if x_e < E_BIAS + 16 {
@@ -54,6 +65,7 @@ fn sincos_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> (f64, f64) {
         if ax <= 0x3fa921fbd34a9550 {
             // |x| <= 0.0490874
             if x_e < E_BIAS - 27 {
+                crate::common::cold_path();
                 // Signed zeros.
                 if x == 0.0 {
                     return (x, 1.0);
@@ -69,18 +81,12 @@ fn sincos_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> (f64, f64) {
             // d = [0, 0.0490874];
             // f_sin = sin(y)/y;
             // Q = fpminimax(f_sin, [|0, 2, 4, 6, 8|], [|1, D...|], d, relative, floating);
-            const SIN_C: [u64; 4] = [
-                0xbfc5555555555555,
-                0x3f8111111110e45a,
-                0xbf2a019ffd7fdaaf,
-                0x3ec71819b9bf01ef,
-            ];
 
             let x2 = x * x;
             let x4 = x2 * x2;
 
-            let p01 = backend.fma(x2, f64::from_bits(SIN_C[1]), f64::from_bits(SIN_C[0]));
-            let p23 = backend.fma(x2, f64::from_bits(SIN_C[3]), f64::from_bits(SIN_C[2]));
+            let p01 = backend.fma(x2, opq_k[0], opq_k[1]);
+            let p23 = backend.fma(x2, opq_k[2], opq_k[3]);
             let w0 = backend.fma(x4, p23, p01);
             let w1_sin = x2 * w0 * x;
             let r_sin = DoubleDouble::from_exact_add(x, w1_sin);
@@ -90,14 +96,8 @@ fn sincos_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> (f64, f64) {
             // d = [0, 0.0490874];
             // f_cos = cos(y);
             // Q = fpminimax(f_cos, [|0, 2, 4, 6, 8|], [|1, D...|], d, relative, floating);
-            const COS_C: [u64; 4] = [
-                0xbfe0000000000000,
-                0x3fa55555555554a4,
-                0xbf56c16c1619b84a,
-                0x3efa013d3d01cf7f,
-            ];
-            let p01 = backend.fma(x2, f64::from_bits(COS_C[1]), f64::from_bits(COS_C[0]));
-            let p23 = backend.fma(x2, f64::from_bits(COS_C[3]), f64::from_bits(COS_C[2]));
+            let p01 = backend.fma(x2, opq_k[4], -0.5);
+            let p23 = backend.fma(x2, opq_k[5], opq_k[6]);
             let w0 = backend.fma(x4, p23, p01);
             let w1 = x2 * w0;
             let r_cos = DoubleDouble::from_exact_add(1., w1);
@@ -143,8 +143,8 @@ fn sincos_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> (f64, f64) {
 
     // Fast look up version, but needs 256-entry table.
     // cos(k * pi/128) = sin(k * pi/128 + pi/2) = sin((k + 64) * pi/128).
-    let sk = SIN_K_PI_OVER_128[(k & 255) as usize];
-    let ck = SIN_K_PI_OVER_128[((k.wrapping_add(64)) & 255) as usize];
+    let sk = SIN_K_PI_OVER_128.0[(k & 255) as usize];
+    let ck = SIN_K_PI_OVER_128.0[((k.wrapping_add(64)) & 255) as usize];
     let sin_k = DoubleDouble::from_bit_pair(sk);
     let cos_k = DoubleDouble::from_bit_pair(ck);
 

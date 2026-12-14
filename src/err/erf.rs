@@ -107,7 +107,7 @@ pub(crate) fn erf_accurate(x: f64) -> DoubleDouble {
     let i: u32 = (8.0 * x) as u32;
     let z = (x - 0.0625) - 0.125 * v;
     /* now |z| <= 1/16 */
-    let p = ERF_POLY_C2[(i - 1) as usize];
+    let p = ERF_POLY_C2.0[(i - 1) as usize];
     let mut h = f64::from_bits(p[26]); /* degree-18 */
     for a in (11..=17).rev() {
         h = dd_fmla(h, z, f64::from_bits(p[(8 + a) as usize])); /* degree j */
@@ -139,6 +139,19 @@ of erf(z). Return err the maximal relative error:
 |(h + l)/erf(z) - 1| < err*|h+l| */
 #[inline]
 pub(crate) fn erf_fast(x: f64) -> Erf {
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
+        f64::from_bits(0xbf4bf9f8d2c202e4),
+        f64::from_bits(0x3f7565bbf8a0fe0b),
+        f64::from_bits(0xbf9b82ce31189904),
+        f64::from_bits(0x3fbce2f21a042b7f),
+        f64::from_bits(0xbfd812746b0379e7),
+        f64::from_bits(0x3c6f1a64d72722a2),
+        f64::from_bits(0x3c71ae3a7862d9c4),
+        f64::from_bits(0x3ff20dd750429b6d),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
     /* we split [0,5.9215871957945065] into intervals i/16 <= z < (i+1)/16,
        and for each interval, we use a minimax polynomial:
        * for i=0 (0 <= z < 1/16) we use a polynomial evaluated at zero,
@@ -155,29 +168,19 @@ pub(crate) fn erf_fast(x: f64) -> Erf {
         and double coefficients for degrees 5 to 11 (file erf0.sollya).
         The maximal relative error is 2^-68.935. */
         let z2 = DoubleDouble::from_exact_mult(x, x);
-        const C: [u64; 8] = [
-            0x3ff20dd750429b6d,
-            0x3c71ae3a7862d9c4,
-            0xbfd812746b0379e7,
-            0x3c6f1a64d72722a2,
-            0x3fbce2f21a042b7f,
-            0xbf9b82ce31189904,
-            0x3f7565bbf8a0fe0b,
-            0xbf4bf9f8d2c202e4,
-        ];
         let z4 = z2.hi * z2.hi;
-        let c9 = dd_fmla(f64::from_bits(C[7]), z2.hi, f64::from_bits(C[6]));
-        let mut c5 = dd_fmla(f64::from_bits(C[5]), z2.hi, f64::from_bits(C[4]));
+        let c9 = dd_fmla(opq_k[0], z2.hi, opq_k[1]);
+        let mut c5 = dd_fmla(opq_k[2], z2.hi, opq_k[3]);
         c5 = dd_fmla(c9, z4, c5);
         /* compute c0[2] + c0[3] + z2h*c5 */
         let mut t = DoubleDouble::from_exact_mult(z2.hi, c5);
-        let mut v = DoubleDouble::from_exact_add(f64::from_bits(C[2]), t.hi);
-        v.lo += t.lo + f64::from_bits(C[3]);
+        let mut v = DoubleDouble::from_exact_add(opq_k[4], t.hi);
+        v.lo += t.lo + opq_k[5];
         /* compute c0[0] + c0[1] + (z2h + z2l)*(h + l) */
         t = DoubleDouble::from_exact_mult(z2.hi, v.hi);
         let h_c = v.hi;
-        t.lo += dd_fmla(z2.hi, v.lo, f64::from_bits(C[1]));
-        v = DoubleDouble::from_exact_add(f64::from_bits(C[0]), t.hi);
+        t.lo += dd_fmla(z2.hi, v.lo, opq_k[6]);
+        v = DoubleDouble::from_exact_add(opq_k[7], t.hi);
         v.lo += dd_fmla(z2.lo, h_c, t.lo);
         v = DoubleDouble::quick_mult_f64(v, x);
         return Erf {
@@ -197,7 +200,7 @@ pub(crate) fn erf_fast(x: f64) -> Erf {
     Also, subtracting 0.0625 * v is exact. */
     let z = (x - 0.03125) - 0.0625 * v;
     /* now |z| <= 1/32 */
-    let c = ERF_POLY[(i - 1) as usize];
+    let c = ERF_POLY.0[(i - 1) as usize];
     let z2 = z * z;
     let z4 = z2 * z2;
     /* the degree-10 coefficient is c[12] */

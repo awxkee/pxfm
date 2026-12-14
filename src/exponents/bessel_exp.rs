@@ -53,24 +53,25 @@ fn exp_poly(z: f64) -> DoubleDouble {
 }
 
 pub(crate) fn i0_exp(r: f64) -> DoubleDouble {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
-
-    let k = (r * INVLOG2).cpu_round();
-
-    const LOG_2E: DoubleDouble = DoubleDouble::new(
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
         f64::from_bits(0x3d0718432a1b0e26),
         f64::from_bits(0x3f262e42ff000000),
-    );
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
-    let zh = f_fmla(LOG_2E.lo, k, f_fmla(-LOG_2E.hi, k, r));
+    let k = (r * opq_k[0]).cpu_round();
+
+    let zh = f_fmla(opq_k[1], k, f_fmla(-opq_k[2], k, r));
 
     let bk = k as i64;
     let mk = (bk >> 12) + 0x3ff;
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[i1 as usize]);
     let mut de = DoubleDouble::quick_mult(t1, t0);
     let q = exp_poly(zh);
     de = DoubleDouble::quick_mult(de, q);
@@ -109,18 +110,23 @@ fn exp_poly_dd(z: DoubleDouble) -> DoubleDouble {
 /// double-double, but exp(z) for |z| < 2^-12.9 is 1 + z (double-double) plus
 /// z^2 (1/2 + z/6 + z^2/24 + z^3/120) in plain f64 (magnitude below 2^-26.8).
 pub(crate) fn i0_exp_mid(r: f64) -> DoubleDouble {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
-
-    let k = (r * INVLOG2).cpu_round();
-
-    const L2: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3d0718432a1b0e26),
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
         f64::from_bits(0x3f262e42ff000000),
-    );
-    const L2LL: f64 = f64::from_bits(0x3999ff0342542fc3);
+        f64::from_bits(0x3999ff0342542fc3),
+        f64::from_bits(0x3d0718432a1b0e26),
+        f64::from_bits(0x3fc5555555555555),
+        f64::from_bits(0x3fa5555555555555),
+        f64::from_bits(0x3f81111111111111),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let k = (r * opq_k[0]).cpu_round();
+
     // L2.hi has 24 trailing zero bits, so -L2.hi * k is exact even unfused
-    let dx = f_fmla(-L2.hi, k, r);
-    let dx_dd = DoubleDouble::quick_mult_f64(DoubleDouble::new(L2LL, L2.lo), k);
+    let dx = f_fmla(-opq_k[1], k, r);
+    let dx_dd = DoubleDouble::quick_mult_f64(DoubleDouble::new(opq_k[2], opq_k[3]), k);
     let dz = DoubleDouble::full_add_f64(dx_dd, dx);
 
     let bk = k as i64;
@@ -128,18 +134,16 @@ pub(crate) fn i0_exp_mid(r: f64) -> DoubleDouble {
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[i1 as usize]);
     let de = DoubleDouble::quick_mult(t1, t0);
 
     let z = dz.hi;
     let q = (z * z)
         * f_polyeval4(
-            z,
-            0.5,
-            f64::from_bits(0x3fc5555555555555), // 1/6
-            f64::from_bits(0x3fa5555555555555), // 1/24
-            f64::from_bits(0x3f81111111111111), // 1/120
+            z, 0.5, opq_k[4], // 1/6
+            opq_k[5], // 1/24
+            opq_k[6], // 1/120
         );
     let s = DoubleDouble::from_exact_add(1., z);
     // dz.lo * z, below 2^-78, is dropped
@@ -152,17 +156,19 @@ pub(crate) fn i0_exp_mid(r: f64) -> DoubleDouble {
 
 #[cold]
 pub(crate) fn i0_exp_accurate(r: f64) -> DoubleDouble {
-    const INVLOG2: f64 = f64::from_bits(0x40b71547652b82fe);
-
-    let k = (r * INVLOG2).cpu_round();
-
-    const L2: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3d0718432a1b0e26),
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x40b71547652b82fe),
         f64::from_bits(0x3f262e42ff000000),
-    );
-    const L2LL: f64 = f64::from_bits(0x3999ff0342542fc3);
-    let dx = f_fmla(-L2.hi, k, r);
-    let dx_dd = DoubleDouble::quick_mult_f64(DoubleDouble::new(L2LL, L2.lo), k);
+        f64::from_bits(0x3999ff0342542fc3),
+        f64::from_bits(0x3d0718432a1b0e26),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let k = (r * opq_k[0]).cpu_round();
+
+    let dx = f_fmla(-opq_k[1], k, r);
+    let dx_dd = DoubleDouble::quick_mult_f64(DoubleDouble::new(opq_k[2], opq_k[3]), k);
     let dz = DoubleDouble::full_add_f64(dx_dd, dx);
 
     let bk = k as i64;
@@ -170,8 +176,8 @@ pub(crate) fn i0_exp_accurate(r: f64) -> DoubleDouble {
     let i2 = (bk >> 6) & 0x3f;
     let i1 = bk & 0x3f;
 
-    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0[i2 as usize]);
-    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1[i1 as usize]);
+    let t0 = DoubleDouble::from_bit_pair(EXP_REDUCE_T0.0[i2 as usize]);
+    let t1 = DoubleDouble::from_bit_pair(EXP_REDUCE_T1.0[i1 as usize]);
     let mut de = DoubleDouble::quick_mult(t1, t0);
     let q = exp_poly_dd(dz);
     de = DoubleDouble::quick_mult(de, q);

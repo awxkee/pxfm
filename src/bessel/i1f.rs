@@ -113,9 +113,7 @@ fn i1f_small(x: f32, sign_scale: f64) -> f64 {
     let x_over_two = dx * 0.5;
     let x_over_two_sqr = x_over_two * x_over_two;
     let x_over_two_p4 = x_over_two_sqr * x_over_two_sqr;
-
-    let p_num = f_estrin_polyeval7(
-        x_over_two_sqr,
+    static OPQ_K: crate::common::Opq<[f64; 13]> = crate::common::Opq([
         f64::from_bits(0x3fb5555555555555),
         f64::from_bits(0x3f706cdccca396c4),
         f64::from_bits(0x3f23f9e12bdbba92),
@@ -123,16 +121,35 @@ fn i1f_small(x: f32, sign_scale: f64) -> f64 {
         f64::from_bits(0x3e62e53b433c42ff),
         f64::from_bits(0x3def7cb16d10fb46),
         f64::from_bits(0x3d6747cd73d9d783),
-    );
-    let p_den = f_estrin_polyeval7(
-        x_over_two_sqr,
-        f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xbfa2075f77b54885),
         f64::from_bits(0x3f438c6d797c29f5),
         f64::from_bits(0xbeda57e2a258c6da),
         f64::from_bits(0x3e677e777c569432),
         f64::from_bits(0xbdea9212a96babc1),
         f64::from_bits(0x3d5e183186d5d782),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
+    let p_num = f_estrin_polyeval7(
+        x_over_two_sqr,
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+    );
+    let p_den = f_estrin_polyeval7(
+        x_over_two_sqr,
+        f64::from_bits(0x3ff0000000000000),
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
+        opq_k[10],
+        opq_k[11],
+        opq_k[12],
     );
     let p = p_num / p_den;
 
@@ -168,8 +185,7 @@ TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Nu
 fn i1f_asympt(x: f32, sign_scale: f64) -> f32 {
     let dx = x as f64;
     let recip = 1. / dx;
-    let p_num = f_polyeval10(
-        recip,
+    static OPQ_K: crate::common::Opq<[f64; 18]> = crate::common::Opq([
         f64::from_bits(0x3fd9884533d43711),
         f64::from_bits(0xc0309c047537243a),
         f64::from_bits(0x4073bdb14a29bf68),
@@ -180,10 +196,6 @@ fn i1f_asympt(x: f32, sign_scale: f64) -> f32 {
         f64::from_bits(0xc111f32b325d3fe4),
         f64::from_bits(0x4100dddad80e0b42),
         f64::from_bits(0xc0c96006c91a00e2),
-    );
-    let p_den = f_estrin_polyeval9(
-        recip,
-        f64::from_bits(0x3ff0000000000000),
         f64::from_bits(0xc044a11d10bae889),
         f64::from_bits(0x408843069497d993),
         f64::from_bits(0xc0c058710de4b9b9),
@@ -192,6 +204,24 @@ fn i1f_asympt(x: f32, sign_scale: f64) -> f32 {
         f64::from_bits(0x411f9413e1932a48),
         f64::from_bits(0xc1213bff5bc7d2d6),
         f64::from_bits(0x4105c53e92d9b9c0),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let p_num = f_polyeval10(
+        recip, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+        opq_k[8], opq_k[9],
+    );
+    let p_den = f_estrin_polyeval9(
+        recip,
+        f64::from_bits(0x3ff0000000000000),
+        opq_k[10],
+        opq_k[11],
+        opq_k[12],
+        opq_k[13],
+        opq_k[14],
+        opq_k[15],
+        opq_k[16],
+        opq_k[17],
     );
     let z = p_num / p_den;
     let e = core_expf(x);

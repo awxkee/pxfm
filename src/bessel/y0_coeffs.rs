@@ -103,7 +103,7 @@ for i in range(0, len(intervals)):
 print("];")
 ```
 **/
-pub(crate) static Y0_COEFFS: [[(u64, u64); 28]; 47] = [
+pub(crate) static Y0_COEFFS: crate::common::Al16<[[(u64, u64); 28]; 47]> = crate::common::Al16([
     [
         (0xbc7492c1ad707fcd, 0x3fe0aa48442f014b),
         (0x3889cbe7f6454fdf, 0x3becdccc60399188),
@@ -1514,4 +1514,4 @@ pub(crate) static Y0_COEFFS: [[(u64, u64); 28]; 47] = [
         (0x36a1ef54ef26b01a, 0x3a3153d505a39c09),
         (0x36443c33037016fa, 0xb9bfaca1a975c527),
     ],
-];
+]);

@@ -36,25 +36,34 @@ pub fn f_sinmxf(x: f32) -> f32 {
     let xd = x as f64;
     let ax: u32 = x.to_bits().wrapping_shl(1);
     if ax == 0 || ax >= 0xffu32 << 24 {
+        crate::common::cold_path();
         if x_abs == 0u32 {
             // For signed zeros.
             return x;
         }
         return f32::NAN; // x == inf or x == NaN
     }
+    static OPQ_K: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        f64::from_bits(0x3f81111111111111),
+        f64::from_bits(0xbfc5555555555555),
+        f64::from_bits(0xbb8f6a339382f07f),
+        f64::from_bits(0xbfc5555555555545),
+        f64::from_bits(0x3f811111110ddf5c),
+        f64::from_bits(0xbf2a019fb330c620),
+        f64::from_bits(0x3ec719bc2a614884),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000443633
         if x_abs < 0x39e8_9769u32 {
+            crate::common::cold_path();
             // sin(x) - x ~ -x^3/6 + x^5/120 + O(x^7)
             let dx = x as f64;
             let x2 = dx * dx;
-            let c = f_fmla(
-                x2,
-                f64::from_bits(0x3f81111111111111),
-                f64::from_bits(0xbfc5555555555555),
-            ) * x2;
+            let c = f_fmla(x2, opq_k[0], opq_k[1]) * x2;
             return (c * dx) as f32;
         }
 
@@ -65,14 +74,7 @@ pub fn f_sinmxf(x: f32) -> f32 {
         // f_sinmx = (sin(x) - x)/x;
         // Q = fpminimax(f_sinmx, [|0, 2, 4, 6, 8|], [|D...|], d);
         // See ./notes/sinmxf.sollya
-        let p = f_polyeval5(
-            xsqr,
-            f64::from_bits(0xbb8f6a339382f07f),
-            f64::from_bits(0xbfc5555555555545),
-            f64::from_bits(0x3f811111110ddf5c),
-            f64::from_bits(0xbf2a019fb330c620),
-            f64::from_bits(0x3ec719bc2a614884),
-        );
+        let p = f_polyeval5(xsqr, opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6]);
         return (xd * p) as f32;
     }
 

@@ -33,7 +33,7 @@ use crate::common::f_fmla;
 // > P = fpminimax(erf(x)/x, [|0, 2, 4, 6, 8, 10, 12, 14|], [|D...|],
 //                 [k/8, (k + 1)/8]);
 // for k = 0..31.
-static COEFFS: [[u64; 8]; 32] = [
+static COEFFS: crate::common::Al16<[[u64; 8]; 32]> = crate::common::Al16([
     [
         0x3ff20dd750429b6d,
         0xbfd812746b037753,
@@ -354,7 +354,7 @@ static COEFFS: [[u64; 8]; 32] = [
         0x3e607b4918d0b489,
         0xbdf0d4be8c1c50f8,
     ],
-];
+]);
 
 trait ErffBackend {
     fn fma(&self, x: f64, y: f64, z: f64) -> f64;
@@ -406,7 +406,7 @@ fn erff_gen<B: ErffBackend>(x: f32, backend: B) -> f32 {
     const EIGHT: u32 = 3 << 23;
     let idx = unsafe { f32::from_bits(x_abs.wrapping_add(EIGHT)).to_int_unchecked::<usize>() };
 
-    let c = COEFFS[idx];
+    let c = COEFFS.0[idx];
 
     let x4 = xsq * xsq;
     let c0 = backend.fma(xsq, f64::from_bits(c[1]), f64::from_bits(c[0]));

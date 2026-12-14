@@ -413,7 +413,7 @@ pub(crate) fn jinc_small_argument_fast(x: f64) -> f64 {
     const INV_STEP: f64 = 0.6300176043004198;
 
     let fx = dx.hi * INV_STEP;
-    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.len() - 1) as f64;
+    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.0.len() - 1) as f64;
     let idx0 = unsafe { fx.min(J1_ZEROS_COUNT).to_int_unchecked::<usize>() };
     let idx1 = unsafe {
         fx.cpu_ceil()
@@ -421,8 +421,8 @@ pub(crate) fn jinc_small_argument_fast(x: f64) -> f64 {
             .to_int_unchecked::<usize>()
     };
 
-    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS[idx1]);
+    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx0]);
+    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx1]);
 
     let dist0 = (found_zero0.hi - dx.hi).abs();
     let dist1 = (found_zero1.hi - dx.hi).abs();
@@ -451,9 +451,9 @@ pub(crate) fn jinc_small_argument_fast(x: f64) -> f64 {
     let is_zero_too_close = dist.abs() < 1e-3;
 
     let c = if is_zero_too_close {
-        &J1_COEFFS_TAYLOR[idx - 1]
+        &J1_COEFFS_TAYLOR.0[idx - 1]
     } else {
-        &J1_COEFFS[idx - 1]
+        &J1_COEFFS.0[idx - 1]
     };
 
     let p = f_polyeval19(

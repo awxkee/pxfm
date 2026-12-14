@@ -35,11 +35,21 @@ fn secf_gen_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let x = f32::from_bits(x_abs);
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3fe000000001c0fb),
+        f64::from_bits(0x3fcaaaaaa0b8a71b),
+        f64::from_bits(0x3fb5b06437bc5a13),
+        f64::from_bits(0x3fa192a33a9fca4f),
+        f64::from_bits(0x3f8dde280c29af37),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             // taylor series for sec(x) ~ 1 + x^2/2 + O(x^4)
             // for such small interval just doing 2 first coefficients from taylor series
             // FMA availability is mandatory to perform it in f32 without upcasting to f64.
@@ -79,16 +89,17 @@ fn secf_gen_impl(x: f32) -> f32 {
         let p = f_polyeval6(
             x2,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3fe000000001c0fb),
-            f64::from_bits(0x3fcaaaaaa0b8a71b),
-            f64::from_bits(0x3fb5b06437bc5a13),
-            f64::from_bits(0x3fa192a33a9fca4f),
-            f64::from_bits(0x3f8dde280c29af37),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
+            opq_k[4],
         );
         return p as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 
@@ -116,11 +127,21 @@ unsafe fn secf_fma_impl(x: f32) -> f32 {
     let x_abs = x.to_bits() & 0x7fff_ffffu32;
     let x = f32::from_bits(x_abs);
     let xd = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
+        f64::from_bits(0x3fe000000001c0fb),
+        f64::from_bits(0x3fcaaaaaa0b8a71b),
+        f64::from_bits(0x3fb5b06437bc5a13),
+        f64::from_bits(0x3fa192a33a9fca4f),
+        f64::from_bits(0x3f8dde280c29af37),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| <= pi/16
     if x_abs <= 0x3e49_0fdbu32 {
         // |x| < 0.000244141
         if x_abs < 0x3980_0000u32 {
+            crate::common::cold_path();
             // taylor series for sec(x) ~ 1 + x^2/2 + O(x^4)
             // for such small interval just doing 2 first coefficients from taylor series
             // FMA availability is mandatory to perform it in f32 without upcasting to f64.
@@ -140,16 +161,17 @@ unsafe fn secf_fma_impl(x: f32) -> f32 {
         let p = d_polyeval6(
             x2,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3fe000000001c0fb),
-            f64::from_bits(0x3fcaaaaaa0b8a71b),
-            f64::from_bits(0x3fb5b06437bc5a13),
-            f64::from_bits(0x3fa192a33a9fca4f),
-            f64::from_bits(0x3f8dde280c29af37),
+            opq_k[0],
+            opq_k[1],
+            opq_k[2],
+            opq_k[3],
+            opq_k[4],
         );
         return p as f32;
     }
 
     if x_abs >= 0x7f80_0000u32 {
+        crate::common::cold_path();
         return x + f32::NAN;
     }
 

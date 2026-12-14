@@ -139,21 +139,38 @@ fn y0_near_zero_fast(x: f64) -> f64 {
         (0xb6387a7d2389630d, 0x39995103e9f1818f),
     ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
+    static OPQ_K: crate::common::Opq<[f64; 24]> = crate::common::Opq([
+        f64::from_bits(0xbf321bb945252402),
+        f64::from_bits(0x3ed21bb945252402),
+        f64::from_bits(0xbe672db9f21b0f5f),
+        f64::from_bits(0x3df49a6c656d62ff),
+        f64::from_bits(0xbd7ae90af76a4d0f),
+        f64::from_bits(0x3cfae90af76a4d0f),
+        f64::from_bits(0xbc754331c053fdad),
+        f64::from_bits(0x3beb3749ebf0a0dd),
+        f64::from_bits(0xbb5cca5ae46eae67),
+        f64::from_bits(0x3ac9976d3cd4293f),
+        f64::from_bits(0xba336206ff1ce731),
+        f64::from_bits(0x39995103e9f1818f),
+        f64::from_bits(0xbf41a6206b7b973d),
+        f64::from_bits(0x3ee3e99794203bbd),
+        f64::from_bits(0xbe7bce4a600d3ea4),
+        f64::from_bits(0x3e0a6ee796b871b6),
+        f64::from_bits(0xbd92393d82c6b2e4),
+        f64::from_bits(0x3d131085da82054c),
+        f64::from_bits(0xbc8f4ed4b492ebcc),
+        f64::from_bits(0x3c04b7ac8a1b15d0),
+        f64::from_bits(0xbb769201941d0d49),
+        f64::from_bits(0x3ae4987e587ab039),
+        f64::from_bits(0xba4ff1953e0a7c5b),
+        f64::from_bits(0x39b55031dc5e1967),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let w0 = f_polyeval12(
-        x2.hi,
-        f64::from_bits(W[3].1),
-        f64::from_bits(W[4].1),
-        f64::from_bits(W[5].1),
-        f64::from_bits(W[6].1),
-        f64::from_bits(W[7].1),
-        f64::from_bits(W[8].1),
-        f64::from_bits(W[9].1),
-        f64::from_bits(W[10].1),
-        f64::from_bits(W[11].1),
-        f64::from_bits(W[12].1),
-        f64::from_bits(W[13].1),
-        f64::from_bits(W[14].1),
+        x2.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+        opq_k[8], opq_k[9], opq_k[10], opq_k[11],
     );
 
     const Z: [(u64, u64); 15] = [
@@ -174,19 +191,8 @@ fn y0_near_zero_fast(x: f64) -> f64 {
         (0x3636e1c8cd260e18, 0x39b55031dc5e1967),
     ];
     let z0 = f_polyeval12(
-        x2.hi,
-        f64::from_bits(Z[3].1),
-        f64::from_bits(Z[4].1),
-        f64::from_bits(Z[5].1),
-        f64::from_bits(Z[6].1),
-        f64::from_bits(Z[7].1),
-        f64::from_bits(Z[8].1),
-        f64::from_bits(Z[9].1),
-        f64::from_bits(Z[10].1),
-        f64::from_bits(Z[11].1),
-        f64::from_bits(Z[12].1),
-        f64::from_bits(Z[13].1),
-        f64::from_bits(Z[14].1),
+        x2.hi, opq_k[12], opq_k[13], opq_k[14], opq_k[15], opq_k[16], opq_k[17], opq_k[18],
+        opq_k[19], opq_k[20], opq_k[21], opq_k[22], opq_k[23],
     );
 
     let [w, z] = DoubleDouble::horner_pairs_from(x2, [w0, z0], [&W[..=2], &Z[..=2]]);
@@ -241,77 +247,107 @@ print(Z0)
 #[cold]
 #[inline(never)]
 fn y0_near_zero(x: f64, w_log: DoubleDouble) -> f64 {
-    const W: [(u64, u64); 15] = [
-        (0xbc86b01ec5417056, 0x3fe45f306dc9c883),
-        (0x3c66b01ec5417056, 0xbfc45f306dc9c883),
-        (0xbc26b01ec5417056, 0x3f845f306dc9c883),
-        (0xbbd67fe4a5feb897, 0xbf321bb945252402),
-        (0x3b767fe4a5feb897, 0x3ed21bb945252402),
-        (0xbaf5c2495706f745, 0xbe672db9f21b0f5f),
-        (0x3a90c8209874dfad, 0x3df49a6c656d62ff),
-        (0x3a12921e91b07dd0, 0xbd7ae90af76a4d0f),
-        (0xb992921e91b07dd0, 0x3cfae90af76a4d0f),
-        (0x39089b0d8a9228ca, 0xbc754331c053fdad),
-        (0x3878d321ddfd3c6e, 0x3beb3749ebf0a0dd),
-        (0x37e77548130d809b, 0xbb5cca5ae46eae67),
-        (0xb73a848e7ca1c943, 0x3ac9976d3cd4293f),
-        (0xb6c884706195a054, 0xba336206ff1ce731),
-        (0xb6387a7d2389630d, 0x39995103e9f1818f),
-    ];
     let x2 = DoubleDouble::from_exact_mult(x, x);
+    static OPQ_K: crate::common::Opq<[f64; 60]> = crate::common::Opq([
+        f64::from_bits(0xbc86b01ec5417056),
+        f64::from_bits(0x3fe45f306dc9c883),
+        f64::from_bits(0x3c66b01ec5417056),
+        f64::from_bits(0xbfc45f306dc9c883),
+        f64::from_bits(0xbc26b01ec5417056),
+        f64::from_bits(0x3f845f306dc9c883),
+        f64::from_bits(0xbbd67fe4a5feb897),
+        f64::from_bits(0xbf321bb945252402),
+        f64::from_bits(0x3b767fe4a5feb897),
+        f64::from_bits(0x3ed21bb945252402),
+        f64::from_bits(0xbaf5c2495706f745),
+        f64::from_bits(0xbe672db9f21b0f5f),
+        f64::from_bits(0x3a90c8209874dfad),
+        f64::from_bits(0x3df49a6c656d62ff),
+        f64::from_bits(0x3a12921e91b07dd0),
+        f64::from_bits(0xbd7ae90af76a4d0f),
+        f64::from_bits(0xb992921e91b07dd0),
+        f64::from_bits(0x3cfae90af76a4d0f),
+        f64::from_bits(0x39089b0d8a9228ca),
+        f64::from_bits(0xbc754331c053fdad),
+        f64::from_bits(0x3878d321ddfd3c6e),
+        f64::from_bits(0x3beb3749ebf0a0dd),
+        f64::from_bits(0x37e77548130d809b),
+        f64::from_bits(0xbb5cca5ae46eae67),
+        f64::from_bits(0xb73a848e7ca1c943),
+        f64::from_bits(0x3ac9976d3cd4293f),
+        f64::from_bits(0xb6c884706195a054),
+        f64::from_bits(0xba336206ff1ce731),
+        f64::from_bits(0xb6387a7d2389630d),
+        f64::from_bits(0x39995103e9f1818f),
+        f64::from_bits(0xbc5ddfd831a70821),
+        f64::from_bits(0x3fb2e4d699cbd01f),
+        f64::from_bits(0xbc6d93e63489aea6),
+        f64::from_bits(0xbfc6bbcb41034286),
+        f64::from_bits(0xbc1b88525c2e130b),
+        f64::from_bits(0x3f9075b1bbf41364),
+        f64::from_bits(0x3be097334e26e578),
+        f64::from_bits(0xbf41a6206b7b973d),
+        f64::from_bits(0x3b51c64a34c78cda),
+        f64::from_bits(0x3ee3e99794203bbd),
+        f64::from_bits(0xbb1c407b0f5b2805),
+        f64::from_bits(0xbe7bce4a600d3ea4),
+        f64::from_bits(0xbaa57d1e1e88c9ca),
+        f64::from_bits(0x3e0a6ee796b871b6),
+        f64::from_bits(0x3a3b6e7030a77899),
+        f64::from_bits(0xbd92393d82c6b2e4),
+        f64::from_bits(0x397fcfedacb03781),
+        f64::from_bits(0x3d131085da82054c),
+        f64::from_bits(0xb8e45f51f6118e46),
+        f64::from_bits(0xbc8f4ed4b492ebcc),
+        f64::from_bits(0xb89bd46046c3c8de),
+        f64::from_bits(0x3c04b7ac8a1b15d0),
+        f64::from_bits(0x37d1a206fb205e32),
+        f64::from_bits(0xbb769201941d0d49),
+        f64::from_bits(0x3782f38acbf23993),
+        f64::from_bits(0x3ae4987e587ab039),
+        f64::from_bits(0x36b691bdabf5672b),
+        f64::from_bits(0xba4ff1953e0a7c5b),
+        f64::from_bits(0x3636e1c8cd260e18),
+        f64::from_bits(0x39b55031dc5e1967),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let w = f_polyeval15(
         x2,
-        DoubleDouble::from_bit_pair(W[0]),
-        DoubleDouble::from_bit_pair(W[1]),
-        DoubleDouble::from_bit_pair(W[2]),
-        DoubleDouble::from_bit_pair(W[3]),
-        DoubleDouble::from_bit_pair(W[4]),
-        DoubleDouble::from_bit_pair(W[5]),
-        DoubleDouble::from_bit_pair(W[6]),
-        DoubleDouble::from_bit_pair(W[7]),
-        DoubleDouble::from_bit_pair(W[8]),
-        DoubleDouble::from_bit_pair(W[9]),
-        DoubleDouble::from_bit_pair(W[10]),
-        DoubleDouble::from_bit_pair(W[11]),
-        DoubleDouble::from_bit_pair(W[12]),
-        DoubleDouble::from_bit_pair(W[13]),
-        DoubleDouble::from_bit_pair(W[14]),
+        DoubleDouble::new(opq_k[0], opq_k[1]),
+        DoubleDouble::new(opq_k[2], opq_k[3]),
+        DoubleDouble::new(opq_k[4], opq_k[5]),
+        DoubleDouble::new(opq_k[6], opq_k[7]),
+        DoubleDouble::new(opq_k[8], opq_k[9]),
+        DoubleDouble::new(opq_k[10], opq_k[11]),
+        DoubleDouble::new(opq_k[12], opq_k[13]),
+        DoubleDouble::new(opq_k[14], opq_k[15]),
+        DoubleDouble::new(opq_k[16], opq_k[17]),
+        DoubleDouble::new(opq_k[18], opq_k[19]),
+        DoubleDouble::new(opq_k[20], opq_k[21]),
+        DoubleDouble::new(opq_k[22], opq_k[23]),
+        DoubleDouble::new(opq_k[24], opq_k[25]),
+        DoubleDouble::new(opq_k[26], opq_k[27]),
+        DoubleDouble::new(opq_k[28], opq_k[29]),
     );
 
-    const Z: [(u64, u64); 15] = [
-        (0xbc5ddfd831a70821, 0x3fb2e4d699cbd01f),
-        (0xbc6d93e63489aea6, 0xbfc6bbcb41034286),
-        (0xbc1b88525c2e130b, 0x3f9075b1bbf41364),
-        (0x3be097334e26e578, 0xbf41a6206b7b973d),
-        (0x3b51c64a34c78cda, 0x3ee3e99794203bbd),
-        (0xbb1c407b0f5b2805, 0xbe7bce4a600d3ea4),
-        (0xbaa57d1e1e88c9ca, 0x3e0a6ee796b871b6),
-        (0x3a3b6e7030a77899, 0xbd92393d82c6b2e4),
-        (0x397fcfedacb03781, 0x3d131085da82054c),
-        (0xb8e45f51f6118e46, 0xbc8f4ed4b492ebcc),
-        (0xb89bd46046c3c8de, 0x3c04b7ac8a1b15d0),
-        (0x37d1a206fb205e32, 0xbb769201941d0d49),
-        (0x3782f38acbf23993, 0x3ae4987e587ab039),
-        (0x36b691bdabf5672b, 0xba4ff1953e0a7c5b),
-        (0x3636e1c8cd260e18, 0x39b55031dc5e1967),
-    ];
     let z = f_polyeval15(
         x2,
-        DoubleDouble::from_bit_pair(Z[0]),
-        DoubleDouble::from_bit_pair(Z[1]),
-        DoubleDouble::from_bit_pair(Z[2]),
-        DoubleDouble::from_bit_pair(Z[3]),
-        DoubleDouble::from_bit_pair(Z[4]),
-        DoubleDouble::from_bit_pair(Z[5]),
-        DoubleDouble::from_bit_pair(Z[6]),
-        DoubleDouble::from_bit_pair(Z[7]),
-        DoubleDouble::from_bit_pair(Z[8]),
-        DoubleDouble::from_bit_pair(Z[9]),
-        DoubleDouble::from_bit_pair(Z[10]),
-        DoubleDouble::from_bit_pair(Z[11]),
-        DoubleDouble::from_bit_pair(Z[12]),
-        DoubleDouble::from_bit_pair(Z[13]),
-        DoubleDouble::from_bit_pair(Z[14]),
+        DoubleDouble::new(opq_k[30], opq_k[31]),
+        DoubleDouble::new(opq_k[32], opq_k[33]),
+        DoubleDouble::new(opq_k[34], opq_k[35]),
+        DoubleDouble::new(opq_k[36], opq_k[37]),
+        DoubleDouble::new(opq_k[38], opq_k[39]),
+        DoubleDouble::new(opq_k[40], opq_k[41]),
+        DoubleDouble::new(opq_k[42], opq_k[43]),
+        DoubleDouble::new(opq_k[44], opq_k[45]),
+        DoubleDouble::new(opq_k[46], opq_k[47]),
+        DoubleDouble::new(opq_k[48], opq_k[49]),
+        DoubleDouble::new(opq_k[50], opq_k[51]),
+        DoubleDouble::new(opq_k[52], opq_k[53]),
+        DoubleDouble::new(opq_k[54], opq_k[55]),
+        DoubleDouble::new(opq_k[56], opq_k[57]),
+        DoubleDouble::new(opq_k[58], opq_k[59]),
     );
     DoubleDouble::mul_add(w, w_log, -z).to_f64()
 }
@@ -368,33 +404,61 @@ pub(crate) fn y0_transient_area_fast(x: f64) -> f64 {
         DoubleDouble::from_bit_pair((0xbc8bd1e50d219bfd, 0x400193bed4dff243));
 
     let r = DoubleDouble::full_add_f64(-ZERO, x);
+    static OPQ_K: crate::common::Opq<[f64; 24]> = crate::common::Opq([
+        f64::from_bits(0x3f80d2af4ebc8fc4),
+        f64::from_bits(0x3f4f716488aebd9c),
+        f64::from_bits(0xbf5444bd2a7e6254),
+        f64::from_bits(0x3f384c300e8674d8),
+        f64::from_bits(0xbf217a0fc83af41e),
+        f64::from_bits(0x3f0dbc664048e495),
+        f64::from_bits(0xbef8522f83e4a3e3),
+        f64::from_bits(0x3ee775c010ce4146),
+        f64::from_bits(0x3e7d1d7cf40f9697),
+        f64::from_bits(0x3eea9c226c21712d),
+        f64::from_bits(0x3ef8f237831ec74b),
+        f64::from_bits(0x3f08ebfea3ea469e),
+        f64::from_bits(0x3f1474022b90cbda),
+        f64::from_bits(0x3f1d153dc04c51c0),
+        f64::from_bits(0x3f2198a4578cb6ca),
+        f64::from_bits(0x3f2212febf7cecdd),
+        f64::from_bits(0x3f1f314deec17049),
+        f64::from_bits(0x3f1657d051699088),
+        f64::from_bits(0x3f0a1a422dafcef6),
+        f64::from_bits(0x3ef8423cd021f1dd),
+        f64::from_bits(0x3ee145cae37afe1b),
+        f64::from_bits(0x3ec1bc74380f6d7b),
+        f64::from_bits(0x3e977341fc10cdc8),
+        f64::from_bits(0x3e5e30218bc1fee3),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let p0 = f_polyeval24(
         r.to_f64(),
-        f64::from_bits(C[4].1),
-        f64::from_bits(C[5].1),
-        f64::from_bits(C[6].1),
-        f64::from_bits(C[7].1),
-        f64::from_bits(C[8].1),
-        f64::from_bits(C[9].1),
-        f64::from_bits(C[10].1),
-        f64::from_bits(C[11].1),
-        f64::from_bits(C[12].1),
-        f64::from_bits(C[13].1),
-        f64::from_bits(C[14].1),
-        f64::from_bits(C[15].1),
-        f64::from_bits(C[16].1),
-        f64::from_bits(C[17].1),
-        f64::from_bits(C[18].1),
-        f64::from_bits(C[19].1),
-        f64::from_bits(C[20].1),
-        f64::from_bits(C[21].1),
-        f64::from_bits(C[22].1),
-        f64::from_bits(C[23].1),
-        f64::from_bits(C[24].1),
-        f64::from_bits(C[25].1),
-        f64::from_bits(C[26].1),
-        f64::from_bits(C[27].1),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
+        opq_k[10],
+        opq_k[11],
+        opq_k[12],
+        opq_k[13],
+        opq_k[14],
+        opq_k[15],
+        opq_k[16],
+        opq_k[17],
+        opq_k[18],
+        opq_k[19],
+        opq_k[20],
+        opq_k[21],
+        opq_k[22],
+        opq_k[23],
     );
 
     let [p] = DoubleDouble::horner_pairs_px_from(r, [p0], [&C[..=3]]);
@@ -464,22 +528,39 @@ fn y0_transient_area_moderate(x: f64) -> f64 {
 
     let mut r = DoubleDouble::full_add_f64(-ZERO, x);
     r = DoubleDouble::from_exact_add(r.hi, r.lo);
+    static OPQ_K: crate::common::Opq<[f64; 13]> = crate::common::Opq([
+        f64::from_bits(0x3f08ebfea3ea469e),
+        f64::from_bits(0x3f1474022b90cbda),
+        f64::from_bits(0x3f1d153dc04c51c0),
+        f64::from_bits(0x3f2198a4578cb6ca),
+        f64::from_bits(0x3f2212febf7cecdd),
+        f64::from_bits(0x3f1f314deec17049),
+        f64::from_bits(0x3f1657d051699088),
+        f64::from_bits(0x3f0a1a422dafcef6),
+        f64::from_bits(0x3ef8423cd021f1dd),
+        f64::from_bits(0x3ee145cae37afe1b),
+        f64::from_bits(0x3ec1bc74380f6d7b),
+        f64::from_bits(0x3e977341fc10cdc8),
+        f64::from_bits(0x3e5e30218bc1fee3),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     let p0 = f_polyeval13(
         r.to_f64(),
-        f64::from_bits(C[15].1),
-        f64::from_bits(C[16].1),
-        f64::from_bits(C[17].1),
-        f64::from_bits(C[18].1),
-        f64::from_bits(C[19].1),
-        f64::from_bits(C[20].1),
-        f64::from_bits(C[21].1),
-        f64::from_bits(C[22].1),
-        f64::from_bits(C[23].1),
-        f64::from_bits(C[24].1),
-        f64::from_bits(C[25].1),
-        f64::from_bits(C[26].1),
-        f64::from_bits(C[27].1),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
+        opq_k[10],
+        opq_k[11],
+        opq_k[12],
     );
 
     let [p_e] = DoubleDouble::horner_pairs_px_from(r, [p0], [&C[..=14]]);
@@ -677,7 +758,7 @@ pub(crate) fn y0_small_argument_fast(x: f64) -> f64 {
     const INV_STEP: f64 = 0.6299609508652038;
 
     let fx = x_abs * INV_STEP;
-    const Y0_ZEROS_COUNT: f64 = (Y0_ZEROS.len() - 1) as f64;
+    const Y0_ZEROS_COUNT: f64 = (Y0_ZEROS.0.len() - 1) as f64;
     let idx0 = unsafe { fx.min(Y0_ZEROS_COUNT).to_int_unchecked::<usize>() };
     let idx1 = unsafe {
         fx.cpu_ceil()
@@ -685,8 +766,8 @@ pub(crate) fn y0_small_argument_fast(x: f64) -> f64 {
             .to_int_unchecked::<usize>()
     };
 
-    let found_zero0 = DoubleDouble::from_bit_pair(Y0_ZEROS[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(Y0_ZEROS[idx1]);
+    let found_zero0 = DoubleDouble::from_bit_pair(Y0_ZEROS.0[idx0]);
+    let found_zero1 = DoubleDouble::from_bit_pair(Y0_ZEROS.0[idx1]);
 
     let dist0 = (found_zero0.hi - x_abs).abs();
     let dist1 = (found_zero1.hi - x_abs).abs();
@@ -704,9 +785,9 @@ pub(crate) fn y0_small_argument_fast(x: f64) -> f64 {
     let is_too_close_to_zero = dist.abs() < 1e-3;
 
     let c = if is_too_close_to_zero {
-        &Y0_COEFFS_TAYLOR[idx - 1]
+        &Y0_COEFFS_TAYLOR.0[idx - 1]
     } else {
-        &Y0_COEFFS[idx - 1]
+        &Y0_COEFFS.0[idx - 1]
     };
 
     let r = DoubleDouble::full_add_f64(-found_zero, x);

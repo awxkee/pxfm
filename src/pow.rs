@@ -26,42 +26,50 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::bigint::Big;
 use crate::bits::{EXP_MASK, get_exponent_f64};
-use crate::common::{f_fmla, is_integer};
+use crate::common::is_integer;
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+use crate::exponents::FmaBackend;
 use crate::exponents::exp;
+use crate::exponents::{ExpfBackend, GenericExpfBackend};
 use crate::logs::log_dyadic;
 use crate::pow_exec::{
-    POW_EXP_RHO0, POW_EXP_RHO3, exp_dyadic, pow_exp_core, pow_log_1, round_scaled_dd,
+    POW_EXP_RHO0, POW_EXP_RHO3, exp_dyadic, pow_exp_core_b, pow_log_1_b, round_scaled_dd,
 };
-use crate::triple_double::TripleDouble;
 use crate::{f_exp2, f_exp10, log};
-
-// The integer fast path only accepts negative exponents with hardware FMA.
-const POWI_HAS_RECIP: bool = cfg!(any(
-    all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "fma"
-    ),
-    target_arch = "aarch64"
-));
+use std::cmp::Ordering;
 
 // Largest |y| sent to the integer fast path. With hardware FMA the general
 // log/exp path is faster from 16 (positive y) and 8 (negative y) on, since
 // squaring needs one more level there. Without FMA the general path is
 // several times slower and squaring wins up to 102. The non-FMA reciprocal
 // can overflow in intermediate operations, so negative y is excluded there.
-pub(crate) const POWI_MAX_POS: u64 = if POWI_HAS_RECIP {
-    0x402e_0000_0000_0000 // 15
-} else {
-    0x4059_8000_0000_0000 // 102
-};
-const POWI_MAX_NEG: u64 = if POWI_HAS_RECIP {
-    0x401c_0000_0000_0000 // 7
-} else {
-    0
-};
+pub(crate) const POWI_MAX_POS: u64 = powi_max_pos::<GenericExpfBackend>();
+const POWI_MAX_NEG: u64 = powi_max_neg::<GenericExpfBackend>();
+
+/// The largest |y| of positive integer exponents on the integer path.
+const fn powi_max_pos<B: ExpfBackend>() -> u64 {
+    if B::HAS_FMA {
+        0x402e_0000_0000_0000 // 15
+    } else {
+        0x4059_8000_0000_0000 // 102
+    }
+}
+
+/// The largest |y| of negative integer exponents on the integer path.
+const fn powi_max_neg<B: ExpfBackend>() -> u64 {
+    if B::HAS_FMA {
+        0x401c_0000_0000_0000 // 7
+    } else {
+        0
+    }
+}
 
 #[inline]
 pub(crate) fn is_odd_exponent(y_abs: u64) -> bool {
@@ -82,8 +90,8 @@ fn pow_exp2_fallback(x: f64) -> f64 {
     f_exp2(x)
 }
 
-#[inline(never)]
-fn f_powi(x: f64, y: f64) -> f64 {
+#[inline(always)]
+fn f_powi_gen<B: ExpfBackend>(x: f64, y: f64, bk: &B) -> f64 {
     // The caller checks that |y| is an integer in 1..=102.
     let n = unsafe { y.abs().to_int_unchecked::<usize>() };
     // For |x| >= 2^-9, |x|^n >= 2^-918. For smaller |x| in
@@ -91,12 +99,13 @@ fn f_powi(x: f64, y: f64) -> f64 {
     if x.abs() < f64::from_bits(0x3f60_0000_0000_0000) && y.is_sign_positive() {
         let lower_exponent = get_exponent_f64(x) * n as i64;
         if lower_exponent < -968 {
+            crate::common::cold_path();
             let negative_result = x.is_sign_negative() && n % 2 != 0;
             if lower_exponent + n as i64 <= -1075 {
                 // The magnitude is strictly below half the least subnormal.
                 return if negative_result { -0.0 } else { 0.0 };
             }
-            return f_powi_underflow(x.abs(), n, negative_result);
+            return f_powi_dyadic(x.abs(), n, negative_result);
         }
     }
     let mut iter_count = n;
@@ -115,13 +124,13 @@ fn f_powi(x: f64, y: f64) -> f64 {
         iter_count
     } != 0
     {
-        s = DoubleDouble::mult(s, s);
+        s = dd_mult(s, s, bk);
         if iter_count % 2 != 0 {
-            acc = DoubleDouble::mult(acc, s);
+            acc = dd_mult(acc, s, bk);
         }
     }
 
-    let dz = if POWI_HAS_RECIP && y.is_sign_negative() {
+    let dz = if B::HAS_FMA && y.is_sign_negative() {
         // Below 2^-968, the products forming the accumulator can lose low bits
         // to underflow before we take the reciprocal. A product at or above
         // 2^-968 has operand exponents summing to at least -969, so its exact
@@ -132,6 +141,7 @@ fn f_powi(x: f64, y: f64) -> f64 {
         if magnitude < f64::from_bits(0x0370_0000_0000_0000)
             || magnitude >= f64::from_bits(0x7830_0000_0000_0000)
         {
+            crate::common::cold_path();
             let sign = if x.is_sign_negative() && is_odd_exponent(y.to_bits() & i64::MAX as u64) {
                 -1.0
             } else {
@@ -139,55 +149,159 @@ fn f_powi(x: f64, y: f64) -> f64 {
             };
             return pow_rational128(x.abs(), y, sign);
         }
-        acc.recip()
+        dd_recip(acc, bk)
     } else {
         acc
     };
-    let ub = dz.hi + f_fmla(f64::from_bits(0x3c40000000000000), -dz.hi, dz.lo); // 2^-59
-    let lb = dz.hi + f_fmla(f64::from_bits(0x3c40000000000000), dz.hi, dz.lo); // 2^-59
+    // A double-double product has relative error below 2^-103 (2^-103.4 with FMA):
+    // with |lo| <= 2^-53 |hi| for both factors, the dropped lo*lo term and the
+    // roundings of the low-order sums give below 4*2^-105. Squaring doubles the
+    // relative error of s, so acc = x^n is within (1 + 2^-103)^(n + 6) - 1 < 2^-96.2
+    // for n <= 102 (the products stay at or above 2^-968, so their low parts are
+    // normal). For negative y, n <= 7 and the reciprocal adds below 2^-103 (the
+    // dropped square of 1 - acc*y is below 2^-104), within 2^-99.4. The rounding of
+    // lo -+ err*hi adds 2^-104.9: 2^-90 leaves a wide margin.
+    let err = f64::from_bits(0x3a50000000000000); // 2^-90
+    let ub = dz.hi + bk.fma(err, -dz.hi, dz.lo);
+    let lb = dz.hi + bk.fma(err, dz.hi, dz.lo);
     if ub == lb {
         return dz.to_f64();
     }
     f_powi_hard(x, y)
 }
 
+#[inline(never)]
+fn f_powi(x: f64, y: f64) -> f64 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        f_powi_gen(x, y, &GenericExpfBackend {})
+    }
+    // The thresholds stay those of the build (no negative y, |y| <= 102): squaring
+    // with FMA is correct there too, and faster than without.
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f64, f64) -> f64> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                f_powi_fma
+            } else {
+                fn def_powi(x: f64, y: f64) -> f64 {
+                    f_powi_gen(x, y, &GenericExpfBackend {})
+                }
+                def_powi
+            }
+        });
+        unsafe { q(x, y) }
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn f_powi_fma(x: f64, y: f64) -> f64 {
+    f_powi_gen(x, y, &FmaBackend {})
+}
+
+/// `DoubleDouble::mult` in the backend's arithmetic, with the same operations.
+#[inline(always)]
+fn dd_mult<B: ExpfBackend>(a: DoubleDouble, b: DoubleDouble, bk: &B) -> DoubleDouble {
+    if B::HAS_FMA {
+        let c = bk.exact_mult(a.hi, b.hi);
+        let tl0 = a.lo * b.lo;
+        let tl1 = bk.fma(a.hi, b.lo, tl0);
+        let cl2 = bk.fma(a.lo, b.hi, tl1);
+        DoubleDouble::from_exact_add(c.hi, c.lo + cl2)
+    } else {
+        DoubleDouble::mult(a, b)
+    }
+}
+
+/// `DoubleDouble::recip` in the backend's arithmetic, with the same operations.
+#[inline(always)]
+fn dd_recip<B: ExpfBackend>(a: DoubleDouble, bk: &B) -> DoubleDouble {
+    if B::HAS_FMA {
+        let y = 1. / a.hi;
+        let e1 = bk.fma(-a.hi, y, 1.0);
+        let e2 = bk.fma(-a.lo, y, e1);
+        DoubleDouble::new(y * e2, y)
+    } else {
+        a.recip()
+    }
+}
+
+/// Correctly rounded x^y for an integer 1 <= |y| <= 102 and the f_powi range, when
+/// the double-double test fails: exact or near-midpoint results.
 #[cold]
 #[inline(never)]
 fn f_powi_hard(x: f64, y: f64) -> f64 {
-    // As in f_powi, |y| is an integer in 1..=102.
-    let mut iter_count = unsafe { y.abs().to_int_unchecked::<usize>() };
-
-    let mut s = TripleDouble::new(0., 0., x);
-
-    // exponentiation by squaring: O(log(y)) complexity
-    let mut acc = if iter_count % 2 != 0 {
-        s
-    } else {
-        TripleDouble::new(0., 0., 1.)
-    };
-
-    while {
-        iter_count >>= 1;
-        iter_count
-    } != 0
-    {
-        s = TripleDouble::quick_mult(s, s);
-        if iter_count % 2 != 0 {
-            acc = TripleDouble::quick_mult(acc, s);
-        }
+    let n = unsafe { y.abs().to_int_unchecked::<usize>() };
+    let negative_result = x.is_sign_negative() && n % 2 != 0;
+    if y.is_sign_negative() {
+        return f_powi_recip_exact(x.abs(), n, negative_result);
     }
-
-    let dz = if POWI_HAS_RECIP && y.is_sign_negative() {
-        acc.recip()
-    } else {
-        acc
-    };
-    dz.to_f64()
+    f_powi_dyadic(x.abs(), n, negative_result)
 }
 
+/// Limbs for m^n with a 53-bit m and n <= 102: below 2^5406.
+const POWI_LIMBS: usize = (53usize * 102).div_ceil(64);
+
+/// Correctly rounded x^-n for x > 0 and n <= 7, with x^-n normal: x = m*2^e with m
+/// odd gives x^-n = 2^(-e*n)/M for M = m^n. With 2^(L-1) < M < 2^L, the 55-bit
+/// quotient q = floor(2^(L+54)/M) holds the significand, the round bit and one more;
+/// an odd M > 1 never divides a power of two, so the remainder is nonzero and a
+/// sticky bit makes the rounding of q exact.
 #[cold]
 #[inline(never)]
-fn f_powi_underflow(x: f64, n: usize, negative_result: bool) -> f64 {
+fn f_powi_recip_exact(x: f64, n: usize, negative_result: bool) -> f64 {
+    debug_assert!(n <= 7);
+    let (m, e) = odd_parts(x);
+    let scale = -(e as i64) * n as i64;
+    if m == 1 {
+        // A power of two.
+        return round_pow_dyadic(
+            DyadicFloat128::new(DyadicSign::Pos, scale as i16, 1),
+            negative_result,
+        );
+    }
+    // M < 2^371, and twice the remainder (below 2M) fits in 7 limbs.
+    let big_m = Big::<7>::from_u64(m).pow(n as u64, 7 * 64).unwrap();
+    let bits = big_m.bits();
+    // Restoring division of 2^(L-1) * 2^55 by M: the remainder stays below M.
+    let mut rem = Big::<7>::pow2(bits - 1);
+    let mut q = 0u64;
+    for _ in 0..55 {
+        rem = rem.shl(1);
+        q <<= 1;
+        if rem.cmp(&big_m) != Ordering::Less {
+            rem = rem.sub(&big_m);
+            q |= 1;
+        }
+    }
+    // 2^54 <= q < 2^55: the leading bit at 127, then the sticky bit.
+    let mantissa = ((q as u128) << 73) | 1;
+    let exponent = scale - bits as i64 - 54 - 73;
+    round_pow_dyadic(
+        DyadicFloat128::new(DyadicSign::Pos, exponent as i16, mantissa),
+        negative_result,
+    )
+}
+
+/// Correctly rounded x^n for x > 0 and n <= 102, the subnormal range included: a
+/// truncated 128-bit power, and the exact power when a rounding boundary is close.
+#[cold]
+#[inline(never)]
+fn f_powi_dyadic(x: f64, n: usize, negative_result: bool) -> f64 {
     let mut power = DyadicFloat128::new_from_f64(x);
     let mut lower = DyadicFloat128::new_from_f64(1.0);
     let mut remaining = n;
@@ -216,7 +330,7 @@ fn f_powi_underflow(x: f64, n: usize, negative_result: bool) -> f64 {
         shift == 129 && lower.mantissa > u128::MAX - 512
     };
     let value = if spans_midpoint {
-        f_powi_underflow_exact(x, n)
+        f_powi_exact(x, n)
     } else {
         lower
     };
@@ -225,44 +339,16 @@ fn f_powi_underflow(x: f64, n: usize, negative_result: bool) -> f64 {
 
 #[cold]
 #[inline(never)]
-fn f_powi_underflow_exact(x: f64, n: usize) -> DyadicFloat128 {
-    // x = m * 2^e with a 53-bit integer significand m. m^n fits in 5406 bits.
-    const LIMBS: usize = (53usize * 102).div_ceil(64);
+fn f_powi_exact(x: f64, n: usize) -> DyadicFloat128 {
+    // x = m * 2^e with a 53-bit integer significand m. m^n fits in 5406 bits, and the
+    // leading 128 bits with a sticky bit for the rest round as m^n does: the binary64
+    // round bit lies at least 74 positions above the sticky bit.
     let (m, exponent) = odd_parts(x);
     let scale = i64::from(exponent) * n as i64;
-    let mut value = [0u64; LIMBS];
-    value[0] = m;
-    let mut len = 1;
-    for _ in 1..n {
-        let mut carry = 0;
-        for limb in &mut value[..len] {
-            // The carry is below m, keeping this product below 2^117.
-            let product = *limb as u128 * m as u128 + carry;
-            *limb = product as u64;
-            carry = product >> 64;
-        }
-        if carry != 0 {
-            value[len] = carry as u64;
-            len += 1;
-        }
-    }
-
-    // Keep the leading 128 bits and fold the discarded bits into a sticky
-    // bit. The binary64 round bit is at least 74 positions above that bit.
-    let bits = 64 * (len - 1) + (64 - value[len - 1].leading_zeros()) as usize;
-    let shift = bits.saturating_sub(128);
-    let word = shift / 64;
-    let offset = shift % 64;
-    let pair = (value[word + 1] as u128) << 64 | value[word] as u128;
-    let mut top = pair >> offset;
-    if offset != 0 {
-        top |= (value[word + 2] as u128) << (128 - offset);
-    }
-    // m is odd, so any nonempty discarded suffix contains a set bit.
-    if shift != 0 {
-        top |= 1;
-    }
-    DyadicFloat128::new(DyadicSign::Pos, (scale + shift as i64) as i16, top)
+    Big::<POWI_LIMBS>::from_u64(m)
+        .pow(n as u64, 64 * POWI_LIMBS)
+        .unwrap()
+        .to_dyadic(scale, false)
 }
 
 #[inline]
@@ -320,9 +406,9 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     let x_u = x.to_bits();
     let x_a = x_u & 0x7fff_ffff_ffff_ffff;
     let y_a = y.to_bits() & 0x7fff_ffff_ffff_ffff;
-    let mut x = x;
 
     if x.is_nan() || y.is_nan() {
+        crate::common::cold_path();
         let x_is_snan = x_a > 0x7ff0_0000_0000_0000 && x_a < 0x7ff8_0000_0000_0000;
         let y_is_snan = y_a > 0x7ff0_0000_0000_0000 && y_a < 0x7ff8_0000_0000_0000;
         if y_a == 0 && !x_is_snan {
@@ -334,25 +420,27 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
         return x + y;
     }
 
-    let mut s = 1.0;
-
     // Exceptional exponents.
     if y == 0.0 {
+        crate::common::cold_path();
         return 1.0;
     }
 
     match y_a {
         0x3fe0_0000_0000_0000 => {
             if x == 0.0 || x_u == f64::NEG_INFINITY.to_bits() {
+                crate::common::cold_path();
                 // pow(-0, 1/2) = +0
                 // pow(-inf, 1/2) = +inf
                 return if y_sign { 1.0 / (x * x) } else { x * x };
             }
             return if y_sign {
                 if x.is_infinite() {
+                    crate::common::cold_path();
                     return 0.0;
                 }
                 if x < 0.0 {
+                    crate::common::cold_path();
                     return f64::NAN;
                 }
                 #[cfg(any(
@@ -365,6 +453,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
                 {
                     let r = x.sqrt() / x;
                     let rx = r * x;
+                    use crate::common::f_fmla;
                     let drx = f_fmla(r, x, -rx);
                     let h = f_fmla(r, rx, -1.0) + r * drx;
                     let correction = (-r * 0.5) * h;
@@ -376,6 +465,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
                     if lower == upper {
                         return lower;
                     }
+                    crate::common::cold_path();
                 }
                 pow_inverse_sqrt(x)
             } else {
@@ -394,6 +484,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
             let x_e = get_exponent_f64(x);
             // For |x| >= 2^538, x^-2 <= 2^-1076 and rounds to +0.
             if x_e > 537 {
+                crate::common::cold_path();
                 return 0.0;
             }
             // not enough precision to make 0.5 ULP for subnormals
@@ -408,6 +499,7 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
 
     // |y| > |1075 / log2(1 - 2^-53)|.
     if y_a > 0x43d7_4910_d52d_3052 {
+        crate::common::cold_path();
         if y_a == f64::INFINITY.to_bits() {
             if x_a == 0x3ff0_0000_0000_0000 {
                 // pow(+-1, +-Inf) = 1.0
@@ -437,11 +529,13 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     // y is finite and non-zero.
 
     if x_u == 1f64.to_bits() {
+        crate::common::cold_path();
         // pow(1, y) = 1
         return 1.0;
     }
 
     if x_a == 0 || x_a == f64::INFINITY.to_bits() {
+        crate::common::cold_path();
         let magnitude = if (x_a != 0) ^ y_sign {
             f64::INFINITY
         } else {
@@ -462,7 +556,6 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
 
     let is_y_integer = is_integer(y);
     // y is integer and in [-102;102] and |x|<2^10
-
     if is_y_integer
         && y_a <= if y_sign { POWI_MAX_NEG } else { POWI_MAX_POS }
         && x_a <= 0x4090000000000000u64
@@ -471,9 +564,93 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
         return f_powi(x, y);
     }
 
+    f64::from_bits(pow_main(x, y, PowBits { x_sign, y_a }, is_y_integer))
+}
+
+/// Integer exponents and the log/exp fast path, after the special cases: x and y
+/// are finite and nonzero, x != 1, 2, 10.
+/// `b.y_a` is |y| from before a huge y was clamped: an even integer either way,
+/// so recomputing it from the clamped y changes nothing.
+#[inline(always)]
+fn pow_main(x: f64, y: f64, b: PowBits, is_y_integer: bool) -> u64 {
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    {
+        pow_gen(x, y, b, is_y_integer, &GenericExpfBackend {})
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        // The dispatched entry points recompute b from (x, y).
+        let _ = b;
+        use std::sync::OnceLock;
+        static EXECUTOR: OnceLock<unsafe fn(f64, f64, bool) -> u64> = OnceLock::new();
+        let q = EXECUTOR.get_or_init(|| {
+            if std::arch::is_x86_feature_detected!("avx")
+                && std::arch::is_x86_feature_detected!("fma")
+            {
+                pow_fma_impl
+            } else {
+                fn def_pow(x: f64, y: f64, is_y_integer: bool) -> u64 {
+                    pow_gen(
+                        x,
+                        y,
+                        PowBits::of(x, y),
+                        is_y_integer,
+                        &GenericExpfBackend {},
+                    )
+                }
+                def_pow
+            }
+        });
+        unsafe { q(x, y, is_y_integer) }
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn pow_fma_impl(x: f64, y: f64, is_y_integer: bool) -> u64 {
+    pow_gen(x, y, PowBits::of(x, y), is_y_integer, &FmaBackend {})
+}
+
+/// The sign of x and the bits of |y|, as f_pow has them.
+#[derive(Clone, Copy)]
+struct PowBits {
+    x_sign: bool,
+    y_a: u64,
+}
+
+impl PowBits {
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    #[inline(always)]
+    fn of(x: f64, y: f64) -> PowBits {
+        PowBits {
+            x_sign: x.is_sign_negative(),
+            y_a: y.to_bits() & 0x7fff_ffff_ffff_ffff,
+        }
+    }
+}
+
+#[inline(always)]
+fn pow_gen<B: ExpfBackend>(x: f64, y: f64, b: PowBits, is_y_integer: bool, bk: &B) -> u64 {
+    let PowBits { x_sign, y_a } = b;
+    let mut x = x;
+    let mut s = 1.0;
+
     if x_sign {
+        crate::common::cold_path();
         if !is_y_integer {
-            return f64::NAN;
+            return f64::NAN.to_bits();
         }
         x = -x;
         if is_odd_exponent(y_a) {
@@ -486,35 +663,36 @@ pub fn f_pow(x: f64, y: f64) -> f64 {
     // If t <= 0, exp(t) >= 1+t. Otherwise exp(t)-1 <= t/(1-t) < 2*t.
     // So x^y lies between the rounding midpoints 1-2^-54 and 1+2^-53.
     if y_a <= 0x3bf0_0000_0000_0000 {
-        return 1.0;
+        crate::common::cold_path();
+        return 1f64.to_bits();
     }
 
-    let (l, cancel) = pow_log_1(x);
-    let r = DoubleDouble::quick_mult_f64(l, y);
+    let (l, cancel) = pow_log_1_b(x, bk);
+    let r = bk.quick_mult_f64(l, y);
     if !(r.hi >= POW_EXP_RHO0 && r.hi <= POW_EXP_RHO3) {
-        return pow_out_of_range(x, y, r.hi, s);
+        return pow_out_of_range(x, y, r.hi, s).to_bits();
     }
-    let (res, m) = pow_exp_core(r);
+    let (res, m) = pow_exp_core_b(r, bk);
     // Relative error bounds of exp(r), without and with cancellation in
     // log(x): 0x1.27p-64 and 0x1.57p-58 hold for |r| <= 709.79. The fast
     // path now also covers r down to RHO0 = -745.14, so both bounds are
     // scaled by 1.05 > 745.14/709.79.
     static ERR: [u64; 2] = [0x3bf3700000000000, 0x3c56900000000000];
     let err = f64::from_bits(ERR[cancel as usize]);
-    let res_min = res.hi + f_fmla(err, -res.hi, res.lo);
-    let res_max = res.hi + f_fmla(err, res.hi, res.lo);
+    let res_min = res.hi + bk.fma(err, -res.hi, res.lo);
+    let res_max = res.hi + bk.fma(err, res.hi, res.lo);
     if res_min == res_max {
         // 1 - 2^-12 < res_max < 2 + 2^-12, so for |m| <= 1021 the scaled
         // result is normal and finite, and adding m to its exponent is exact.
         if m.unsigned_abs() <= 1021 {
             let sign = s.to_bits() & (1 << 63);
-            return f64::from_bits(res_max.to_bits().wrapping_add((m as u64) << 52) | sign);
+            return res_max.to_bits().wrapping_add((m as u64) << 52) | sign;
         }
         if let Some(result) = round_scaled_dd(res, m, err, s) {
-            return result;
+            return result.to_bits();
         }
     }
-    pow_rational128(x, y, s)
+    pow_rational128(x, y, s).to_bits()
 }
 
 #[cold]
@@ -789,6 +967,29 @@ mod tests {
             f_pow(10.0, f64::from_bits(0xc073_3a71_46f7_2a42)).to_bits(),
             0x000f_ffff_ffff_ffe3
         );
+    }
+
+    #[test]
+    fn powi_hard_test() {
+        // Exact midpoints, (1 + 2^-18)^3 and 3^34, and near-boundary powers, checked
+        // with exact rational arithmetic.
+        let cases: [(f64, f64, u64); 9] = [
+            (1.0000038146972656, 3., 0x3ff0000c00030000),
+            (-1.0000038146972656, 3., 0xbff0000c00030000),
+            (3., 34., 0x434d9fe779881944),
+            (1.0107602245102134, -7., 0x3fedb0b0499ecb48),
+            (3., -5., 0x3f70db20a88f4696),
+            (-0.75, -3., 0xc002f684bda12f68),
+            (1.0001918641212462, 101., 0x3ff05023c3f6cbce),
+            (1.0000000074505806, 4., 0x3ff0000008000002),
+            (1.5, -7., 0x3fadf75680feb65f),
+        ];
+        for (x, y, want) in cases {
+            assert_eq!(f_powi_hard(x, y).to_bits(), want, "x={x} y={y}");
+            assert_eq!(f_pow(x, y).to_bits(), want, "x={x} y={y}");
+        }
+        assert_eq!(f_powi_hard(0.25, -3.), 64.);
+        assert_eq!(f_powi_hard(-2., 7.), -128.);
     }
 
     #[test]

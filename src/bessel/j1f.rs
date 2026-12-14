@@ -181,35 +181,35 @@ pub(crate) fn j1f_asympt_alpha(x: f64) -> f64 {
 /// Same as [j1f_asympt_alpha] for an already computed reciprocal of the argument.
 #[inline(always)]
 pub(crate) fn j1f_asympt_alpha_recip(recip: f64) -> f64 {
-    const C: [u64; 12] = [
-        0xbfd8000000000000,
-        0x3fc5000000000000,
-        0xbfd7bccccccccccd,
-        0x4002f486db6db6db,
-        0xc03e9fbf40000000,
-        0x4084997b55945d17,
-        0xc0d4a914195269d9,
-        0x412cd1b53816aec1,
-        0xc18aa4095d419351,
-        0x41ef809305f11b9d,
-        0xc2572e6809ed618b,
-        0x42c4c5b6057839f9,
-    ];
     let x2 = recip * recip;
+    static OPQ_K: crate::common::Opq<[f64; 10]> = crate::common::Opq([
+        f64::from_bits(0xbfd7bccccccccccd),
+        f64::from_bits(0x4002f486db6db6db),
+        f64::from_bits(0xc03e9fbf40000000),
+        f64::from_bits(0x4084997b55945d17),
+        f64::from_bits(0xc0d4a914195269d9),
+        f64::from_bits(0x412cd1b53816aec1),
+        f64::from_bits(0xc18aa4095d419351),
+        f64::from_bits(0x41ef809305f11b9d),
+        f64::from_bits(0xc2572e6809ed618b),
+        f64::from_bits(0x42c4c5b6057839f9),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let p = f_polyeval12(
         x2,
-        f64::from_bits(C[0]),
-        f64::from_bits(C[1]),
-        f64::from_bits(C[2]),
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
-        f64::from_bits(C[10]),
-        f64::from_bits(C[11]),
+        -0.375,
+        f64::from_bits(0x3fc5000000000000),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
+        opq_k[6],
+        opq_k[7],
+        opq_k[8],
+        opq_k[9],
     );
     p * recip
 }
@@ -267,31 +267,29 @@ pub(crate) fn j1f_asympt_beta(x: f64) -> f64 {
 /// Same as [j1f_asympt_beta] for an already computed reciprocal of the argument.
 #[inline(always)]
 pub(crate) fn j1f_asympt_beta_recip(recip: f64) -> f64 {
-    const C: [u64; 10] = [
-        0x3ff0000000000000,
-        0x3fc8000000000000,
-        0xbfc8c00000000000,
-        0x3fe9c50000000000,
-        0xc01ef5b680000000,
-        0x40609860dd400000,
-        0xc0abae9b7a06e000,
-        0x41008711d41c1428,
-        0xc15ab70164c8be6e,
-        0x41bc1055e24f297f,
-    ];
     let x2 = recip * recip;
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0xc01ef5b680000000),
+        f64::from_bits(0x40609860dd400000),
+        f64::from_bits(0xc0abae9b7a06e000),
+        f64::from_bits(0x41008711d41c1428),
+        f64::from_bits(0xc15ab70164c8be6e),
+        f64::from_bits(0x41bc1055e24f297f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     f_polyeval10(
         x2,
-        f64::from_bits(C[0]),
-        f64::from_bits(C[1]),
-        f64::from_bits(C[2]),
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
+        1.0,
+        0.1875,
+        f64::from_bits(0xbfc8c00000000000),
+        f64::from_bits(0x3fe9c50000000000),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
     )
 }
 
@@ -325,15 +323,24 @@ See ./notes/bessel_sollya/bessel_j1f_at_zero.sollya
 fn poly_near_zero(x: f32) -> f32 {
     let dx = x as f64;
     let x2 = dx * dx;
-    let p = f_polyeval7(
-        x2,
-        f64::from_bits(0x3fe0000000000000),
-        f64::from_bits(0xbfaffffffffffffc),
+    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
         f64::from_bits(0x3f65555555554089),
         f64::from_bits(0xbf0c71c71c2a74ae),
         f64::from_bits(0x3ea6c16bbd1dc5c1),
         f64::from_bits(0xbe384562afb69e7d),
         f64::from_bits(0x3dc248d0d0221cd0),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let p = f_polyeval7(
+        x2,
+        f64::from_bits(0x3fe0000000000000),
+        f64::from_bits(0xbfaffffffffffffc),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
     );
     (p * dx) as f32
 }
@@ -352,7 +359,7 @@ fn small_argument_path(x: f32) -> f32 {
     const INV_STEP: f64 = 0.6300176043004198;
 
     let fx = x_abs * INV_STEP;
-    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.len() - 1) as f64;
+    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.0.len() - 1) as f64;
     let idx0 = unsafe { fx.min(J1_ZEROS_COUNT).to_int_unchecked::<usize>() };
     let idx1 = unsafe {
         fx.cpu_ceil()
@@ -360,8 +367,8 @@ fn small_argument_path(x: f32) -> f32 {
             .to_int_unchecked::<usize>()
     };
 
-    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS[idx1]);
+    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx0]);
+    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx1]);
 
     let dist0 = (found_zero0.hi - x_abs).abs();
     let dist1 = (found_zero1.hi - x_abs).abs();
@@ -381,7 +388,7 @@ fn small_argument_path(x: f32) -> f32 {
         return (f64::from_bits(J1_ZEROS_VALUE[idx]) * sign_scale) as f32;
     }
 
-    let c = &J1F_COEFFS[idx - 1];
+    let c = &J1F_COEFFS.0[idx - 1];
 
     let r = (x_abs - found_zero.hi) - found_zero.lo;
 

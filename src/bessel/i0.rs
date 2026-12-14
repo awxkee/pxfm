@@ -131,14 +131,20 @@ pub(crate) fn i0_0_to_3p6_dd(x: f64) -> DoubleDouble {
         (0xbaca098436a47ec6, 0x3e2285f524a51de0),
         (0x3a0e48fa0331db75, 0x3d9ee6518d82a209),
     ];
-    let ps_num = f_estrin_polyeval5(
-        eval_x.hi,
+    static OPQ_K: crate::common::Opq<[f64; 9]> = crate::common::Opq([
         f64::from_bits(0x3f4b760657892e15),
         f64::from_bits(0x3ef588ff0ba5872e),
         f64::from_bits(0x3e932e320d411521),
         f64::from_bits(0x3e2285f524a51de0),
         f64::from_bits(0x3d9ee6518d82a209),
-    );
+        f64::from_bits(0xbee1a83b6e8c6fd6),
+        f64::from_bits(0x3e71ba443893032b),
+        f64::from_bits(0xbdf6e673af3e0c66),
+        f64::from_bits(0x3d6e2c993fef696f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let ps_num = f_estrin_polyeval5(eval_x.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4]);
     const Q: [(u64, u64); 7] = [
         (0x0000000000000000, 0x3ff0000000000000),
         (0x3c26136ec7050a58, 0xbfa3b5c2d9782985),
@@ -148,13 +154,7 @@ pub(crate) fn i0_0_to_3p6_dd(x: f64) -> DoubleDouble {
         (0xba7a719ba9ed7e7f, 0xbdf6e673af3e0c66),
         (0xb9e17740b37a23ec, 0x3d6e2c993fef696f),
     ];
-    let ps_den = f_polyeval4(
-        eval_x.hi,
-        f64::from_bits(0xbee1a83b6e8c6fd6),
-        f64::from_bits(0x3e71ba443893032b),
-        f64::from_bits(0xbdf6e673af3e0c66),
-        f64::from_bits(0x3d6e2c993fef696f),
-    );
+    let ps_den = f_polyeval4(eval_x.hi, opq_k[5], opq_k[6], opq_k[7], opq_k[8]);
     let [p_num, p_den] =
         DoubleDouble::horner_pairs_from(eval_x, [ps_num, ps_den], [&P[..=2], &Q[..=2]]);
     DoubleDouble::mul_add_f64(DoubleDouble::div(p_num, p_den), eval_x, 1.)
@@ -189,14 +189,21 @@ pub(crate) fn i0_3p6_to_7p5_dd(x: f64) -> DoubleDouble {
         (0x39dee1ec666e30b5, 0x3d3c8bab78d825e9),
         (0x3910b9821c993936, 0x3ca73bf438398234),
     ];
-    let ps_num = f_estrin_polyeval5(
-        eval_x.hi,
+    static OPQ_K: crate::common::Opq<[f64; 10]> = crate::common::Opq([
         f64::from_bits(0x3e9cd199c39f6d6c),
         f64::from_bits(0x3e331192e34cb81f),
         f64::from_bits(0x3dbef6023ba17d1a),
         f64::from_bits(0x3d3c8bab78d825e9),
         f64::from_bits(0x3ca73bf438398234),
-    );
+        f64::from_bits(0xbdf257666a799e31),
+        f64::from_bits(0x3d753ffeb530f0c8),
+        f64::from_bits(0xbcf243374f2b7d6c),
+        f64::from_bits(0x3c654740fd120da3),
+        f64::from_bits(0xbbc9c9c826756a76),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    let ps_num = f_estrin_polyeval5(eval_x.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4]);
     const Q: [(u64, u64); 10] = [
         (0x0000000000000000, 0x3ff0000000000000),
         (0x3c16498103ae0f29, 0xbfa0d722cc1c408a),
@@ -209,14 +216,7 @@ pub(crate) fn i0_3p6_to_7p5_dd(x: f64) -> DoubleDouble {
         (0x38f647cfef513fc5, 0x3c654740fd120da3),
         (0x386d691099d0e8fc, 0xbbc9c9c826756a76),
     ];
-    let ps_den = f_estrin_polyeval5(
-        eval_x.hi,
-        f64::from_bits(0xbdf257666a799e31),
-        f64::from_bits(0x3d753ffeb530f0c8),
-        f64::from_bits(0xbcf243374f2b7d6c),
-        f64::from_bits(0x3c654740fd120da3),
-        f64::from_bits(0xbbc9c9c826756a76),
-    );
+    let ps_den = f_estrin_polyeval5(eval_x.hi, opq_k[5], opq_k[6], opq_k[7], opq_k[8], opq_k[9]);
     let [p_num, p_den] =
         DoubleDouble::horner_pairs_from(eval_x, [ps_num, ps_den], [&P[..=4], &Q[..=4]]);
     DoubleDouble::mul_add_f64(DoubleDouble::div(p_num, p_den), eval_x, 1.)

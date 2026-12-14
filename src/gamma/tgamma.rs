@@ -73,7 +73,7 @@ fn folded_fraction(a: f64, fl: f64) -> f64 {
 fn sinc_poly(f: f64) -> (DoubleDouble, f64) {
     let j = (f * 32. + 0.5) as usize;
     let t = f - j as f64 * 0.03125;
-    let c = &TGAMMA_SINC[j];
+    let c = &TGAMMA_SINC.0[j];
     (lgamma_poly(t, c), tgamma_poly_err(t, c))
 }
 
@@ -106,13 +106,13 @@ fn tgamma_fast(x: f64) -> (DoubleDouble, f64, i64) {
         if x >= 1. {
             let i = (x * 16. - 15.5) as usize;
             let t = x - (1. + i as f64 * 0.0625);
-            let c = &TGAMMA_POLY[i];
+            let c = &TGAMMA_POLY.0[i];
             return (lgamma_poly(t, c), tgamma_poly_err(t, c), 0);
         }
         // gamma(x) = gamma(1 + x) / x
         let i = (x * 16. + 0.5) as usize;
         let t = x - i as f64 * 0.0625;
-        let c = &TGAMMA_POLY[i];
+        let c = &TGAMMA_POLY.0[i];
         let p = lgamma_poly(t, c);
         let qh = p.hi / x;
         let ql = (dd_fmla(-qh, x, p.hi) + p.lo) / x;
@@ -126,7 +126,7 @@ fn tgamma_fast(x: f64) -> (DoubleDouble, f64, i64) {
         // gamma(x) = gamma(2 + x) / (x * (1 + x))
         let i = ((2. + x) * 16. - 15.5) as usize;
         let t = x + (16 - i as i64) as f64 * 0.0625;
-        let c = &TGAMMA_POLY[i];
+        let c = &TGAMMA_POLY.0[i];
         let p = lgamma_poly(t, c);
         let s = DoubleDouble::from_exact_add(1., x);
         let dh = x * s.hi;
@@ -147,7 +147,7 @@ fn tgamma_fast(x: f64) -> (DoubleDouble, f64, i64) {
     if ax < 12. {
         let i = (ax * 16. - 15.5) as usize;
         let t = ax - (1. + i as f64 * 0.0625);
-        let c = &TGAMMA_POLY[i];
+        let c = &TGAMMA_POLY.0[i];
         let g = lgamma_poly(t, c);
         let af = DoubleDouble::from_exact_mult(ax, f);
         let d = DoubleDouble::quick_mult(DoubleDouble::quick_mult(hs, g), af);

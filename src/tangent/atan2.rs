@@ -38,7 +38,7 @@ use crate::rounding::CpuRound;
 //     b = round(atan(i/64) - a, D, RN);
 //     print("{", b, ",", a, "},");
 //   };
-pub(crate) static ATAN_I: [(u64, u64); 65] = [
+pub(crate) static ATAN_I: crate::common::Al16<[(u64, u64); 65]> = crate::common::Al16([
     (0x0000000000000000, 0x0000000000000000),
     (0xbc2220c39d4dff50, 0x3f8fff555bbb729b),
     (0xbc35ec431444912c, 0x3f9ffd55bba97625),
@@ -104,7 +104,7 @@ pub(crate) static ATAN_I: [(u64, u64); 65] = [
     (0xbc855b9a5e177a1b, 0x3fe89ff5ff57f1f8),
     (0xbc7ec182ab042f61, 0x3fe8e17aa99cc05e),
     (0x3c81a62633145c07, 0x3fe921fb54442d18),
-];
+]);
 
 // Sage math:
 // print("pub(crate) static ATAN_RATIONAL_128: [DyadicFloat128; 65] = [")
@@ -459,18 +459,18 @@ pub(crate) static ATAN_RATIONAL_128: [DyadicFloat128; 65] = [
 pub(crate) fn atan_eval(x: DoubleDouble) -> DoubleDouble {
     let p_hi = x.hi;
     let x_hi_sq = x.hi * x.hi;
-    // c0 ~ x_hi^2 * 1/5 - 1/3
-    let c0 = f_fmla(
-        x_hi_sq,
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
         f64::from_bits(0x3fc999999999999a),
         f64::from_bits(0xbfd5555555555555),
-    );
-    // c1 ~ x_hi^2 * 1/9 - 1/7
-    let c1 = f_fmla(
-        x_hi_sq,
         f64::from_bits(0x3fbc71c71c71c71c),
         f64::from_bits(0xbfc2492492492492),
-    );
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    // c0 ~ x_hi^2 * 1/5 - 1/3
+    let c0 = f_fmla(x_hi_sq, opq_k[0], opq_k[1]);
+    // c1 ~ x_hi^2 * 1/9 - 1/7
+    let c1 = f_fmla(x_hi_sq, opq_k[2], opq_k[3]);
     // x_hi^3
     let x_hi_3 = x_hi_sq * x.hi;
     // x_hi^4
@@ -490,18 +490,18 @@ pub(crate) fn atan_eval(x: DoubleDouble) -> DoubleDouble {
 pub(crate) fn atan_eval_fma(x: DoubleDouble) -> DoubleDouble {
     let p_hi = x.hi;
     let x_hi_sq = x.hi * x.hi;
-    // c0 ~ x_hi^2 * 1/5 - 1/3
-    let c0 = f64::mul_add(
-        x_hi_sq,
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
         f64::from_bits(0x3fc999999999999a),
         f64::from_bits(0xbfd5555555555555),
-    );
-    // c1 ~ x_hi^2 * 1/9 - 1/7
-    let c1 = f64::mul_add(
-        x_hi_sq,
         f64::from_bits(0x3fbc71c71c71c71c),
         f64::from_bits(0xbfc2492492492492),
-    );
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    // c0 ~ x_hi^2 * 1/5 - 1/3
+    let c0 = f64::mul_add(x_hi_sq, opq_k[0], opq_k[1]);
+    // c1 ~ x_hi^2 * 1/9 - 1/7
+    let c1 = f64::mul_add(x_hi_sq, opq_k[2], opq_k[3]);
     // x_hi^3
     let x_hi_3 = x_hi_sq * x.hi;
     // x_hi^4
@@ -720,10 +720,10 @@ const THREE_PI_OVER_4: DoubleDouble = DoubleDouble::new(
 
 // Adjustment for constant term:
 //   CONST_ADJ[x_sign][y_sign][recip]
-static CONST_ADJ: [[[DoubleDouble; 2]; 2]; 2] = [
+static CONST_ADJ: crate::common::Al16<[[[DoubleDouble; 2]; 2]; 2]> = crate::common::Al16([
     [[ZERO, MPI_OVER_2], [ZERO, MPI_OVER_2]],
     [[MPI, PI_OVER_2], [MPI, PI_OVER_2]],
-];
+]);
 
 /// Handles atan2(y, x) for x > 0 and |y/x| <= 2^-1022, where the angle is
 /// t - t^3/3 + ..., t = |y/x|. The quotient `num / den` is correctly rounded
@@ -761,7 +761,7 @@ fn atan2_tiny_quotient(num: f64, den: f64, q: f64) -> f64 {
 //   0: zero
 //   1: finite, non-zero
 //   2: infinity
-static EXCEPTS: [[[DoubleDouble; 2]; 3]; 3] = [
+static EXCEPTS: crate::common::Al16<[[[DoubleDouble; 2]; 3]; 3]> = crate::common::Al16([
     [[ZERO, PI], [ZERO, PI], [ZERO, PI]],
     [[PI_OVER_2, PI_OVER_2], [ZERO, ZERO], [ZERO, PI]],
     [
@@ -769,7 +769,7 @@ static EXCEPTS: [[[DoubleDouble; 2]; 3]; 3] = [
         [PI_OVER_2, PI_OVER_2],
         [PI_OVER_4, THREE_PI_OVER_4],
     ],
-];
+]);
 
 #[inline(always)]
 fn atan2_gen_fma(y: f64, x: f64) -> f64 {
@@ -791,6 +791,7 @@ fn atan2_gen_fma(y: f64, x: f64) -> f64 {
     // Check for exceptional cases, whether inputs are 0, inf, nan, or close to
     // overflow, or close to underflow.
     if max_exp > 0x7ffu64 - 128u64 || min_exp < 128u64 {
+        crate::common::cold_path();
         if x.is_nan() || y.is_nan() {
             return f64::NAN;
         }
@@ -810,7 +811,7 @@ fn atan2_gen_fma(y: f64, x: f64) -> f64 {
         };
 
         if (x_except != 1) || (y_except != 1) {
-            let r = EXCEPTS[y_except][x_except][x_sign];
+            let r = EXCEPTS.0[y_except][x_except][x_sign];
             return f_fmla(IS_NEG[y_sign], r.hi, IS_NEG[y_sign] * r.lo);
         }
         let scale_up = min_exp < 128u64;
@@ -838,11 +839,12 @@ fn atan2_gen_fma(y: f64, x: f64) -> f64 {
         max_exp = max_abs.wrapping_shr(52);
     }
     let final_sign = IS_NEG[((x_sign != y_sign) != recip) as usize];
-    let const_term = CONST_ADJ[x_sign][y_sign][recip as usize];
+    let const_term = CONST_ADJ.0[x_sign][y_sign][recip as usize];
     let exp_diff = max_exp - min_exp;
     // We have the following bound for normalized n and d:
     //   2^(-exp_diff - 1) < n/d < 2^(-exp_diff + 1).
     if exp_diff > 54 {
+        crate::common::cold_path();
         let mut q = num / den;
         if const_term.hi == 0. && q <= f64::MIN_POSITIVE {
             q = atan2_tiny_quotient(num, den, q);
@@ -873,7 +875,7 @@ fn atan2_gen_fma(y: f64, x: f64) -> f64 {
     let p = atan_eval(q);
 
     // idx <= 64 as num <= den.
-    let vlo = DoubleDouble::from_bit_pair(ATAN_I[(idx as usize).min(64)]);
+    let vlo = DoubleDouble::from_bit_pair(ATAN_I.0[(idx as usize).min(64)]);
     // const_term + atan(k/64) does not depend on q, so it overlaps the division
     // and the polynomial. |s.hi| >= |p.hi| unless s = 0 (no table offset and no
     // constant term, then r = p), so a fast two-sum is exact here.
@@ -919,6 +921,7 @@ unsafe fn atan2_fma_impl(y: f64, x: f64) -> f64 {
     // Check for exceptional cases, whether inputs are 0, inf, nan, or close to
     // overflow, or close to underflow.
     if max_exp > 0x7ffu64 - 128u64 || min_exp < 128u64 {
+        crate::common::cold_path();
         if x.is_nan() || y.is_nan() {
             return f64::NAN;
         }
@@ -938,7 +941,7 @@ unsafe fn atan2_fma_impl(y: f64, x: f64) -> f64 {
         };
 
         if (x_except != 1) || (y_except != 1) {
-            let r = EXCEPTS[y_except][x_except][x_sign];
+            let r = EXCEPTS.0[y_except][x_except][x_sign];
             return f64::mul_add(IS_NEG[y_sign], r.hi, IS_NEG[y_sign] * r.lo);
         }
         let scale_up = min_exp < 128u64;
@@ -966,11 +969,12 @@ unsafe fn atan2_fma_impl(y: f64, x: f64) -> f64 {
         max_exp = max_abs.wrapping_shr(52);
     }
     let final_sign = IS_NEG[((x_sign != y_sign) != recip) as usize];
-    let const_term = CONST_ADJ[x_sign][y_sign][recip as usize];
+    let const_term = CONST_ADJ.0[x_sign][y_sign][recip as usize];
     let exp_diff = max_exp - min_exp;
     // We have the following bound for normalized n and d:
     //   2^(-exp_diff - 1) < n/d < 2^(-exp_diff + 1).
     if exp_diff > 54 {
+        crate::common::cold_path();
         let mut q = num / den;
         if const_term.hi == 0. && q <= f64::MIN_POSITIVE {
             q = atan2_tiny_quotient(num, den, q);
@@ -1001,7 +1005,7 @@ unsafe fn atan2_fma_impl(y: f64, x: f64) -> f64 {
     let p = atan_eval_fma(q);
 
     // idx <= 64 as num <= den.
-    let vlo = DoubleDouble::from_bit_pair(ATAN_I[(idx as usize).min(64)]);
+    let vlo = DoubleDouble::from_bit_pair(ATAN_I.0[(idx as usize).min(64)]);
     // const_term + atan(k/64) does not depend on q, so it overlaps the division
     // and the polynomial. |s.hi| >= |p.hi| unless s = 0 (no table offset and no
     // constant term, then r = p), so a fast two-sum is exact here.

@@ -35,12 +35,12 @@ mod atanh;
 mod atanhf;
 mod cosh;
 mod coshf;
+mod hyp_core;
 mod sinh;
 mod sinhf;
 mod tanh;
 mod tanhf;
 
-use crate::double_double::DoubleDouble;
 use crate::dyadic_float::DyadicFloat128;
 use crate::exponents::{LN2_F128, dyadic_div_small, rational128_exp};
 use crate::logs::log_dyadic;
@@ -54,14 +54,8 @@ use crate::logs::log_dyadic;
 pub(crate) trait HypBackend {
     const HAS_FMA: bool;
     fn fma(&self, a: f64, b: f64, c: f64) -> f64;
-    fn dd_fma(&self, a: f64, b: f64, c: f64) -> f64;
     fn fmaf(&self, a: f32, b: f32, c: f32) -> f32;
     fn round_ties_even(&self, x: f64) -> f64;
-    fn exact_mult(&self, a: f64, b: f64) -> DoubleDouble;
-    fn quick_mult(&self, a: DoubleDouble, b: DoubleDouble) -> DoubleDouble;
-    fn quick_mult_f64(&self, a: DoubleDouble, b: f64) -> DoubleDouble;
-    fn mult(&self, a: DoubleDouble, b: DoubleDouble) -> DoubleDouble;
-    fn mult_f64(&self, a: DoubleDouble, b: f64) -> DoubleDouble;
 
     // Same evaluation order as `crate::polyeval::f_polyeval{4,6,10}`.
     #[inline(always)]
@@ -126,10 +120,6 @@ impl HypBackend for GenHypBackend {
         crate::common::f_fmla(a, b, c)
     }
     #[inline(always)]
-    fn dd_fma(&self, a: f64, b: f64, c: f64) -> f64 {
-        crate::common::dd_fmla(a, b, c)
-    }
-    #[inline(always)]
     fn fmaf(&self, a: f32, b: f32, c: f32) -> f32 {
         crate::common::f_fmlaf(a, b, c)
     }
@@ -137,26 +127,6 @@ impl HypBackend for GenHypBackend {
     fn round_ties_even(&self, x: f64) -> f64 {
         use crate::rounding::CpuRoundTiesEven;
         x.cpu_round_ties_even()
-    }
-    #[inline(always)]
-    fn exact_mult(&self, a: f64, b: f64) -> DoubleDouble {
-        DoubleDouble::from_exact_mult(a, b)
-    }
-    #[inline(always)]
-    fn quick_mult(&self, a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
-        DoubleDouble::quick_mult(a, b)
-    }
-    #[inline(always)]
-    fn quick_mult_f64(&self, a: DoubleDouble, b: f64) -> DoubleDouble {
-        DoubleDouble::quick_mult_f64(a, b)
-    }
-    #[inline(always)]
-    fn mult(&self, a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
-        DoubleDouble::mult(a, b)
-    }
-    #[inline(always)]
-    fn mult_f64(&self, a: DoubleDouble, b: f64) -> DoubleDouble {
-        DoubleDouble::mult_f64(a, b)
     }
 }
 
@@ -177,10 +147,6 @@ impl HypBackend for FmaHypBackend {
         f64::mul_add(a, b, c)
     }
     #[inline(always)]
-    fn dd_fma(&self, a: f64, b: f64, c: f64) -> f64 {
-        f64::mul_add(a, b, c)
-    }
-    #[inline(always)]
     fn fmaf(&self, a: f32, b: f32, c: f32) -> f32 {
         f32::mul_add(a, b, c)
     }
@@ -188,42 +154,14 @@ impl HypBackend for FmaHypBackend {
     fn round_ties_even(&self, x: f64) -> f64 {
         x.round_ties_even()
     }
-    #[inline(always)]
-    fn exact_mult(&self, a: f64, b: f64) -> DoubleDouble {
-        DoubleDouble::from_exact_mult_fma(a, b)
-    }
-    #[inline(always)]
-    fn quick_mult(&self, a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
-        DoubleDouble::quick_mult_fma(a, b)
-    }
-    #[inline(always)]
-    fn quick_mult_f64(&self, a: DoubleDouble, b: f64) -> DoubleDouble {
-        DoubleDouble::quick_mult_f64_fma(a, b)
-    }
-    // The fused branches of `DoubleDouble::mult` and `DoubleDouble::mult_f64`.
-    #[inline(always)]
-    fn mult(&self, a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
-        let DoubleDouble { hi: ch, lo: cl1 } = DoubleDouble::from_exact_mult_fma(a.hi, b.hi);
-        let tl0 = a.lo * b.lo;
-        let tl1 = f64::mul_add(a.hi, b.lo, tl0);
-        let cl2 = f64::mul_add(a.lo, b.hi, tl1);
-        let cl3 = cl1 + cl2;
-        DoubleDouble::from_exact_add(ch, cl3)
-    }
-    #[inline(always)]
-    fn mult_f64(&self, a: DoubleDouble, b: f64) -> DoubleDouble {
-        let DoubleDouble { hi: ch, lo: cl1 } = DoubleDouble::from_exact_mult_fma(a.hi, b);
-        let cl3 = f64::mul_add(a.lo, b, cl1);
-        DoubleDouble::from_exact_add(ch, cl3)
-    }
 }
 
 /// Hard-case evaluation of `(e^ax + s*e^-ax)/2`, `s = -1` for sinh (`ax >= 0.125`),
 /// `s = 1` for cosh (any finite `ax`), rounded once to nearest.
 ///
-/// `rational128_exp` is accurate to about 2^-119 (relative); for `ax >= 0.125` the
+/// `rational128_exp` is accurate to about 2^-122 (relative); for `ax >= 0.125` the
 /// subtraction for sinh loses less than 4 bits, so the result is accurate to about
-/// 2^-115, and the sum for cosh loses nothing. This replaces the CORE-MATH tables of exceptional cases: it is only reached
+/// 2^-118, and the sum for cosh loses nothing. This replaces the CORE-MATH tables of exceptional cases: it is only reached
 /// when the double-double accurate path cannot decide the rounding.
 #[cold]
 #[inline(never)]
@@ -240,7 +178,7 @@ pub(crate) fn sinh_cosh_dyadic(ax: f64, is_sinh: bool) -> f64 {
 /// For ax < 0.5, tanh(ax) = ax * S / C with S = sinh(ax)/ax and C = cosh(ax) from
 /// their Taylor series to degree 32 (remainder below 2^-149, both near 1, so nothing
 /// cancels and the result is within about 2^-124 even for tiny ax). Above,
-/// tanh(ax) = (1 - E)/(1 + E) with E = e^(-2ax) from `rational128_exp` (about 2^-119),
+/// tanh(ax) = (1 - E)/(1 + E) with E = e^(-2ax) from `rational128_exp` (about 2^-122),
 /// and 1 - E >= 0.63 loses less than a bit. Replaces the CORE-MATH table of
 /// exceptional cases.
 #[cold]
@@ -330,14 +268,6 @@ pub(crate) fn atanh_dyadic(ax: f64) -> f64 {
     let mut r = log_of_dyadic(q);
     r.exponent -= 1;
     r.fast_as_f64()
-}
-
-/// Decides whether the double-double `rh + rl` (normalized, `|rl| <= ulp(rh)/2`) is
-/// within about 8 ulp(rl) of a rounding boundary, the CORE-MATH test `ml <= 16`.
-#[inline(always)]
-pub(crate) fn dd_near_boundary(rl: f64) -> bool {
-    let ml = rl.to_bits().wrapping_add(8) & 0x000f_ffff_ffff_ffff;
-    ml <= 16
 }
 
 pub use acosh::f_acosh;

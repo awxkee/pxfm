@@ -35,6 +35,14 @@ use crate::polyeval::f_polyeval6;
 pub fn f_logisticf(x: f32) -> f32 {
     let x_u = x.to_bits();
     let x_abs = x_u & 0x7fff_ffffu32;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3cfbce9c01a4987c),
+        f64::from_bits(0xbf955555524c34a4),
+        f64::from_bits(0xbda6322b5fac64d4),
+        f64::from_bits(0x3f61104f3a0dedc3),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if x_abs >= 0x42b2_0000u32 || x_abs <= 0x3d00_0000u32 {
         // |x| >= 89 or |x| <= 2^-5
         let exp = ((x_u >> 23) & 0xFF) as i32;
@@ -111,10 +119,10 @@ pub fn f_logisticf(x: f32) -> f32 {
                 dx,
                 f64::from_bits(0x3fe0000000000000),
                 f64::from_bits(0x3fcffffffffffcf5),
-                f64::from_bits(0x3cfbce9c01a4987c),
-                f64::from_bits(0xbf955555524c34a4),
-                f64::from_bits(0xbda6322b5fac64d4),
-                f64::from_bits(0x3f61104f3a0dedc3),
+                opq_k[0],
+                opq_k[1],
+                opq_k[2],
+                opq_k[3],
             );
             return p as f32;
         }

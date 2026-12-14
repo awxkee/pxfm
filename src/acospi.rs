@@ -66,12 +66,15 @@ pub fn f_acospi(x: f64) -> f64 {
     let x_e = (x.to_bits() >> 52) & 0x7ff;
     const E_BIAS: u64 = (1u64 << (11 - 1u64)) - 1u64;
 
-    const PI_OVER_TWO: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3c91a62633145c07),
-        f64::from_bits(0x3ff921fb54442d18),
-    );
-
     let x_abs = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3ff921fb54442d18),
+        f64::from_bits(0x3c91a62633145c07),
+        f64::from_bits(0x400921fb54442d18),
+        f64::from_bits(0x3ca1a62633145c07),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 0.5.
     if x_e < E_BIAS - 1 {
@@ -91,10 +94,10 @@ pub fn f_acospi(x: f64) -> f64 {
         // acos(x) = pi/2 - asin(x)
         //         ~ pi/2 - x * p
         //         = pi/2 - x * (p.hi + p.lo)
-        let mut r_hi = f_fmla(-x, p.hi, PI_OVER_TWO.hi);
+        let mut r_hi = f_fmla(-x, p.hi, opq_k[0]);
         // Use Dekker's 2SUM algorithm to compute the lower part.
-        let mut r_lo = ((PI_OVER_TWO.hi - r_hi) - r0.hi) - r0.lo;
-        r_lo = f_fmla(-x, p.lo, r_lo + PI_OVER_TWO.lo);
+        let mut r_lo = ((opq_k[0] - r_hi) - r0.hi) - r0.lo;
+        r_lo = f_fmla(-x, p.lo, r_lo + opq_k[1]);
 
         let p = DoubleDouble::mult(DoubleDouble::new(r_lo, r_hi), INV_PI_DD);
         r_hi = p.hi;
@@ -158,11 +161,6 @@ pub fn f_acospi(x: f64) -> f64 {
     }
 
     // |x| >= 0.5
-
-    const PI: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3ca1a62633145c07),
-        f64::from_bits(0x400921fb54442d18),
-    );
 
     // |x| >= 1
     if x_e >= E_BIAS {
@@ -261,9 +259,9 @@ pub fn f_acospi(x: f64) -> f64 {
         r_hi = r0.hi;
         r_lo = r0.lo;
     } else {
-        let r = DoubleDouble::from_exact_add(PI.hi, -r0.hi);
+        let r = DoubleDouble::from_exact_add(opq_k[2], -r0.hi);
         r_hi = r.hi;
-        r_lo = (PI.lo - r0.lo) + r.lo;
+        r_lo = (opq_k[3] - r0.lo) + r.lo;
     }
 
     let p = DoubleDouble::mult(DoubleDouble::new(r_lo, r_hi), INV_PI_DD);

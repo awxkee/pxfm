@@ -34,6 +34,88 @@ use crate::polyeval::{
 
 #[inline]
 pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
+    static OPQ_K: crate::common::Opq<[f64; 77]> = crate::common::Opq([
+        f64::from_bits(0x3fec5bf891b4ef6b),
+        f64::from_bits(0x3fcdb29fb2fee5e4),
+        f64::from_bits(0x3fc053c2c0ab91c5),
+        f64::from_bits(0x3fb62847c47dda48),
+        f64::from_bits(0x3fb0a13189c6ef7a),
+        f64::from_bits(0x3fa329348a73d9d4),
+        f64::from_bits(0xbfd2cb089b644580),
+        f64::from_bits(0x3fed229149f732d6),
+        f64::from_bits(0xbff6a233d2028bff),
+        f64::from_bits(0x3ff268adbfbb6023),
+        f64::from_bits(0xbfddac401c7d70f4),
+        f64::from_bits(0x3fb3b1bd759d5046),
+        f64::from_bits(0xbf67aeb45bad547e),
+        f64::from_bits(0xbf01ccc7434d381b),
+        f64::from_bits(0x3fa1aac2ee4b1413),
+        f64::from_bits(0xbfd279342e281c99),
+        f64::from_bits(0x3feef89a353c6d1b),
+        f64::from_bits(0xbffa8f1b7cd6d0a7),
+        f64::from_bits(0x3ff89ce6289819a1),
+        f64::from_bits(0xbfe7db5282a4a2e1),
+        f64::from_bits(0x3fc543f9a928db4a),
+        f64::from_bits(0xbf888fd2990e88db),
+        f64::from_bits(0x3f116d07e62cbb74),
+        f64::from_bits(0xbf5c38d390052412),
+        f64::from_bits(0x3f92d6f96f84efe3),
+        f64::from_bits(0xbfbac9189cae446b),
+        f64::from_bits(0x3fd5dd124fb25677),
+        f64::from_bits(0xbfe49845d46b80ab),
+        f64::from_bits(0x3fe556c4913f60f8),
+        f64::from_bits(0xbfd59e527704e33b),
+        f64::from_bits(0x3fb07614a5e6c9f1),
+        f64::from_bits(0xbf60ce54a2d8a789),
+        f64::from_bits(0x3f09fbdd1c987d1e),
+        f64::from_bits(0xbf5602ad17d419f4),
+        f64::from_bits(0x3f8efe31ea5bc71d),
+        f64::from_bits(0xbfb77e5f1bd26730),
+        f64::from_bits(0x3fd4c3f03e4f5478),
+        f64::from_bits(0xbfe5aa87dfc5e757),
+        f64::from_bits(0x3fe9c6406f9abc0b),
+        f64::from_bits(0xbfdff2f008b4db05),
+        f64::from_bits(0x3fc1123be5319800),
+        f64::from_bits(0xbf83be49c2d5cb9e),
+        f64::from_bits(0x3ec70f1cbf8a758b),
+        f64::from_bits(0xbf1c9dff87b698d0),
+        f64::from_bits(0x3f5dfe7be00cc21c),
+        f64::from_bits(0xbf913fd09c5a3682),
+        f64::from_bits(0x3fb7ab0095693976),
+        f64::from_bits(0xbfd3b3ca6a3c9919),
+        f64::from_bits(0x3fe3533be6d1d8c8),
+        f64::from_bits(0xbfe48208ef308ac7),
+        f64::from_bits(0x3fd361a82dab69d1),
+        f64::from_bits(0xbfa2401965a98195),
+        f64::from_bits(0xbf54ba4d14ca54e3),
+        f64::from_bits(0x3ec0699f391e2327),
+        f64::from_bits(0xbf151ec184941078),
+        f64::from_bits(0x3f5717bb379a3c6e),
+        f64::from_bits(0xbf8beed3755c3484),
+        f64::from_bits(0x3fb46148b4a431ef),
+        f64::from_bits(0xbfd25690b7bc76fa),
+        f64::from_bits(0x3fe3f1b2f4ee0d9d),
+        f64::from_bits(0xbfe888a7a4511975),
+        f64::from_bits(0x3fdd84db18f2a240),
+        f64::from_bits(0xbfb844807521be56),
+        f64::from_bits(0x3ff00072876c578e),
+        f64::from_bits(0x40314e00c10282da),
+        f64::from_bits(0x404f4a1412af03f6),
+        f64::from_bits(0x404c895cc0d9b1b3),
+        f64::from_bits(0x404545794620bfaf),
+        f64::from_bits(0x403264d21ea21354),
+        f64::from_bits(0x3fc5a5141dd19237),
+        f64::from_bits(0xbf8c2e49707c21ec),
+        f64::from_bits(0x403151312c313d77),
+        f64::from_bits(0x405032345fa3d0cd),
+        f64::from_bits(0x4053e0a81d4c5f09),
+        f64::from_bits(0x4054fa20c5e0731c),
+        f64::from_bits(0x404620d7f94d4804),
+        f64::from_bits(0x4035d7400867b81f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
+
     if ax <= 0x3c1ba5e3u32 {
         // 0.0095
         // for small |x| using taylor series first 3 terms
@@ -52,12 +134,7 @@ pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
         // for i in range(1, len(ser), 2):
         //     k = ser[i]
         //     print("f64::from_bits(" + double_to_hex(RealField(100)(k)) + "),")
-        let p = f_polyeval3(
-            z2,
-            f64::from_bits(0x3fec5bf891b4ef6b),
-            f64::from_bits(0x3fcdb29fb2fee5e4),
-            f64::from_bits(0x3fc053c2c0ab91c5),
-        ) * z;
+        let p = f_polyeval3(z2, opq_k[0], opq_k[1], opq_k[2]) * z;
         return f32::copysign(p as f32, sign);
     } else if ax <= 0x3d75c28fu32 {
         // 0.06
@@ -77,14 +154,7 @@ pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
         // for i in range(1, len(ser), 2):
         //     k = ser[i]
         //     print("f64::from_bits(" + double_to_hex(RealField(100)(k)) + "),")
-        let p = f_polyeval5(
-            z2,
-            f64::from_bits(0x3fec5bf891b4ef6b),
-            f64::from_bits(0x3fcdb29fb2fee5e4),
-            f64::from_bits(0x3fc053c2c0ab91c5),
-            f64::from_bits(0x3fb62847c47dda48),
-            f64::from_bits(0x3fb0a13189c6ef7a),
-        ) * z;
+        let p = f_polyeval5(z2, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4]) * z;
         return f32::copysign(p as f32, sign);
     }
 
@@ -110,31 +180,16 @@ pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
         // coeffs=Table[SeriesCoefficient[num[x],{x,x0,k}],{k,0,8}];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_num = f_estrin_polyeval9(
-            r,
-            f64::from_bits(0x3fa329348a73d9d4),
-            f64::from_bits(0xbfd2cb089b644580),
-            f64::from_bits(0x3fed229149f732d6),
-            f64::from_bits(0xbff6a233d2028bff),
-            f64::from_bits(0x3ff268adbfbb6023),
-            f64::from_bits(0xbfddac401c7d70f4),
-            f64::from_bits(0x3fb3b1bd759d5046),
-            f64::from_bits(0xbf67aeb45bad547e),
-            f64::from_bits(0xbf01ccc7434d381b),
+            r, opq_k[5], opq_k[6], opq_k[7], opq_k[8], opq_k[9], opq_k[10], opq_k[11], opq_k[12],
+            opq_k[13],
         );
         // x0=SetPrecision[0.5625,75];
         // NumberForm[Series[den[x],{x,x0,50}], ExponentFunction->(Null&)]
         // coeffs=Table[SeriesCoefficient[den[x],{x,x0,k}],{k,0,7}];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_den = f_estrin_polyeval8(
-            r,
-            f64::from_bits(0x3fa1aac2ee4b1413),
-            f64::from_bits(0xbfd279342e281c99),
-            f64::from_bits(0x3feef89a353c6d1b),
-            f64::from_bits(0xbffa8f1b7cd6d0a7),
-            f64::from_bits(0x3ff89ce6289819a1),
-            f64::from_bits(0xbfe7db5282a4a2e1),
-            f64::from_bits(0x3fc543f9a928db4a),
-            f64::from_bits(0xbf888fd2990e88db),
+            r, opq_k[14], opq_k[15], opq_k[16], opq_k[17], opq_k[18], opq_k[19], opq_k[20],
+            opq_k[21],
         );
         let k = (p_num / p_den) * z;
         f32::copysign(k as f32, sign)
@@ -160,34 +215,16 @@ pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
         // coeffs=Table[SeriesCoefficient[num[x],{x,x0,k}],{k,0,9}];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_num = f_polyeval10(
-            r,
-            f64::from_bits(0x3f116d07e62cbb74),
-            f64::from_bits(0xbf5c38d390052412),
-            f64::from_bits(0x3f92d6f96f84efe3),
-            f64::from_bits(0xbfbac9189cae446b),
-            f64::from_bits(0x3fd5dd124fb25677),
-            f64::from_bits(0xbfe49845d46b80ab),
-            f64::from_bits(0x3fe556c4913f60f8),
-            f64::from_bits(0xbfd59e527704e33b),
-            f64::from_bits(0x3fb07614a5e6c9f1),
-            f64::from_bits(0xbf60ce54a2d8a789),
+            r, opq_k[22], opq_k[23], opq_k[24], opq_k[25], opq_k[26], opq_k[27], opq_k[28],
+            opq_k[29], opq_k[30], opq_k[31],
         );
         // x0=SetPrecision[0.84375,75];
         // NumberForm[Series[den[x],{x,x0,50}], ExponentFunction->(Null&)]
         // coeffs=Table[SeriesCoefficient[den[x],{x,x0,k}],{k,0,9}];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_den = f_polyeval10(
-            r,
-            f64::from_bits(0x3f09fbdd1c987d1e),
-            f64::from_bits(0xbf5602ad17d419f4),
-            f64::from_bits(0x3f8efe31ea5bc71d),
-            f64::from_bits(0xbfb77e5f1bd26730),
-            f64::from_bits(0x3fd4c3f03e4f5478),
-            f64::from_bits(0xbfe5aa87dfc5e757),
-            f64::from_bits(0x3fe9c6406f9abc0b),
-            f64::from_bits(0xbfdff2f008b4db05),
-            f64::from_bits(0x3fc1123be5319800),
-            f64::from_bits(0xbf83be49c2d5cb9e),
+            r, opq_k[32], opq_k[33], opq_k[34], opq_k[35], opq_k[36], opq_k[37], opq_k[38],
+            opq_k[39], opq_k[40], opq_k[41],
         );
         let k = (p_num / p_den) * z;
         f32::copysign(k as f32, sign)
@@ -211,35 +248,16 @@ pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
         // coeffs=Table[SeriesCoefficient[num[x],{x,x0,k}],{k,0,9}];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_num = f_polyeval11(
-            r,
-            f64::from_bits(0x3ec70f1cbf8a758b),
-            f64::from_bits(0xbf1c9dff87b698d0),
-            f64::from_bits(0x3f5dfe7be00cc21c),
-            f64::from_bits(0xbf913fd09c5a3682),
-            f64::from_bits(0x3fb7ab0095693976),
-            f64::from_bits(0xbfd3b3ca6a3c9919),
-            f64::from_bits(0x3fe3533be6d1d8c8),
-            f64::from_bits(0xbfe48208ef308ac7),
-            f64::from_bits(0x3fd361a82dab69d1),
-            f64::from_bits(0xbfa2401965a98195),
-            f64::from_bits(0xbf54ba4d14ca54e3),
+            r, opq_k[42], opq_k[43], opq_k[44], opq_k[45], opq_k[46], opq_k[47], opq_k[48],
+            opq_k[49], opq_k[50], opq_k[51], opq_k[52],
         );
         // x0=SetPrecision[0.87890625,75];
         // NumberForm[Series[den[x],{x,x0,50}], ExponentFunction->(Null&)]
         // coeffs=Table[SeriesCoefficient[den[x],{x,x0,k}],{k,0,9}];
         // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50}, ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
         let p_den = f_polyeval10(
-            r,
-            f64::from_bits(0x3ec0699f391e2327),
-            f64::from_bits(0xbf151ec184941078),
-            f64::from_bits(0x3f5717bb379a3c6e),
-            f64::from_bits(0xbf8beed3755c3484),
-            f64::from_bits(0x3fb46148b4a431ef),
-            f64::from_bits(0xbfd25690b7bc76fa),
-            f64::from_bits(0x3fe3f1b2f4ee0d9d),
-            f64::from_bits(0xbfe888a7a4511975),
-            f64::from_bits(0x3fdd84db18f2a240),
-            f64::from_bits(0xbfb844807521be56),
+            r, opq_k[53], opq_k[54], opq_k[55], opq_k[56], opq_k[57], opq_k[58], opq_k[59],
+            opq_k[60], opq_k[61], opq_k[62],
         );
         let f = z * (p_num / p_den);
         f32::copysign(f as f32, sign)
@@ -263,25 +281,18 @@ pub(crate) fn erfinv_core(z: f64, ax: u32, complement: f64, sign: f32) -> f32 {
         let zeta_sqrt = zeta.sqrt();
         let rcp_zeta = (1. / zeta) * zeta_sqrt;
         let p_num = f_estrin_polyeval8(
-            rcp_zeta,
-            f64::from_bits(0x3ff00072876c578e),
-            f64::from_bits(0x40314e00c10282da),
-            f64::from_bits(0x404f4a1412af03f6),
-            f64::from_bits(0x404c895cc0d9b1b3),
-            f64::from_bits(0x404545794620bfaf),
-            f64::from_bits(0x403264d21ea21354),
-            f64::from_bits(0x3fc5a5141dd19237),
-            f64::from_bits(0xbf8c2e49707c21ec),
+            rcp_zeta, opq_k[63], opq_k[64], opq_k[65], opq_k[66], opq_k[67], opq_k[68], opq_k[69],
+            opq_k[70],
         );
         let p_den = f_estrin_polyeval7(
             rcp_zeta,
             f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x403151312c313d77),
-            f64::from_bits(0x405032345fa3d0cd),
-            f64::from_bits(0x4053e0a81d4c5f09),
-            f64::from_bits(0x4054fa20c5e0731c),
-            f64::from_bits(0x404620d7f94d4804),
-            f64::from_bits(0x4035d7400867b81f),
+            opq_k[71],
+            opq_k[72],
+            opq_k[73],
+            opq_k[74],
+            opq_k[75],
+            opq_k[76],
         );
         let r = zeta_sqrt * (p_num / p_den);
         f32::copysign(r as f32, sign)

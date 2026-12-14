@@ -41,19 +41,22 @@ pub fn f_acos(x: f64) -> f64 {
     let x_e = (x.to_bits() >> 52) & 0x7ff;
     const E_BIAS: u64 = (1u64 << (11 - 1u64)) - 1u64;
 
-    const PI_OVER_TWO: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3c91a62633145c07),
-        f64::from_bits(0x3ff921fb54442d18),
-    );
-
     let x_abs = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x3ff921fb54442d18),
+        f64::from_bits(0x3c91a62633145c07),
+        f64::from_bits(0x400921fb54442d18),
+        f64::from_bits(0x3ca1a62633145c07),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 0.5.
     if x_e < E_BIAS - 1 {
         // |x| < 2^-55.
         if x_e < E_BIAS - 55 {
             // When |x| < 2^-55, acos(x) = pi/2
-            return (x_abs + f64::from_bits(0x35f0000000000000)) + PI_OVER_TWO.hi;
+            return (x_abs + f64::from_bits(0x35f0000000000000)) + opq_k[0];
         }
 
         let x_sq = DoubleDouble::from_exact_mult(x, x);
@@ -66,10 +69,10 @@ pub fn f_acos(x: f64) -> f64 {
         // acos(x) = pi/2 - asin(x)
         //         ~ pi/2 - x * p
         //         = pi/2 - x * (p.hi + p.lo)
-        let r_hi = f_fmla(-x, p.hi, PI_OVER_TWO.hi);
+        let r_hi = f_fmla(-x, p.hi, opq_k[0]);
         // Use Dekker's 2SUM algorithm to compute the lower part.
-        let mut r_lo = ((PI_OVER_TWO.hi - r_hi) - r0.hi) - r0.lo;
-        r_lo = f_fmla(-x, p.lo, r_lo + PI_OVER_TWO.lo);
+        let mut r_lo = ((opq_k[0] - r_hi) - r0.hi) - r0.lo;
+        r_lo = f_fmla(-x, p.lo, r_lo + opq_k[1]);
 
         let r_upper = r_hi + (r_lo + err);
         let r_lower = r_hi + (r_lo - err);
@@ -85,11 +88,6 @@ pub fn f_acos(x: f64) -> f64 {
 
     let x_sign = if x.is_sign_negative() { -1.0 } else { 1.0 };
 
-    const PI: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3ca1a62633145c07),
-        f64::from_bits(0x400921fb54442d18),
-    );
-
     // |x| >= 1
     if x_e >= E_BIAS {
         // x = +-1, asin(x) = +- pi/2
@@ -99,7 +97,7 @@ pub fn f_acos(x: f64) -> f64 {
             return if x == 1.0 {
                 0.0
             } else {
-                f_fmla(-x_sign, PI.hi, PI.lo)
+                f_fmla(-x_sign, opq_k[2], opq_k[3])
             };
         }
         // |x| > 1, return NaN.
@@ -188,8 +186,8 @@ pub fn f_acos(x: f64) -> f64 {
     let (r_hi, r_lo) = if x.is_sign_positive() {
         (r0.hi, r0.lo)
     } else {
-        let r = DoubleDouble::from_exact_add(PI.hi, -r0.hi);
-        (r.hi, (PI.lo - r0.lo) + r.lo)
+        let r = DoubleDouble::from_exact_add(opq_k[2], -r0.hi);
+        (r.hi, (opq_k[3] - r0.lo) + r.lo)
     };
 
     let r_upper = r_hi + (r_lo + err);

@@ -53,6 +53,18 @@ fn expm1f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
             }
         }
     }
+    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
+        f64::from_bits(0x3fc55555555557dd),
+        f64::from_bits(0x3fa55555555552fa),
+        f64::from_bits(0x3f8111110fcd58b7),
+        f64::from_bits(0x3f56c16c1717660b),
+        f64::from_bits(0x3f2a0241f0006d62),
+        f64::from_bits(0x3efa01e3f8d3c060),
+        f64::from_bits(0x3fc555566668e5e7),
+        f64::from_bits(0x3fa55555555ef243),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 2^-4
     if x_abs < 0x3d80_0000u32 {
@@ -98,16 +110,6 @@ fn expm1f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
             }
         }
 
-        const C: [u64; 7] = [
-            0x3fe0000000000000,
-            0x3fc55555555557dd,
-            0x3fa55555555552fa,
-            0x3f8111110fcd58b7,
-            0x3f56c16c1717660b,
-            0x3f2a0241f0006d62,
-            0x3efa01e3f8d3c060,
-        ];
-
         // 2^-25 <= |x| < 2^-4
         let xd = x as f64;
         let xsq = xd * xd;
@@ -117,14 +119,7 @@ fn expm1f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
 
         return backend.fma(
             backend.polyeval7(
-                xd,
-                f64::from_bits(C[0]),
-                f64::from_bits(C[1]),
-                f64::from_bits(C[2]),
-                f64::from_bits(C[3]),
-                f64::from_bits(C[4]),
-                f64::from_bits(C[5]),
-                f64::from_bits(C[6]),
+                xd, 0.5, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5],
             ),
             xsq,
             xd,
@@ -165,8 +160,8 @@ fn expm1f_gen<B: ExpfBackend>(x: f32, backend: B) -> f32 {
         1.,
         f64::from_bits(0x3feffffffffff777),
         f64::from_bits(0x3fe000000000071c),
-        f64::from_bits(0x3fc555566668e5e7),
-        f64::from_bits(0x3fa55555555ef243),
+        opq_k[6],
+        opq_k[7],
     );
     backend.fma(p * exp_hi, exp_mid, -1.) as f32
 }

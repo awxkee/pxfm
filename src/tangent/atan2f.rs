@@ -30,7 +30,7 @@ use crate::common::f_fmla;
 use crate::double_double::DoubleDouble;
 use crate::shared_eval::poly_dekker_generic;
 
-static ATAN2F_TABLE: [(u64, u64); 32] = [
+static ATAN2F_TABLE: crate::common::Al16<[(u64, u64); 32]> = crate::common::Al16([
     (0x3ff0000000000000, 0xba88c1dac5492248),
     (0xbfd5555555555555, 0xbc755553bf3a2abe),
     (0x3fc999999999999a, 0xbc699deed1ec9071),
@@ -63,7 +63,7 @@ static ATAN2F_TABLE: [(u64, u64); 32] = [
     (0xbef420c270719e32, 0x3b8efd595b27888b),
     (0x3ec3ba2d69b51677, 0xbb64fb06829cdfc7),
     (0xbe829b7e6f676385, 0xbb2a783b6de718fb),
-];
+]);
 
 const M: [f64; 2] = [0., 1.];
 const PI: f64 = f64::from_bits(0x400921fb54442d18);
@@ -122,7 +122,7 @@ fn atan2f_refine(ay: u32, ax: u32, y: f32, x: f32, zy: f64, zx: f64, gt: usize, 
         zl = f_fmla(zh, -zy, zx) / zy;
     }
     let z2 = DoubleDouble::quick_mult(DoubleDouble::new(zl, zh), DoubleDouble::new(zl, zh));
-    let mut p = poly_dekker_generic(z2, ATAN2F_TABLE);
+    let mut p = poly_dekker_generic(z2, ATAN2F_TABLE.0);
     zh *= SGN[gt];
     zl *= SGN[gt];
     p = DoubleDouble::quick_mult(DoubleDouble::new(zl, zh), p);
@@ -155,7 +155,16 @@ fn atan2f_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32 {
     let uy = ty;
     let ax = ux & 0x7fffffff;
     let ay = uy & 0x7fffffff;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0x4002d97c7f3321d2),
+        f64::from_bits(0x3fe921fb54442d18),
+        f64::from_bits(0x400921fb54442d18),
+        f64::from_bits(0x3ff921fb54442d18),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     if ay >= (0xff << 23) || ax >= (0xff << 23) {
+        crate::common::cold_path();
         // x or y is nan or inf
         /* we use x+y below so that the invalid exception is set
         for (x,y) = (qnan,snan) or (snan,qnan) */
@@ -169,23 +178,24 @@ fn atan2f_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32 {
         let xinf = ax == (0xff << 23);
         if yinf & xinf {
             return if (ux >> 31) != 0 {
-                (f64::from_bits(0x4002d97c7f3321d2) * SGN[(uy >> 31) as usize]) as f32 // +/-3pi/4
+                (opq_k[0] * SGN[(uy >> 31) as usize]) as f32 // +/-3pi/4
             } else {
-                (f64::from_bits(0x3fe921fb54442d18) * SGN[(uy >> 31) as usize]) as f32 // +/-pi/4
+                (opq_k[1] * SGN[(uy >> 31) as usize]) as f32 // +/-pi/4
             };
         }
         if xinf {
             return if (ux >> 31) != 0 {
-                (PI * SGN[(uy >> 31) as usize]) as f32
+                (opq_k[2] * SGN[(uy >> 31) as usize]) as f32
             } else {
                 (0.0 * SGN[(uy >> 31) as usize]) as f32
             };
         }
         if yinf {
-            return (PI2 * SGN[(uy >> 31) as usize]) as f32;
+            return (opq_k[3] * SGN[(uy >> 31) as usize]) as f32;
         }
     }
     if ay == 0 {
+        crate::common::cold_path();
         if ax == 0 {
             let i = (uy >> 31)
                 .wrapping_mul(4)
@@ -223,7 +233,7 @@ fn atan2f_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32 {
         which might give spurious underflow exceptions. */
 
         // Numerator and denominator coefficients, interleaved. On aarch64 they
-        // are read through black_box so that they are loaded from memory:
+        // are read through opaque_ref so that they are loaded from memory:
         // otherwise each one is built from four mov/movk and an fmov, ~20%
         // slower on Apple M. x86 already loads them from memory.
         static C: [u64; 14] = [
@@ -242,10 +252,7 @@ fn atan2f_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32 {
             0x3f1546bbf28667c5,
             0x3f4b3874b8798286,
         ];
-        #[cfg(target_arch = "aarch64")]
-        let c = std::hint::black_box(&C);
-        #[cfg(not(target_arch = "aarch64"))]
-        let c = &C;
+        let c = crate::common::opaque_ref(&C);
         let c = |i: usize| f64::from_bits(c[i]);
 
         let mut cn0 = fma(z2, c(2), c(0));
@@ -264,6 +271,7 @@ fn atan2f_gen_impl<Q: Fn(f64, f64, f64) -> f64>(y: f32, x: f32, fma: Q) -> f32 {
         cd0 = fma(z8, cd4, cd0);
         r = cn0 / cd0;
     } else {
+        crate::common::cold_path();
         r = 1.;
     }
     z *= SGN[gt];

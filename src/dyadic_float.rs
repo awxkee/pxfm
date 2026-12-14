@@ -287,54 +287,51 @@ impl DyadicFloat128 {
 
         let exp_diff = a.exponent.wrapping_sub(b.exponent);
 
-        // If exponent difference is too large, b is negligible
-        if exp_diff.abs() >= BITS as i16 {
-            return if a.sign == b.sign {
-                // Adding very small number to large: return a
-                return if a.exponent > b.exponent { a } else { b };
-            } else if a.exponent > b.exponent {
-                a
-            } else {
-                b
+        // If the exponent difference is too large, the smaller operand is negligible.
+        if exp_diff.unsigned_abs() >= BITS as u16 {
+            return if a.exponent > b.exponent { a } else { b };
+        }
+
+        // Align exponents; the shift is below 128 here.
+        if exp_diff > 0 {
+            b.exponent = a.exponent;
+            b.mantissa >>= exp_diff as u32;
+        } else if exp_diff < 0 {
+            a.exponent = b.exponent;
+            a.mantissa >>= exp_diff.unsigned_abs() as u32;
+        }
+
+        if a.sign == b.sign {
+            let (sum, carry) = a.mantissa.overflowing_add(b.mantissa);
+            if carry {
+                return DyadicFloat128 {
+                    sign: a.sign,
+                    exponent: a.exponent + 1,
+                    mantissa: (sum >> 1) | (1u128 << 127),
+                };
+            }
+            // Already normalized.
+            return DyadicFloat128 {
+                sign: a.sign,
+                exponent: a.exponent,
+                mantissa: sum,
             };
         }
 
-        // Align exponents
-        if a.exponent > b.exponent {
-            b.shift_right((a.exponent - b.exponent) as u32);
-        } else if b.exponent > a.exponent {
-            a.shift_right((b.exponent - a.exponent) as u32);
-        }
-
-        let mut result = DyadicFloat128::zero();
-
-        if a.sign == b.sign {
-            // Addition
-            result.sign = a.sign;
-            result.exponent = a.exponent;
-            result.mantissa = a.mantissa;
-            let (sum, is_overflow) = result.mantissa.overflowing_add(b.mantissa);
-            result.mantissa = sum;
-            if is_overflow {
-                // Mantissa addition overflow.
-                result.shift_right(1);
-                result.mantissa |= 1u128 << 127;
-            }
-            // Result is already normalized.
-            return result;
-        }
-
         // Subtraction
-        if a.mantissa >= b.mantissa {
-            result.sign = a.sign;
-            result.exponent = a.exponent;
-            result.mantissa = a.mantissa.wrapping_sub(b.mantissa);
+        let mut result = if a.mantissa >= b.mantissa {
+            DyadicFloat128 {
+                sign: a.sign,
+                exponent: a.exponent,
+                mantissa: a.mantissa - b.mantissa,
+            }
         } else {
-            result.sign = b.sign;
-            result.exponent = b.exponent;
-            result.mantissa = b.mantissa.wrapping_sub(a.mantissa);
-        }
-
+            DyadicFloat128 {
+                sign: b.sign,
+                exponent: b.exponent,
+                mantissa: b.mantissa - a.mantissa,
+            }
+        };
         result.normalize();
         result
     }
@@ -384,6 +381,18 @@ impl DyadicFloat128 {
         const EXP_BIAS: u64 = (1u64 << (11 - 1u64)) - 1u64;
 
         let mut exp_hi = self.exponent as i32 + ((BITS - 1) as i32 + EXP_BIAS as i32);
+
+        if ((exp_hi - 1) as u32) < 2 * EXP_BIAS as u32 {
+            // Normal result: round the top 53 bits to nearest, ties to even, in integer
+            // arithmetic. A carry out of the significand moves into the exponent field,
+            // and out of the largest exponent into infinity, as rounding should.
+            let m_hi = (self.mantissa >> (BITS - PRECISION)) as u64;
+            let round = (self.mantissa >> (BITS - PRECISION - 1)) as u64 & 1;
+            let sticky = (self.mantissa << (PRECISION + 1)) != 0;
+            let inc = round & (sticky as u64 | (m_hi & 1));
+            let bits = (((exp_hi - 1) as u64) << 52) + m_hi + inc;
+            return f64::from_bits(bits | ((self.sign.to_bit() as u64) << 63));
+        }
 
         if exp_hi > 2 * EXP_BIAS as i32 {
             // Results overflow.

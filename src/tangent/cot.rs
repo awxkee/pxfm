@@ -50,6 +50,14 @@ fn cot_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
 
     let y: DoubleDouble;
     let k;
+    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
+        f64::from_bits(0xbf96c16c16c21af6),
+        f64::from_bits(0xbfd5555555555555),
+        f64::from_bits(0xbf2bc4e9e1c7888b),
+        f64::from_bits(0xbf61566a8e2f2137),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     if x_e < E_BIAS + 16 {
         // |x| < 2^16
@@ -69,15 +77,9 @@ fn cot_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
             // f = (cos(x)/sin(x) - 1/x)/x;
             // Q = fpminimax(f, [|0,2,4,6|], [|D,D,D,D|], d, relative, floating);
             // The relative error of Q is 2^-54, the rounding of -1/3.
-            const C: [u64; 4] = [
-                0xbfd5555555555555,
-                0xbf96c16c16c21af6,
-                0xbf61566a8e2f2137,
-                0xbf2bc4e9e1c7888b,
-            ];
             let x2 = x * x;
-            let p01 = backend.fma(x2, f64::from_bits(C[1]), f64::from_bits(C[0]));
-            let p23 = backend.fma(x2, f64::from_bits(C[3]), f64::from_bits(C[2]));
+            let p01 = backend.fma(x2, opq_k[0], opq_k[1]);
+            let p23 = backend.fma(x2, opq_k[2], opq_k[3]);
             let g = backend.fma(x2 * x2, p23, p01);
             let r = if B::HAS_FMA {
                 let h = 1.0 / x;
@@ -122,7 +124,7 @@ fn cot_gen_impl<B: SinCosPiBackend>(x: f64, backend: B) -> f64 {
     let (tan_y, err) = tan_eval_b(y, &backend);
 
     // cot(a + b) = (1 - tan(a) tan(b)) / (tan(a) + tan(b))
-    let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128[(k & 255) as usize]);
+    let tan_k = DoubleDouble::from_bit_pair(TAN_K_PI_OVER_128.0[(k & 255) as usize]);
 
     // num = tan(y) + tan(k*pi/128): |tan(k*pi/128)| > |tan(y)| unless it is
     // zero, so the fast two-sum is exact.

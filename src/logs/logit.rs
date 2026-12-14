@@ -35,7 +35,8 @@ pub fn f_logit(x: f64) -> f64 {
     if ux >= 0x3ff0000000000000u64 || ux == 0 {
         // |x| == 0, |x| == inf, |x| == NaN, x < 0, x >= 1
         if ux.wrapping_shl(1) == 0 {
-            return 0.;
+            // logit(+-0) = log(0) = -inf
+            return f64::NEG_INFINITY;
         }
         if ux == 0x3ff0000000000000u64 {
             // x == 1
@@ -63,6 +64,8 @@ mod tests {
         assert_eq!(f_logit(0.21312), -1.3062203716758034);
         assert_eq!(f_logit(0.128765), -1.91192270767172);
         assert_eq!(f_logit(1.), f64::INFINITY);
+        assert_eq!(f_logit(0.), f64::NEG_INFINITY);
+        assert_eq!(f_logit(-0.), f64::NEG_INFINITY);
         assert!(f_logit(-0.00123).is_nan());
         assert!(f_logit(f64::NAN).is_nan());
     }

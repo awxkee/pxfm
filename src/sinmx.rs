@@ -80,12 +80,23 @@ pub fn f_sinmx(x: f64) -> f64 {
     let k;
 
     let mut argument_reduction = LargeArgumentReduction::default();
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0x3f81111111111111),
+        f64::from_bits(0xbfc5555555555555),
+        f64::from_bits(0xbf2a01a01a019d2f),
+        f64::from_bits(0x3ec71de3a5269512),
+        f64::from_bits(0xbe5ae642b76ba0f5),
+        f64::from_bits(0x3de6035da3c7eaed),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 2^32 (with FMA) or |x| < 2^23 (w/o FMA)
     if x_e < E_BIAS + 16 {
         if x_e < E_BIAS - 6 {
             // |x| < 2^-6
             if x_e < E_BIAS - 32 {
+                crate::common::cold_path();
                 // |x| < 2^-32
                 // Signed zeros.
                 if x == 0.0 {
@@ -94,11 +105,7 @@ pub fn f_sinmx(x: f64) -> f64 {
 
                 // For |x| < 2^-32, taylor series sin(x) - x ~ -x^3/6
                 let x2 = x * x;
-                let c = f_fmla(
-                    x2,
-                    f64::from_bits(0x3f81111111111111),
-                    f64::from_bits(0xbfc5555555555555),
-                ) * x2;
+                let c = f_fmla(x2, opq_k[0], opq_k[1]) * x2;
                 return c * x;
             }
 
@@ -107,14 +114,7 @@ pub fn f_sinmx(x: f64) -> f64 {
             // f_sinmx = (sin(x) - x)/x;
             // Q = fpminimax(f_sinmx, [|0, 2, 4, 6, 8, 10, 12|], [|127, 127, D...|], d);
             let x2 = DoubleDouble::from_exact_mult(x, x);
-            let p = f_estrin_polyeval5(
-                x2.hi,
-                f64::from_bits(0x3f81111111111111),
-                f64::from_bits(0xbf2a01a01a019d2f),
-                f64::from_bits(0x3ec71de3a5269512),
-                f64::from_bits(0xbe5ae642b76ba0f5),
-                f64::from_bits(0x3de6035da3c7eaed),
-            );
+            let p = f_estrin_polyeval5(x2.hi, opq_k[0], opq_k[2], opq_k[3], opq_k[4], opq_k[5]);
             let mut c = DoubleDouble::mul_f64_add(
                 x2,
                 p,
@@ -154,8 +154,8 @@ pub fn f_sinmx(x: f64) -> f64 {
     let r_sincos = sincos_eval(y);
 
     // cos(k * pi/128) = sin(k * pi/128 + pi/2) = sin((k + 64) * pi/128).
-    let sk = SIN_K_PI_OVER_128[(k & 255) as usize];
-    let ck = SIN_K_PI_OVER_128[((k.wrapping_add(64)) & 255) as usize];
+    let sk = SIN_K_PI_OVER_128.0[(k & 255) as usize];
+    let ck = SIN_K_PI_OVER_128.0[((k.wrapping_add(64)) & 255) as usize];
 
     let sin_k = DoubleDouble::from_bit_pair(sk);
     let cos_k = DoubleDouble::from_bit_pair(ck);

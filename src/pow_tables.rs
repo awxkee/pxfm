@@ -211,7 +211,7 @@ pub(crate) static POW_INVERSE: [u64; 182] = [
     0x3fe6a00000000000,
 ];
 
-pub(crate) static POW_LOG_INV: [(u64, u64); 182] = [
+pub(crate) static POW_LOG_INV: crate::common::Al16<[(u64, u64); 182]> = crate::common::Al16([
     (0xbd2e9e439f105039, 0xbfd5ff3070a79000),
     (0x3cde63af2df7ba69, 0xbfd5a42ab0f4d000),
     (0xbd23167e63081cf7, 0xbfd548a2c3add000),
@@ -394,7 +394,7 @@ pub(crate) static POW_LOG_INV: [(u64, u64); 182] = [
     (0xbd0a0b2a08a465dc, 0x3fd5d5bddf596000),
     (0x3d1ebe9176df3f65, 0x3fd602d08af09000),
     (0xbd2db623e731ae00, 0x3fd630030b3ab000),
-];
+]);
 
 // Store only the normalized mantissas. For both tables, 0 <= t <= 63/64
 // and convexity gives 1 <= 2^t <= 1 + t <= 127/64. Rounding to 128 bits

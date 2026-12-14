@@ -148,6 +148,14 @@ impl DoubleDouble {
         DoubleDouble::new(l, s)
     }
 
+    /// a + b with a fast two-sum of the high parts (valid for |a.hi| >= |b.hi| or
+    /// a.hi = 0) and the low parts added to its error, without renormalization.
+    #[inline]
+    pub(crate) fn fast_dd_add(a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
+        let s = DoubleDouble::from_exact_add(a.hi, b.hi);
+        DoubleDouble::new((a.lo + b.lo) + s.lo, s.hi)
+    }
+
     #[inline]
     pub(crate) fn quick_dd_add(a: DoubleDouble, b: DoubleDouble) -> DoubleDouble {
         let DoubleDouble { hi: sh, lo: sl } = DoubleDouble::from_full_exact_add(a.hi, b.hi);
@@ -187,7 +195,27 @@ impl DoubleDouble {
         DoubleDouble::new(l, s)
     }
 
-    /// DoubleDouble-style square root for a double-double number
+    /// Square root of a double-double, as a double-double: one Newton step from the
+    /// correctly rounded square root of its head.
+    ///
+    /// For A = hi + lo > 0 with |lo| <= u*|hi| (u = 2^-53), and 2^-968 <= A < 2^1023 (so that
+    /// x^2 and its error term neither underflow nor overflow), the result is within
+    /// 6.2*u^2*sqrt(A) < 2^-103*sqrt(A) of sqrt(A). A = 0 gives NaN.
+    ///
+    /// Derivation:
+    /// - x = RN(sqrt(RN(A))) = sqrt(A)*(1 + d) with |d| <= u/2 + u + O(u^2) < 1.5u.
+    /// - The residual R = A - x^2 = (hi - x2.hi) + lo - x2.lo, where x^2 = x2.hi + x2.lo
+    ///   exactly. |R| = A*|1 - (1 + d)^2| < 3u*A.
+    /// - hi - x2.hi is exact (Sterbenz: both are within a factor 1 + 4u of A). The two
+    ///   other additions each round a sum of at most about 4u*A, so r = R + e with
+    ///   |e| < 7u^2*A.
+    /// - Newton: sqrt(A) = x*sqrt(1 + R/x^2) = x + c - c^2/(2x) + ..., with c = R/(2x),
+    ///   |c| < 1.5u*x. The truncation is below 1.125u^2*x.
+    /// - dx = RN(r/(2x)) (2x is exact) = c + e/(2x) + c*u', with error below
+    ///   3.5u^2*x + 1.5u^2*x.
+    /// - hi + lo = x + dx exactly (Fast2Sum, |dx| < |x|).
+    ///
+    /// In total (3.5 + 1.5 + 1.125)u^2*x < 6.2u^2*sqrt(A), plus terms of order u^3.
     #[inline]
     pub(crate) fn fast_sqrt(self) -> DoubleDouble {
         let a = self.hi + self.lo;
@@ -195,11 +223,12 @@ impl DoubleDouble {
 
         let x2 = DoubleDouble::from_exact_mult(x, x);
 
-        // Residual = self - x²
+        // Residual = self - x², with self.hi - x2.hi exact
         let mut r = self.hi - x2.hi;
         r += self.lo;
         r -= x2.lo;
 
+        // Newton correction (A - x²)/(2x)
         let dx = r / (2.0 * x);
         let hi = x + dx;
         let lo = (x - hi) + dx;
@@ -646,11 +675,6 @@ impl DoubleDouble {
     //     Dekker::from_exact_add(r.hi, r.lo + self.lo)
     // }
 
-    // #[inline]
-    // pub(crate) fn to_triple(self) -> TripleDouble {
-    //     TripleDouble::new(0., self.lo, self.hi)
-    // }
-
     /// Computes `a * b + c`
     /// `b` is an `f64`, `a` and `c` are `DoubleDouble`.
     ///
@@ -853,19 +877,6 @@ impl DoubleDouble {
             c,
             |_, top| top,
             |p, ci| DoubleDouble::quick_mul_add_fma(x, p, ci),
-        )
-    }
-
-    /// As [DoubleDouble::horner_pairs] with [DoubleDouble::quick_mul_add]`(p, x, c[i])`.
-    #[inline(never)]
-    pub(crate) fn horner_pairs_quick_px<const K: usize>(
-        x: DoubleDouble,
-        c: [&[(u64, u64)]; K],
-    ) -> [DoubleDouble; K] {
-        DoubleDouble::horner_core(
-            c,
-            |_, top| top,
-            |p, ci| DoubleDouble::quick_mul_add(p, x, ci),
         )
     }
 

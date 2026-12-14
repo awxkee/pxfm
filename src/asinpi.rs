@@ -42,6 +42,16 @@ pub fn f_asinpi(x: f64) -> f64 {
     const E_BIAS: u64 = (1u64 << (11 - 1u64)) - 1u64;
 
     let x_abs = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0x3c7b824198b94a89),
+        f64::from_bits(0x3fd45f306dc9c883),
+        f64::from_bits(0x3fab2995e7b7b606),
+        f64::from_bits(0xbc76b01ec5417057),
+        f64::from_bits(0x3ff921fb54442d18),
+        f64::from_bits(0x3c91a62633145c07),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 0.5.
     if x_e < E_BIAS - 1 {
@@ -61,7 +71,7 @@ pub fn f_asinpi(x: f64) -> f64 {
             if x_e < E_BIAS - 56 {
                 if (x_abs.to_bits().wrapping_shl(12)) == 0x59af9a1194efe000u64 {
                     let e = (x.to_bits() >> 52) & 0x7ff;
-                    let h = f64::from_bits(0x3c7b824198b94a89);
+                    let h = opq_k[0];
                     let l = f64::from_bits(0x391fffffffffffff);
                     let mut t = (if x > 0. { 1.0f64 } else { -1.0f64 }).to_bits();
                     t = t.wrapping_sub(0x3c9u64.wrapping_sub(e).wrapping_shl(52));
@@ -80,11 +90,8 @@ pub fn f_asinpi(x: f64) -> f64 {
             /* We use the Sollya polynomial 0x1.45f306dc9c882a53f84eafa3ea4p-2 * x
             + 0x1.b2995e7b7b606p-5 * x^3, with relative error bounded by 2^-106.965
             on [2^-53, 2^-26] */
-            const C1H: f64 = f64::from_bits(0x3fd45f306dc9c883);
-            const C1L: f64 = f64::from_bits(0xbc76b01ec5417057);
-            const C3: f64 = f64::from_bits(0x3fab2995e7b7b606);
-            let h = C1H;
-            let l = dd_fmla(C3, x * x, C1L);
+            let h = opq_k[1];
+            let l = dd_fmla(opq_k[2], x * x, opq_k[3]);
             /* multiply h+l by x */
             let hh = h * x;
             let mut ll = dd_fmla(h, x, -hh);
@@ -161,11 +168,6 @@ pub fn f_asinpi(x: f64) -> f64 {
         return r.fast_as_f64();
     }
 
-    const PI_OVER_TWO: DoubleDouble = DoubleDouble::new(
-        f64::from_bits(0x3c91a62633145c07),
-        f64::from_bits(0x3ff921fb54442d18),
-    );
-
     let x_sign = if x.is_sign_negative() { -1.0 } else { 1.0 };
 
     // |x| >= 1
@@ -232,9 +234,9 @@ pub fn f_asinpi(x: f64) -> f64 {
     // Perform computations in double-double arithmetic:
     //   asin(x) = pi/2 - (v_hi + v_lo) * (ASIN_COEFFS[idx][0] + p)
     let r0 = DoubleDouble::quick_mult(DoubleDouble::new(vl, vh), p);
-    let mut r = DoubleDouble::from_exact_add(PI_OVER_TWO.hi, -r0.hi);
+    let mut r = DoubleDouble::from_exact_add(opq_k[4], -r0.hi);
 
-    let mut r_lo = PI_OVER_TWO.lo - r0.lo + r.lo;
+    let mut r_lo = opq_k[5] - r0.lo + r.lo;
 
     let p = DoubleDouble::mult(DoubleDouble::new(r_lo, r.hi), INV_PI_DD);
     r_lo = p.lo;

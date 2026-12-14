@@ -39,18 +39,8 @@ pub(crate) const fn get_exponent_f32(x: f32) -> i32 {
 // }
 
 #[inline]
-pub(crate) const fn mantissa_f64(x: f64) -> u64 {
-    x.to_bits() & ((1u64 << 52) - 1)
-}
-
-#[inline]
 pub(crate) const fn get_exponent_f64(x: f64) -> i64 {
     ((x.to_bits() as i64 & EXP_MASK as i64) >> 52).wrapping_sub(1023)
-}
-
-#[inline]
-pub(crate) const fn biased_exponent_f64(x: f64) -> i64 {
-    (x.to_bits() as i64 & EXP_MASK as i64) >> 52
 }
 
 #[inline]
@@ -68,11 +58,4 @@ pub(crate) const EXP_MASK: u64 = mask_trailing_ones(11) << 52;
 pub(crate) fn set_exponent_f64(x: u64, new_exp: u64) -> u64 {
     let encoded_mask = new_exp.wrapping_shl(52) & EXP_MASK;
     x ^ ((x ^ encoded_mask) & EXP_MASK)
-}
-
-#[inline]
-pub(crate) const fn min_normal_f32(sign: bool) -> f32 {
-    let sign_bit = if sign { 1u32 << 31 } else { 0 };
-    let exponent = 1u32 << 23;
-    f32::from_bits(sign_bit | exponent)
 }

@@ -85,6 +85,13 @@ pub fn f_cosm1(x: f64) -> f64 {
     let k;
 
     let mut argument_reduction = LargeArgumentReduction::default();
+    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
+        f64::from_bits(0x3fa5555555555555),
+        f64::from_bits(0xbf56c16c16b9c2b7),
+        f64::from_bits(0x3efa014d03f38855),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
 
     // |x| < 2^32 (with FMA) or |x| < 2^23 (w/o FMA)
     if x_e < E_BIAS + 16 {
@@ -92,6 +99,7 @@ pub fn f_cosm1(x: f64) -> f64 {
         if x_e < E_BIAS - 7 {
             // |x| < 2^-26
             if x_e < E_BIAS - 27 {
+                crate::common::cold_path();
                 // Signed zeros.
                 if x == 0.0 {
                     return 0.0;
@@ -114,9 +122,9 @@ pub fn f_cosm1(x: f64) -> f64 {
             let p = f_polyeval4(
                 x2.hi,
                 f64::from_bits(0xbfe0000000000000),
-                f64::from_bits(0x3fa5555555555555),
-                f64::from_bits(0xbf56c16c16b9c2b7),
-                f64::from_bits(0x3efa014d03f38855),
+                opq_k[0],
+                opq_k[1],
+                opq_k[2],
             );
 
             let r = DoubleDouble::quick_mult_f64(x2, p);
@@ -155,8 +163,8 @@ pub fn f_cosm1(x: f64) -> f64 {
     let r_sincos = sincos_eval(y);
 
     // cos(k * pi/128) = sin(k * pi/128 + pi/2) = sin((k + 64) * pi/128).
-    let sk = SIN_K_PI_OVER_128[(k & 255) as usize];
-    let ck = SIN_K_PI_OVER_128[((k.wrapping_add(64)) & 255) as usize];
+    let sk = SIN_K_PI_OVER_128.0[(k & 255) as usize];
+    let ck = SIN_K_PI_OVER_128.0[((k.wrapping_add(64)) & 255) as usize];
 
     let sin_k = DoubleDouble::from_bit_pair(sk);
     let cos_k = DoubleDouble::from_bit_pair(ck);

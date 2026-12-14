@@ -52,7 +52,7 @@ use crate::pow_tables::POW_INVERSE;
 //
 // for r in real_array:
 //     print_double_double("", -RealField(180)(r).log())
-pub(crate) static FAST_LOG_DD_INV: [(u64, u64); 182] = [
+pub(crate) static FAST_LOG_DD_INV: crate::common::Al16<[(u64, u64); 182]> = crate::common::Al16([
     (0x3c6bc60efafc6f6e, 0xbfd5ff3070a793d4),
     (0x3c78ebcb7dee9a3d, 0xbfd5a42ab0f4cfe2),
     (0x3c6819cf7e308ddb, 0xbfd548a2c3add263),
@@ -235,7 +235,7 @@ pub(crate) static FAST_LOG_DD_INV: [(u64, u64); 182] = [
     (0xbc76541148cbb8a2, 0x3fd5d5bddf595f30),
     (0xbc56e8920c09b73f, 0x3fd602d08af091ec),
     (0x3c6dc18ce51fff99, 0x3fd630030b3aac49),
-];
+]);
 
 #[inline]
 pub(crate) fn fast_log_dd(ddx: DoubleDouble) -> DoubleDouble {
@@ -287,7 +287,7 @@ pub(crate) fn fast_log_dd(ddx: DoubleDouble) -> DoubleDouble {
     and log(x) = E * log(2) + log(t) */
 
     let r = f64::from_bits(POW_INVERSE[(i - 181) as usize]);
-    let log_r = DoubleDouble::from_bit_pair(FAST_LOG_DD_INV[(i - 181) as usize]);
+    let log_r = DoubleDouble::from_bit_pair(FAST_LOG_DD_INV.0[(i - 181) as usize]);
 
     let z = dd_fmla(r, t, -1.0);
 
@@ -350,7 +350,7 @@ pub(crate) fn fast_log_d_to_dd(ddx: f64) -> DoubleDouble {
     and log(x) = E * log(2) + log(t) */
 
     let r = f64::from_bits(POW_INVERSE[(i - 181) as usize]);
-    let log_r = DoubleDouble::from_bit_pair(FAST_LOG_DD_INV[(i - 181) as usize]);
+    let log_r = DoubleDouble::from_bit_pair(FAST_LOG_DD_INV.0[(i - 181) as usize]);
 
     let z = dd_fmla(r, t, -1.0);
 

@@ -33,7 +33,7 @@ use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 /// rows 0..49: c = 1 + i/16, rows 49..65: c = 4 + i/4, rows 65..81: c = 8 + i/2,
 /// rows 81..98: c = 16 + i
 /// layout: [c0.hi, c0.lo, c1.hi, c1.lo, c2.hi, c2.lo, c3, ..., c11]
-pub(crate) static DIGAMMA_POLY: [[u64; 15]; 98] = [
+pub(crate) static DIGAMMA_POLY: crate::common::Al16<[[u64; 15]; 98]> = crate::common::Al16([
     [
         0xbfe2788cfc6fb619,
         0x3c56cb90701fbfab,
@@ -1700,11 +1700,11 @@ pub(crate) static DIGAMMA_POLY: [[u64; 15]; 98] = [
         0xbc9dd885493d3dfa,
         0x3c4b89c0d668306c,
     ],
-];
+]);
 
 /// pi*cot(pi*(c + t)) - 1/(c + t) = c0 + t * (c1 + ... ), c = i/32, |t| <= 1/64
 /// layout: [c0.hi, c0.lo, c1.hi, c1.lo, c2.hi, c2.lo, c3, ..., c11]
-pub(crate) static DIGAMMA_COT: [[u64; 15]; 17] = [
+pub(crate) static DIGAMMA_COT: crate::common::Al16<[[u64; 15]; 17]> = crate::common::Al16([
     [
         0x0000000000000000,
         0x0000000000000000,
@@ -1994,7 +1994,7 @@ pub(crate) static DIGAMMA_COT: [[u64; 15]; 17] = [
         0xc0a00b04d1b88c6a,
         0xc0b00b08c67ad967,
     ],
-];
+]);
 
 /// Positive zero of digamma as triple-double: hi, mid, lo
 pub(crate) static DIGAMMA_ROOT: [u64; 3] =

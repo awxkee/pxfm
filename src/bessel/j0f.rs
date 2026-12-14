@@ -134,29 +134,28 @@ print_expansion_at_0_f()
 **/
 #[inline]
 fn j0f_maclaurin_series(x: f32) -> f32 {
-    pub(crate) const C: [u64; 9] = [
-        0x3ff0000000000000,
-        0xbfd0000000000000,
-        0x3f90000000000000,
-        0xbf3c71c71c71c71c,
-        0x3edc71c71c71c71c,
-        0xbe723456789abcdf,
-        0x3e002e85c0898b71,
-        0xbd8522a43f65486a,
-        0x3d0522a43f65486a,
-    ];
     let dx = x as f64;
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0xbf3c71c71c71c71c),
+        f64::from_bits(0x3edc71c71c71c71c),
+        f64::from_bits(0xbe723456789abcdf),
+        f64::from_bits(0x3e002e85c0898b71),
+        f64::from_bits(0xbd8522a43f65486a),
+        f64::from_bits(0x3d0522a43f65486a),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     f_polyeval9(
         dx * dx,
-        f64::from_bits(C[0]),
-        f64::from_bits(C[1]),
-        f64::from_bits(C[2]),
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
+        1.0,
+        -0.25,
+        f64::from_bits(0x3f90000000000000),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
     ) as f32
 }
 
@@ -172,7 +171,7 @@ fn small_argument_path(x: f32) -> f32 {
     const INV_STEP: f64 = 0.6299043751549631;
 
     let fx = x_abs * INV_STEP;
-    const J0_ZEROS_COUNT: f64 = (J0_ZEROS.len() - 1) as f64;
+    const J0_ZEROS_COUNT: f64 = (J0_ZEROS.0.len() - 1) as f64;
     let idx0 = unsafe { fx.min(J0_ZEROS_COUNT).to_int_unchecked::<usize>() };
     let idx1 = unsafe {
         fx.cpu_ceil()
@@ -180,8 +179,8 @@ fn small_argument_path(x: f32) -> f32 {
             .to_int_unchecked::<usize>()
     };
 
-    let found_zero0 = DoubleDouble::from_bit_pair(J0_ZEROS[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(J0_ZEROS[idx1]);
+    let found_zero0 = DoubleDouble::from_bit_pair(J0_ZEROS.0[idx0]);
+    let found_zero1 = DoubleDouble::from_bit_pair(J0_ZEROS.0[idx1]);
 
     let dist0 = (found_zero0.hi - x_abs).abs();
     let dist1 = (found_zero1.hi - x_abs).abs();
@@ -201,7 +200,7 @@ fn small_argument_path(x: f32) -> f32 {
         return f64::from_bits(J0_ZEROS_VALUE[idx]) as f32;
     }
 
-    let c = &J0F_COEFFS[idx - 1];
+    let c = &J0F_COEFFS.0[idx - 1];
 
     let r = (x_abs - found_zero.hi) - found_zero.lo;
 
@@ -297,36 +296,26 @@ print(alpha_series)
 **/
 #[inline]
 pub(crate) fn j0f_asympt_alpha(x: f64) -> f64 {
-    const C: [u64; 12] = [
-        0x3fc0000000000000,
-        0xbfb0aaaaaaaaaaab,
-        0x3fcad33333333333,
-        0xbffa358492492492,
-        0x403779a1f8e38e39,
-        0xc080bd1fc8b1745d,
-        0x40d16b51e66c789e,
-        0xc128ecc3af33ab37,
-        0x418779dae2b8512f,
-        0xc1ec296336955c7f,
-        0x4254f5ee683b6432,
-        0xc2c2f51eced6693f,
-    ];
     let recip = 1. / x;
     let x2 = recip * recip;
+    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
+        f64::from_bits(0xbfb0aaaaaaaaaaab),
+        f64::from_bits(0x3fcad33333333333),
+        f64::from_bits(0xbffa358492492492),
+        f64::from_bits(0x403779a1f8e38e39),
+        f64::from_bits(0xc080bd1fc8b1745d),
+        f64::from_bits(0x40d16b51e66c789e),
+        f64::from_bits(0xc128ecc3af33ab37),
+        f64::from_bits(0x418779dae2b8512f),
+        f64::from_bits(0xc1ec296336955c7f),
+        f64::from_bits(0x4254f5ee683b6432),
+        f64::from_bits(0xc2c2f51eced6693f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     let p = f_polyeval12(
-        x2,
-        f64::from_bits(C[0]),
-        f64::from_bits(C[1]),
-        f64::from_bits(C[2]),
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
-        f64::from_bits(C[10]),
-        f64::from_bits(C[11]),
+        x2, 0.125, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
+        opq_k[8], opq_k[9], opq_k[10],
     );
     p * recip
 }
@@ -376,32 +365,30 @@ print(b_series)
 **/
 #[inline]
 pub(crate) fn j0f_asympt_beta(x: f64) -> f64 {
-    const C: [u64; 10] = [
-        0x3ff0000000000000,
-        0xbfb0000000000000,
-        0x3fba800000000000,
-        0xbfe15f0000000000,
-        0x4017651180000000,
-        0xc05ab8c13b800000,
-        0x40a730492f262000,
-        0xc0fc73a7acd696f0,
-        0x41577458dd9fce68,
-        0xc1b903ab9b27e18f,
-    ];
     let recip = 1. / x;
     let x2 = recip * recip;
+    static OPQ_K: crate::common::Opq<[f64; 6]> = crate::common::Opq([
+        f64::from_bits(0x4017651180000000),
+        f64::from_bits(0xc05ab8c13b800000),
+        f64::from_bits(0x40a730492f262000),
+        f64::from_bits(0xc0fc73a7acd696f0),
+        f64::from_bits(0x41577458dd9fce68),
+        f64::from_bits(0xc1b903ab9b27e18f),
+    ]);
+    #[allow(unused_variables)]
+    let opq_k = crate::common::opaque_consts(&OPQ_K);
     f_polyeval10(
         x2,
-        f64::from_bits(C[0]),
-        f64::from_bits(C[1]),
-        f64::from_bits(C[2]),
-        f64::from_bits(C[3]),
-        f64::from_bits(C[4]),
-        f64::from_bits(C[5]),
-        f64::from_bits(C[6]),
-        f64::from_bits(C[7]),
-        f64::from_bits(C[8]),
-        f64::from_bits(C[9]),
+        1.0,
+        f64::from_bits(0xbfb0000000000000),
+        f64::from_bits(0x3fba800000000000),
+        f64::from_bits(0xbfe15f0000000000),
+        opq_k[0],
+        opq_k[1],
+        opq_k[2],
+        opq_k[3],
+        opq_k[4],
+        opq_k[5],
     )
 }
 
