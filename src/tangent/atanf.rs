@@ -26,222 +26,267 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, f_fmlaf};
 
+//! Binary32 atan and atanpi share a rational approximation. The numerator
+//! has one degree less than the denominator, so reversing both polynomials
+//! computes the reciprocal case with precisely the same arithmetic.
+
+use crate::common::f_fmla;
+use core::f64::consts::{FRAC_1_PI, FRAC_PI_2};
+
+struct Coeffs {
+    n: [f64; 6],
+    d: [f64; 7],
+}
+
+// Interpolate g(z) = atan(sqrt(z))/sqrt(z) in 300-bit arithmetic.
+// For j = 0..=11, use t = (1 + cos((j + 1/2) pi / 12))/2 and
+// z = t / (1 + 3/8 (1 - t)). The change of variable places more nodes
+// near zero. Solve N(z) = g(z) D(z) at these nodes with D(0) = 1.
+// Round to binary64, setting N(0) to exactly 1 (one step up).
+const DIRECT: Coeffs = Coeffs {
+    n: [
+        1.0,
+        f64::from_bits(0x4002334e9f71ce66),
+        f64::from_bits(0x3ffd1014d77662e6),
+        f64::from_bits(0x3fe35be57f4600cb),
+        f64::from_bits(0x3fb3b8cd6f34e37f),
+        f64::from_bits(0x3f6489df292e100b),
+    ],
+    d: [
+        1.0,
+        f64::from_bits(0x4004ddf94a1c7882),
+        f64::from_bits(0x4003e319402b3980),
+        f64::from_bits(0x3ff0e05e09b21f91),
+        f64::from_bits(0x3fc8b333be53a7b6),
+        f64::from_bits(0x3f88c29f2e18e39b),
+        f64::from_bits(0x3f1d524179a7f246),
+    ],
+};
+const REVERSED: Coeffs = {
+    let [a, b, c, d, e, f] = DIRECT.n;
+    let [g, h, i, j, k, l, m] = DIRECT.d;
+    Coeffs {
+        n: [f, e, d, c, b, a],
+        d: [m, l, k, j, i, h, g],
+    }
+};
+
+// Use one step below the nearest binary64 1/pi in the rational path.
+// Together with N(0) this resolves the closest rounding midpoints without
+// exceptions. Recheck all binary32 inputs, fused and unfused, if changing
+// the coefficients, evaluation order or placement of the scale factor.
+const SCALE: f64 = f64::from_bits(0x3fd45f306dc9c882);
+
+// N(z) and D(z) for z = x^2.
 #[inline(always)]
-fn atanf_gen_impl<Q: Fn(f64, f64, f64) -> f64>(x: f32, fma: Q) -> f32 {
-    let t = x.to_bits();
-    let e = (t >> 23) & 0xff;
-    let gt = e >= 127;
-    let ta = t & 0x7fffffff;
-    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
-        f64::from_bits(0x3ff921fb54442d18),
-        f64::from_bits(0x3fd5555560000000),
-        f64::from_bits(0x3f80fdaa22168c23),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    if ta >= 0x4c700518u32 {
-        // |x| >= 6.29198e+07
-        if ta > 0x7f800000u32 {
-            return x + x;
-        } // nan
-        return f32::copysign(opq_k[0] as f32, x); // inf or |x| >= 6.29198e+07
-    }
-    if e < 127 - 13 {
-        // |x| < 2^-13
-        if e < 127 - 25 {
-            // |x| < 2^-25
-            if t << 1 == 0 {
-                return x;
-            }
-            let res = f_fmlaf(-x, x.abs(), x);
-            return res;
-        }
-        return f_fmlaf(-opq_k[1] as f32 * x, x * x, x);
-    }
-    /* now |x| >= 0.00012207 */
-    let z = x as f64;
+fn ratio(z: f64, k: &Coeffs, fma: impl Fn(f64, f64, f64) -> f64) -> (f64, f64) {
     let z2 = z * z;
     let z4 = z2 * z2;
-    let z8 = z4 * z4;
-    /* polynomials generated using rminimax
-       (https://gitlab.inria.fr/sfilip/rminimax) with the following command:
-       ./ratapprox --function="atan(x)" --dom=[0.000122070,1] --num=[x,x^3,x^5,x^7,x^9,x^11,x^13] --den=[1,x^2,x^4,x^6,x^8,x^10,x^12] --output=atanf.sollya --log
-       (see output atanf.sollya)
-       The coefficient cd[0] was slightly reduced from the original value
-       0.330005 to avoid an exceptional case for |x| = 0.069052
-       and rounding to nearest.
-    */
-    // Numerator and denominator coefficients, interleaved. For |x| >= 1,
-    // atan(1/x) = (1/x) N(1/x^2) / D(1/x^2) = N'(x^2) / (x D'(x^2)), where N'
-    // and D' have the coefficients of N and D in reverse order, so the same
-    // evaluation with the reversed table needs no division for 1/x.
-    // On aarch64 the table is read through opaque_ref so that it is loaded
-    // from memory (ldp): otherwise each coefficient is built from four
-    // mov/movk and an fmov.
-    static C: crate::common::Al16<[[u64; 14]; 2]> = crate::common::Al16([
-        [
-            0x3fd51eccde075d67, // CN[0]
-            0x3fd51eccde075d66, // CD[0]
-            0x3fea76bb5637f2f2, // CN[1]
-            0x3fedfbdd7b392d28, // CD[1]
-            0x3fe81e0eed20de88, // CN[2]
-            0x3ff0000000000000, // CD[2]
-            0x3fd376c8ca67d11d, // CN[3]
-            0x3fdfd22bf0e89b54, // CD[3]
-            0x3faaec7b69202ac6, // CN[4]
-            0x3fbd91ff8b576282, // CD[4]
-            0x3f69561899acc73e, // CN[5]
-            0x3f8653ea99fc9bb0, // CD[5]
-            0x3efbf9fa5b67e600, // CN[6]
-            0x3f31e7fcc202340a, // CD[6]
-        ],
-        [
-            0x3efbf9fa5b67e600, // CN[6]
-            0x3f31e7fcc202340a, // CD[6]
-            0x3f69561899acc73e, // CN[5]
-            0x3f8653ea99fc9bb0, // CD[5]
-            0x3faaec7b69202ac6, // CN[4]
-            0x3fbd91ff8b576282, // CD[4]
-            0x3fd376c8ca67d11d, // CN[3]
-            0x3fdfd22bf0e89b54, // CD[3]
-            0x3fe81e0eed20de88, // CN[2]
-            0x3ff0000000000000, // CD[2]
-            0x3fea76bb5637f2f2, // CN[1]
-            0x3fedfbdd7b392d28, // CD[1]
-            0x3fd51eccde075d67, // CN[0]
-            0x3fd51eccde075d66, // CD[0]
-        ],
-    ]);
-    // On aarch64: one table load, selected by gt, and no branch. Elsewhere a
-    // branch with fixed tables, so that the coefficient loads do not wait
-    // for x. Multiplying by 1 is exact.
-    #[cfg(target_arch = "aarch64")]
-    let r = {
-        let c = crate::common::opaque_ref(&C.0[gt as usize]);
-        let cn = |i: usize| f64::from_bits(c[2 * i]);
-        let cd = |i: usize| f64::from_bits(c[2 * i + 1]);
-        let mut cn0 = fma(z2, cn(1), cn(0));
-        let cn2 = fma(z2, cn(3), cn(2));
-        let mut cn4 = fma(z2, cn(5), cn(4));
-        let cn6 = cn(6);
-        cn0 = fma(z4, cn2, cn0);
-        cn4 = fma(z4, cn6, cn4);
-        cn0 = fma(z8, cn4, cn0);
-        let mut cd0 = fma(z2, cd(1), cd(0));
-        let cd2 = fma(z2, cd(3), cd(2));
-        let mut cd4 = fma(z2, cd(5), cd(4));
-        let cd6 = cd(6);
-        cd0 = fma(z4, cd2, cd0);
-        cd4 = fma(z4, cd6, cd4);
-        cd0 = fma(z8, cd4, cd0);
-        // z N(z^2) / D(z^2) for |x| < 1, N'(z^2) / (z D'(z^2)) otherwise
-        // (multiplying by 1 is exact)
-        let (mn, md) = if gt { (1.0, z) } else { (z, 1.0) };
-        cn0 *= mn;
-        cd0 *= md;
-        cn0 / cd0
-    };
-    #[cfg(not(target_arch = "aarch64"))]
-    let r = {
-        let ratio = |c: &[u64; 14], mn: f64, md: f64| -> f64 {
-            let cn = |i: usize| f64::from_bits(c[2 * i]);
-            let cd = |i: usize| f64::from_bits(c[2 * i + 1]);
-            let mut cn0 = fma(z2, cn(1), cn(0));
-            let cn2 = fma(z2, cn(3), cn(2));
-            let mut cn4 = fma(z2, cn(5), cn(4));
-            let cn6 = cn(6);
-            cn0 = fma(z4, cn2, cn0);
-            cn4 = fma(z4, cn6, cn4);
-            cn0 = fma(z8, cn4, cn0);
-            let mut cd0 = fma(z2, cd(1), cd(0));
-            let cd2 = fma(z2, cd(3), cd(2));
-            let mut cd4 = fma(z2, cd(5), cd(4));
-            let cd6 = cd(6);
-            cd0 = fma(z4, cd2, cd0);
-            cd4 = fma(z4, cd6, cd4);
-            cd0 = fma(z8, cd4, cd0);
-            (cn0 * mn) / (cd0 * md)
-        };
-        if gt {
-            ratio(&C.0[1], 1.0, z)
-        } else {
-            return ratio(&C.0[0], z, 1.0) as f32;
-        }
-    };
-    /* for |x| < 1, (float) r is correctly rounded; the reversed evaluation
-    for |x| >= 1 gives the same results as computing 1/x first (checked on
-    all inputs, with and without FMA) */
-
-    const PI_OVER2_H: f64 = f64::from_bits(0x3ff9000000000000);
-    /* now r approximates atan(1/x), we use atan(x) + atan(1/x) = sign(x)*pi/2,
-    where PI_OVER2_H + PI_OVER2_L approximates pi/2.
-    With sign(z)*L + (-r + sign(z)*H), it fails for x=0x1.98c252p+12 and
-    rounding upward.
-    With sign(z)*PI - r, where PI is a double approximation of pi to nearest,
-    it fails for x=0x1.ddf9f6p+0 and rounding upward. */
-    let q = (f64::copysign(opq_k[2], z) - r) + f64::copysign(PI_OVER2_H, z);
-    #[cfg(target_arch = "aarch64")]
-    let q = if gt { q } else { r };
-    q as f32
+    let n0 = fma(z, k.n[1], k.n[0]);
+    let n1 = fma(z, k.n[3], k.n[2]);
+    let n2 = fma(z, k.n[5], k.n[4]);
+    let num = fma(z4, n2, fma(z2, n1, n0));
+    let d0 = fma(z, k.d[1], k.d[0]);
+    let d1 = fma(z, k.d[3], k.d[2]);
+    let d2 = fma(z, k.d[5], k.d[4]);
+    let den = fma(z4, fma(z2, k.d[6], d2), fma(z2, d1, d0));
+    (num, den)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx", enable = "fma")]
-unsafe fn atanf_fma_impl(x: f32) -> f32 {
-    atanf_gen_impl(x, f64::mul_add)
-}
-
-/// Computes atan
-///
-/// Max found ULP 0.49999973
-#[inline]
-pub fn f_atanf(x: f32) -> f32 {
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        atanf_gen_impl(x, f_fmla)
+// For |x| >= 1 use atan(x) = copysign(pi/2,x) - atan(1/x).
+// With z = x^2, (1/x) N(1/z)/D(1/z) = x N_rev(z)/D_rev(z).
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+fn rational(x: f32, scale: f64, half: f64, fma: impl Fn(f64, f64, f64) -> f64) -> f32 {
+    let a = x as f64;
+    let factor = a * scale;
+    // With fixed addresses the coefficient loads can start before
+    // the comparison finishes.
+    if x.abs().to_bits() >= 0x3f80_0000 {
+        let (num, den) = ratio(a * a, &REVERSED, fma);
+        (half.copysign(a) - factor * num / den) as f32
+    } else {
+        let (num, den) = ratio(a * a, &DIRECT, fma);
+        (factor * num / den) as f32
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+}
+
+#[cfg(target_arch = "aarch64")]
+#[repr(align(64))]
+struct Row {
+    k: Coeffs,
+    scale: f64,
+    // The offsets for x > 0 and for x < 0.
+    offset: [f64; 2],
+}
+
+// The same reduction without a branch. Select a row, load its coefficients
+// in pairs and divide first, so that one fused step applies the scale and
+// the offset and |x| < 1 does not wait for a separate subtraction.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn rational_row<const SCALED: bool>(x: f32) -> f32 {
+    const fn rows(direct: f64, scale: f64, half: f64) -> [Row; 2] {
+        [
+            Row {
+                k: DIRECT,
+                scale: direct,
+                offset: [0.0, -0.0],
+            },
+            Row {
+                k: REVERSED,
+                scale: -scale,
+                offset: [half, -half],
+            },
+        ]
+    }
+    // One step above 1 resolves the closest midpoint, near x = 0.00385, in
+    // this order of operations.
+    static RADIANS: [Row; 2] = rows(1.0 + f64::EPSILON, 1.0, FRAC_PI_2);
+    static HALF_TURNS: [Row; 2] = rows(SCALE, SCALE, 0.5);
+    let table = if SCALED { &HALF_TURNS } else { &RADIANS };
+    let inverse = x.abs().to_bits() >= 0x3f80_0000;
+    let row = crate::common::opaque_ref(&table[inverse as usize]);
+    let a = x as f64;
+    let (num, den) = ratio(a * a, &row.k, f64::mul_add);
+    let offset = row.offset[x.is_sign_negative() as usize];
+    f64::mul_add(a * row.scale, num / den, offset) as f32
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
+#[target_feature(enable = "avx", enable = "fma")]
+unsafe fn fused(x: f32, scale: f64, half: f64) -> f32 {
+    rational(x, scale, half, f64::mul_add)
+}
+
+#[inline(always)]
+pub(super) fn atanf_impl<const SCALED: bool>(x: f32) -> f32 {
+    const SMALL: u32 = 0x3900_0000; // 2^-13
+    const LARGE: u32 = 0x4c80_0000; // 2^26
+    let half = if SCALED { 0.5 } else { FRAC_PI_2 };
+    let u = x.abs().to_bits();
+    if u.wrapping_sub(SMALL) >= LARGE - SMALL {
+        if u >= LARGE {
+            // The distance to pi/2 is less than 1/|x|. At 2^26 both
+            // limits already round to their binary32 endpoints.
+            if x.is_nan() {
+                return x + x;
+            }
+            return (half as f32).copysign(x);
+        }
+        // Here |atan(x) - x| <= |x|^3/3. The scaled result still needs
+        // the cubic term. Keep the sign even when it rounds to zero.
+        if !SCALED {
+            return x;
+        }
+        let a = x as f64;
+        return (a * f_fmla(a * a, -FRAC_1_PI / 3.0, FRAC_1_PI)) as f32;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        rational_row::<SCALED>(x)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let scale = if SCALED { SCALE } else { 1.0 };
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
     {
         use std::sync::OnceLock;
-        static EXECUTOR: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
-        let q = EXECUTOR.get_or_init(|| {
+        // Passing the scale and endpoint lets both functions share a single
+        // dispatch and one copy of each arithmetic path.
+        static EXECUTOR: OnceLock<unsafe fn(f32, f64, f64) -> f32> = OnceLock::new();
+        let fun = EXECUTOR.get_or_init(|| {
             if std::arch::is_x86_feature_detected!("avx")
                 && std::arch::is_x86_feature_detected!("fma")
             {
-                atanf_fma_impl
+                fused
             } else {
-                fn def_atanf(x: f32) -> f32 {
-                    atanf_gen_impl(x, f_fmla)
-                }
-                def_atanf
+                |x, scale, half| rational(x, scale, half, f_fmla)
             }
         });
-        unsafe { q(x) }
+        // SAFETY: fused is selected only after checking both features.
+        unsafe { fun(x, scale, half) }
     }
+    #[cfg(not(any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            not(target_feature = "fma")
+        ),
+        target_arch = "aarch64"
+    )))]
+    {
+        rational(x, scale, half, f_fmla)
+    }
+}
+
+/// Computes the inverse tangent in radians, rounded to nearest.
+///
+/// Maximum error 0.5 ULP.
+#[inline]
+pub fn f_atanf(x: f32) -> f32 {
+    atanf_impl::<false>(x)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::f_atanpif;
 
     #[test]
-    fn f_atan_test() {
-        assert!(
-            (f_atanf(1.0) - std::f32::consts::PI / 4f32).abs() < 1e-6,
-            "Invalid result {}",
-            f_atanf(1f32)
-        );
-        assert!(
-            (f_atanf(2f32) - 1.107148717794090503017065f32).abs() < 1e-6,
-            "Invalid result {}",
-            f_atanf(2f32)
-        );
-        assert!(
-            (f_atanf(5f32) - 1.3734007669450158608612719264f32).abs() < 1e-6,
-            "Invalid result {}",
-            f_atanf(5f32)
-        );
+    fn rounded_values() {
+        // MPFR at 24 bits, including subnormal rounding. Check both signs
+        // at branch boundaries and on inputs close to rounding midpoints.
+        // Each row contains the input, atan(x) and atan(x)/pi.
+        for (u, rad, scaled) in [
+            (0x00000000, 0x00000000, 0x00000000),
+            (0x00000001, 0x00000001, 0x00000000),
+            (0x00000002, 0x00000002, 0x00000001),
+            (0x007fffff, 0x007fffff, 0x0028be61),
+            (0x00800000, 0x00800000, 0x0028be61),
+            (0x01a332e9, 0x01a332e9, 0x00cfca90),
+            (0x38ffffff, 0x38ffffff, 0x3822f983),
+            (0x39000000, 0x39000000, 0x3822f983),
+            (0x39050b0d, 0x39050b0d, 0x38296554),
+            (0x39b89ba2, 0x39b89ba2, 0x38eb0cd5),
+            (0x39b89ba3, 0x39b89ba2, 0x38eb0cd6),
+            (0x3d8d6b23, 0x3d8d31c3, 0x3cb3c636),
+            (0x3f693531, 0x3f3d24bc, 0x3e70d331),
+            (0x3f7fffff, 0x3f490fda, 0x3e7fffff),
+            (0x3f800000, 0x3f490fdb, 0x3e800000),
+            (0x3f800001, 0x3f490fdc, 0x3e800001),
+            (0x3fa267dd, 0x3f67402f, 0x3e933802),
+            (0x3fc00000, 0x3f7b985f, 0x3ea02ba4),
+            (0x40000000, 0x3f8db70d, 0x3eb46fec),
+            (0x40a00000, 0x3fafcb99, 0x3edfd45c),
+            (0x4ba2f983, 0x3fc90fda, 0x3effffff),
+            (0x4ba2f984, 0x3fc90fda, 0x3f000000),
+            (0x4c700517, 0x3fc90fda, 0x3f000000),
+            (0x4c700518, 0x3fc90fdb, 0x3f000000),
+            (0x4c7fffff, 0x3fc90fdb, 0x3f000000),
+            (0x4c800000, 0x3fc90fdb, 0x3f000000),
+            (0x7f7fffff, 0x3fc90fdb, 0x3f000000),
+            (0x7f800000, 0x3fc90fdb, 0x3f000000),
+        ] {
+            for sign in [0, 0x8000_0000] {
+                let x = f32::from_bits(u | sign);
+                assert_eq!(f_atanf(x).to_bits(), rad | sign, "atan({x:?})");
+                assert_eq!(f_atanpif(x).to_bits(), scaled | sign, "atanpi({x:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn nan_inputs() {
+        for x in [f32::NAN, f32::from_bits(0xff80_0001)] {
+            assert!(f_atanf(x).is_nan());
+            assert!(f_atanpif(x).is_nan());
+        }
     }
 }

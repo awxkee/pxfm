@@ -795,51 +795,6 @@ pub(crate) fn d_estrin_polyeval9(
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn f_polyeval16<T: PolyevalMla + Copy + Mul<T, Output = T>>(
-    x: T,
-    a0: T,
-    a1: T,
-    a2: T,
-    a3: T,
-    a4: T,
-    a5: T,
-    a6: T,
-    a7: T,
-    a8: T,
-    a9: T,
-    a10: T,
-    a11: T,
-    a12: T,
-    a13: T,
-    a14: T,
-    a15: T,
-) -> T {
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    let x8 = x4 * x4;
-
-    let q0 = T::polyeval_mla(x, a1, a0);
-    let q1 = T::polyeval_mla(x, a3, a2);
-    let q2 = T::polyeval_mla(x, a5, a4);
-    let q3 = T::polyeval_mla(x, a7, a6);
-    let q4 = T::polyeval_mla(x, a9, a8);
-    let q5 = T::polyeval_mla(x, a11, a10);
-    let q6 = T::polyeval_mla(x, a13, a12);
-    let q7 = T::polyeval_mla(x, a15, a14);
-
-    let r0 = T::polyeval_mla(x2, q1, q0);
-    let r1 = T::polyeval_mla(x2, q3, q2);
-    let r2 = T::polyeval_mla(x2, q5, q4);
-    let r3 = T::polyeval_mla(x2, q7, q6);
-
-    let s0 = T::polyeval_mla(x4, r1, r0);
-    let s1 = T::polyeval_mla(x4, r3, r2);
-
-    T::polyeval_mla(x8, s1, s0)
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn f_polyeval15<T: PolyevalMla + Copy + Mul<T, Output = T>>(
     x: T,
     a0: T,

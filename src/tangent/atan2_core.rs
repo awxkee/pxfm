@@ -49,7 +49,7 @@
 use crate::common::{Al16, Opq, cold_path, opaque_consts};
 use crate::double_double::DoubleDouble;
 use crate::exponents::{ExpfBackend, GenericExpfBackend};
-use crate::tangent::atan2_mp::{atan2_mp, atan2_mp_f32};
+use crate::tangent::atan2_mp::atan2_mp;
 
 // mpmath, 300 bits: (lo, hi) = the double-double nearest atan(k/64),
 // k = 0..64:
@@ -435,11 +435,7 @@ struct Reduced {
 }
 
 /// atan2(y, x) (/ pi) in double-double, within 2^-98 relative, for x and y
-/// in the range of [atan2_fast] or both binary32 numbers, not both zero.
-///
-/// Out of the fast range, with binary32 arguments, n/d can be as small as
-/// 2^-277: r and its powers then stay far above the subnormal range (the
-/// smallest term, the low part of p, is near 2^-884), so the bound holds.
+/// in the range of [atan2_fast].
 #[inline(always)]
 fn atan2_dd<const PI: bool>(y: f64, x: f64) -> (DoubleDouble, Reduced) {
     const ABS: u64 = 0x7fff_ffff_ffff_ffff;
@@ -508,61 +504,6 @@ fn atan2_dd<const PI: bool>(y: f64, x: f64) -> (DoubleDouble, Reduced) {
         y_neg: y_neg != 0,
     };
     (DoubleDouble::new(lo, hi), a)
-}
-
-/// The binary32 slow path of atan2f and atan2pif, for finite y and x, not
-/// both zero, and |y| != |x| for `PI`: the double-double result, rounded to
-/// binary32 when its error bound allows, else the exact last phase.
-#[cold]
-#[inline(never)]
-pub(crate) fn atan2f_hard<const PI: bool>(y: f32, x: f32) -> f32 {
-    if x == 0.0 || y == 0.0 {
-        // sign(y) O: pi/2 (1/2) for x = 0, pi (1) for y = 0 and x < 0, and
-        // binary64 pi/2 and pi round to binary32 as the exact values do
-        let quadrant = if x == 0.0 { 1 } else { 2 };
-        let o = offset::<PI>(y.is_sign_negative() as usize, quadrant);
-        return o.hi as f32;
-    }
-    let (v, a) = atan2_dd::<PI>(y as f64, x as f64);
-    const EPS: f64 = f64::from_bits(0x39d0000000000000); // 2^-98, see atan2_accurate
-    if let Some(r) = round_f32(v.hi, v.lo, v.hi.abs() * EPS) {
-        return r;
-    }
-    // here n > 0: n = 0 gives the offset exactly, a binary64 number at
-    // least 2^-30 away from any binary32 midpoint
-    atan2_mp_f32(a.n, a.d, a.quadrant, a.y_neg, PI)
-}
-
-/// hi + lo rounded to the nearest binary32 number when every value within
-/// err of it rounds the same way: hi + lo then lies on the same side of the
-/// one midpoint m next to it, |hi + lo - m| > err. |lo| <= ulp(hi), and
-/// err is far below the binary32 ulp.
-fn round_f32(hi: f64, lo: f64, err: f64) -> Option<f32> {
-    let r = hi as f32;
-    let rd = r as f64;
-    // which side of rd the value lies on
-    let dir = if hi != rd { hi - rd } else { lo };
-    if dir == 0.0 {
-        // exactly r
-        return Some(r);
-    }
-    // the neighbour of r on that side (r = 0 when |hi| < 2^-150)
-    let nb = if r == 0.0 {
-        f32::from_bits(1 | ((dir.to_bits() >> 32) as u32 & 0x8000_0000))
-    } else if (dir > 0.0) == (r > 0.0) {
-        f32::from_bits(r.to_bits() + 1)
-    } else {
-        f32::from_bits(r.to_bits() - 1)
-    };
-    // their midpoint, exact; hi lies between rd and m (or on m, for a tie),
-    // and hi - m is exact (Sterbenz) unless r = 0 and |hi| < 2^-151, where
-    // only its sign and a rough size matter
-    let m = (rd + nb as f64) * 0.5;
-    let s = (hi - m) + lo;
-    if s.abs() <= 2.0 * err {
-        return None;
-    }
-    Some(if (s > 0.0) == (rd > m) { r } else { nb })
 }
 
 /// Zeros, infinities, NaN, subnormals, |x| or |y| outside 2^-900..2^991,
