@@ -53,8 +53,6 @@ type Fx = [u64; MAXL];
 /// one is off by less than one unit of 2^-F (an "ulp" below).
 struct Ctx {
     n: usize,
-    /// Round to binary32 instead of binary64.
-    single: bool,
 }
 
 impl Ctx {
@@ -319,14 +317,8 @@ impl Ctx {
             return 0.0;
         }
         let scale = e - self.frac_bits();
-        // lowest kept bit of a: 53 (24) bits for normal results, down to
-        // 2^-1074 (2^-149) for subnormal ones
-        let (prec, emin) = if self.single { (24, -126) } else { (53, -1022) };
-        let lsb = if bl - 1 + scale >= emin {
-            bl - prec
-        } else {
-            emin - (prec - 1) - scale
-        };
+        // Keep 53 bits, stopping at 2^-1074 for subnormal results.
+        let lsb = (bl - 53).max(-1074 - scale);
         let mut mant = 0u64;
         for p in (lsb.max(0)..bl).rev() {
             mant = (mant << 1) | self.bit(a, p);
@@ -336,16 +328,15 @@ impl Ctx {
         } else if self.bit(a, lsb - 1) == 1 && (mant & 1 == 1 || self.any_below(a, lsb - 1)) {
             mant += 1;
         }
-        // mant * 2^(lsb + scale) is a binary64 (binary32) number: scale in two steps so
-        // that neither step leaves the normal range before the last, exact,
-        // one.
+        // Scale mant by 2^(lsb + scale) in two steps so only the
+        // final exact multiplication can produce a subnormal.
         let exp2 = lsb + scale;
         let pow2 = |k: i64| f64::from_bits(((k + 1023) as u64) << 52);
         mant as f64 * pow2(exp2 + 600) * pow2(-600)
     }
 
     /// Rounds v * 2^(e - F), known to within err ulps, when the whole
-    /// interval rounds to one binary64 (binary32) number.
+    /// interval rounds to one binary64 number.
     fn round(&self, v: &Fx, e: i64, err: u64, neg: bool) -> Option<f64> {
         let mut ef = [0; MAXL];
         ef[0] = err;
@@ -380,7 +371,6 @@ fn decompose(v: f64) -> (u64, i64) {
 /// and O, s chosen by `quadrant`, bit 0 set when |y| > |x| (the arguments were
 /// swapped, O = pi/2) and bit 1 when x < 0 (O = pi): (0, +), (pi/2, -),
 /// (pi, -), (pi/2, +). For `pi` the result is divided by pi.
-#[allow(clippy::too_many_arguments)]
 fn eval(
     n: usize,
     num: f64,
@@ -389,9 +379,8 @@ fn eval(
     y_neg: bool,
     pi: bool,
     force: bool,
-    single: bool,
 ) -> Option<f64> {
-    let c = Ctx { n, single };
+    let c = Ctx { n };
     let (mn, an) = decompose(num);
     let (md, ad) = decompose(den);
     let bn = 64 - mn.leading_zeros() as i64;
@@ -508,23 +497,11 @@ fn eval(
 #[cold]
 #[inline(never)]
 pub(crate) fn atan2_mp(num: f64, den: f64, quadrant: usize, y_neg: bool, pi: bool) -> f64 {
-    ziv(num, den, quadrant, y_neg, pi, false)
-}
-
-/// [atan2_mp] rounded to binary32.
-#[cold]
-#[inline(never)]
-pub(crate) fn atan2_mp_f32(num: f64, den: f64, quadrant: usize, y_neg: bool, pi: bool) -> f32 {
-    // a binary32 number, exact in binary64
-    ziv(num, den, quadrant, y_neg, pi, true) as f32
-}
-
-fn ziv(num: f64, den: f64, quadrant: usize, y_neg: bool, pi: bool, single: bool) -> f64 {
     for n in [6, 12, 24, MAXL] {
-        if let Some(r) = eval(n, num, den, quadrant, y_neg, pi, false, single) {
+        if let Some(r) = eval(n, num, den, quadrant, y_neg, pi, false) {
             return r;
         }
     }
     // Past 3000 bits (never seen): round the computed value as it is.
-    eval(MAXL, num, den, quadrant, y_neg, pi, true, single).unwrap_or(0.0)
+    eval(MAXL, num, den, quadrant, y_neg, pi, true).unwrap_or(0.0)
 }

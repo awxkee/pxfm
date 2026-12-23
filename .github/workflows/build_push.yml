@@ -38,7 +38,7 @@ jobs:
 
   tests_arm:
     name: Tests
-    runs-on: macos-latest
+    runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -81,7 +81,7 @@ jobs:
 
   clippy_arm:
     name: Clippy ARM
-    runs-on: macos-latest
+    runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

@@ -26,453 +26,20 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dd_fmla, dyad_fmla, f_fmla};
-use crate::double_double::DoubleDouble;
-use crate::shared_eval::poly_dd_3;
-use crate::tangent::atan::{ATAN_CIRCLE, ATAN_REDUCE};
 
-const ONE_OVER_PI_DD: DoubleDouble = DoubleDouble::new(
-    f64::from_bits(0xbc76b01ec5417056),
-    f64::from_bits(0x3fd45f306dc9c883),
-);
-
-const ONE_OVER_3PI: f64 = f64::from_bits(0x3fbb2995e7b7b604); // approximates 1/(3pi)
-
-fn atanpi_small(x: f64) -> f64 {
-    if x == 0. {
-        return x;
-    }
-    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
-        f64::from_bits(0x0015cba89af1f855),
-        f64::from_bits(0x0006f00f7cd3a40b),
-        f64::from_bits(0x8006f00f7cd3a40b),
-        f64::from_bits(0x3fd45f306dc9c883),
-        f64::from_bits(0xbc76b01ec5417056),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    if x.abs() == opq_k[0] {
-        return if x > 0. {
-            f_fmla(
-                f64::from_bits(0x9a70000000000000),
-                f64::from_bits(0x1a70000000000000),
-                opq_k[1],
-            )
-        } else {
-            f_fmla(
-                f64::from_bits(0x1a70000000000000),
-                f64::from_bits(0x1a70000000000000),
-                opq_k[2],
-            )
-        };
-    }
-    // generic worst case
-    let mut v = x.to_bits();
-    if (v & 0xfffffffffffff) == 0x59af9a1194efe
-    // +/-0x1.59af9a1194efe*2^e
-    {
-        let e = v >> 52;
-        if (e & 0x7ff) > 2 {
-            v = ((e - 2) << 52) | 0xb824198b94a89;
-            return if x > 0. {
-                dd_fmla(
-                    f64::from_bits(0x9a70000000000000),
-                    f64::from_bits(0x1a70000000000000),
-                    f64::from_bits(v),
-                )
-            } else {
-                dd_fmla(
-                    f64::from_bits(0x1a70000000000000),
-                    f64::from_bits(0x1a70000000000000),
-                    f64::from_bits(v),
-                )
-            };
-        }
-    }
-    let h = x * opq_k[3];
-    /* Assuming h = x*ONE_OVER_PI_DD.hi - e, the correction term is
-    e + x * ONE_OVER_PIL, but we need to scale values to avoid underflow. */
-    let mut corr = dd_fmla(
-        x * f64::from_bits(0x4690000000000000),
-        opq_k[3],
-        -h * f64::from_bits(0x4690000000000000),
-    );
-    corr = dd_fmla(x * f64::from_bits(0x4690000000000000), opq_k[4], corr);
-    // now return h + corr * 2^-106
-
-    dyad_fmla(corr, f64::from_bits(0x3950000000000000), h)
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx", enable = "fma")]
-unsafe fn atanpi_small_fma(x: f64) -> f64 {
-    if x == 0. {
-        return x;
-    }
-    static OPQ_K: crate::common::Opq<[f64; 5]> = crate::common::Opq([
-        f64::from_bits(0x0015cba89af1f855),
-        f64::from_bits(0x0006f00f7cd3a40b),
-        f64::from_bits(0x8006f00f7cd3a40b),
-        f64::from_bits(0x3fd45f306dc9c883),
-        f64::from_bits(0xbc76b01ec5417056),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    if x.abs() == opq_k[0] {
-        return if x > 0. {
-            f64::mul_add(
-                f64::from_bits(0x9a70000000000000),
-                f64::from_bits(0x1a70000000000000),
-                opq_k[1],
-            )
-        } else {
-            f64::mul_add(
-                f64::from_bits(0x1a70000000000000),
-                f64::from_bits(0x1a70000000000000),
-                opq_k[2],
-            )
-        };
-    }
-    // generic worst case
-    let mut v = x.to_bits();
-    if (v & 0xfffffffffffff) == 0x59af9a1194efe
-    // +/-0x1.59af9a1194efe*2^e
-    {
-        let e = v >> 52;
-        if (e & 0x7ff) > 2 {
-            v = ((e - 2) << 52) | 0xb824198b94a89;
-            return if x > 0. {
-                f64::mul_add(
-                    f64::from_bits(0x9a70000000000000),
-                    f64::from_bits(0x1a70000000000000),
-                    f64::from_bits(v),
-                )
-            } else {
-                f64::mul_add(
-                    f64::from_bits(0x1a70000000000000),
-                    f64::from_bits(0x1a70000000000000),
-                    f64::from_bits(v),
-                )
-            };
-        }
-    }
-    let h = x * opq_k[3];
-    /* Assuming h = x*ONE_OVER_PI_DD.hi - e, the correction term is
-    e + x * ONE_OVER_PIL, but we need to scale values to avoid underflow. */
-    let mut corr = f64::mul_add(
-        x * f64::from_bits(0x4690000000000000),
-        opq_k[3],
-        -h * f64::from_bits(0x4690000000000000),
-    );
-    corr = f64::mul_add(x * f64::from_bits(0x4690000000000000), opq_k[4], corr);
-    // now return h + corr * 2^-106
-
-    f64::mul_add(corr, f64::from_bits(0x3950000000000000), h)
-}
-
-/* Deal with the case where |x| is large:
-for x > 0, atanpi(x) = 1/2 - 1/pi * 1/x + 1/(3pi) * 1/x^3 + O(1/x^5)
-for x < 0, atanpi(x) = -1/2 - 1/pi * 1/x + 1/(3pi) * 1/x^3 + O(1/x^5).
-The next term 1/5*x^5/pi is smaller than 2^-107 * atanpi(x)
-when |x| > 0x1.bep20. */
-fn atanpi_asympt(x: f64) -> f64 {
-    let h = f64::copysign(0.5, x);
-    // approximate 1/x as yh + yl
-    let rcy = DoubleDouble::from_quick_recip(x);
-    let mut m = DoubleDouble::quick_mult(rcy, ONE_OVER_PI_DD);
-    // m + l ~ 1/pi * 1/x
-    m.hi = -m.hi;
-    m.lo = dd_fmla(ONE_OVER_3PI * rcy.hi, rcy.hi * rcy.hi, -m.lo);
-    // m + l ~ - 1/pi * 1/x + 1/(3pi) * 1/x^3
-    let vh = DoubleDouble::from_exact_add(h, m.hi);
-    m.hi = vh.hi;
-    m = DoubleDouble::from_exact_add(vh.lo, m.lo);
-    if m.hi.abs() == f64::from_bits(0x3c80000000000000) {
-        // this is 1/2 ulp(atan(x))
-        m.hi = if m.hi * m.lo > 0. {
-            f64::copysign(f64::from_bits(0x3c80000000000001), m.hi)
-        } else {
-            f64::copysign(f64::from_bits(0x3c7fffffffffffff), m.hi)
-        };
-    }
-    vh.hi + m.hi
-}
-
-#[inline]
-fn atanpi_tiny(x: f64) -> f64 {
-    let mut dx = DoubleDouble::quick_mult_f64(ONE_OVER_PI_DD, x);
-    dx.lo = dd_fmla(-ONE_OVER_3PI * x, x * x, dx.lo);
-    dx.to_f64()
-}
-
-#[cold]
-fn as_atanpi_refine2(x: f64, a: f64) -> f64 {
-    if x.abs() > f64::from_bits(0x413be00000000000) {
-        return atanpi_asympt(x);
-    }
-    if x.abs() < f64::from_bits(0x3e4c700000000000) {
-        return atanpi_tiny(x);
-    }
-    const CH: [(u64, u64); 3] = [
-        (0xbfd5555555555555, 0xbc75555555555555),
-        (0x3fc999999999999a, 0xbc6999999999bcb8),
-        (0xbfc2492492492492, 0xbc6249242093c016),
-    ];
-    static OPQ_K: crate::common::Opq<[f64; 8]> = crate::common::Opq([
-        f64::from_bits(0x40545f306dc9c883),
-        f64::from_bits(0xbfb745d1745d1265),
-        f64::from_bits(0x3fbc71c71c71c71c),
-        f64::from_bits(0xbfb1107c41ad3253),
-        f64::from_bits(0x3fb3b13b115bcbc4),
-        f64::from_bits(0x3f8921fb54442d00),
-        f64::from_bits(0x3c88469898cc5180),
-        f64::from_bits(0xb97fc8f8cbb5bf80),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    let phi = ((a.abs()) * opq_k[0] + 256.5).to_bits();
-    let i: i64 = ((phi >> (52 - 8)) & 0xff) as i64;
-    let dh: DoubleDouble = if i == 128 {
-        DoubleDouble::from_quick_recip(-x)
-    } else {
-        let ta = f64::copysign(f64::from_bits(ATAN_REDUCE.0[i as usize].0), x);
-        let dzta = DoubleDouble::from_exact_mult(x, ta);
-        let zmta = x - ta;
-        let v = 1. + dzta.hi;
-        let d = 1. - v;
-        let ev = (d + dzta.hi) - ((d + v) - 1.) + dzta.lo;
-        let r = 1.0 / v;
-        let rl = f_fmla(-ev, r, dd_fmla(r, -v, 1.0)) * r;
-        DoubleDouble::quick_mult_f64(DoubleDouble::new(rl, r), zmta)
-    };
-    let d2 = DoubleDouble::quick_mult(dh, dh);
-    let h4 = d2.hi * d2.hi;
-    let h3 = DoubleDouble::quick_mult(dh, d2);
-
-    let fl0 = f_fmla(d2.hi, opq_k[1], opq_k[2]);
-    let fl1 = f_fmla(d2.hi, opq_k[3], opq_k[4]);
-
-    let fl = d2.hi * f_fmla(h4, fl1, fl0);
-    let mut f = poly_dd_3(d2, CH, fl);
-    f = DoubleDouble::quick_mult(h3, f);
-    let (ah, mut al, mut at);
-    if i == 0 {
-        ah = dh.hi;
-        al = f.hi;
-        at = f.lo;
-    } else {
-        let mut df = 0.;
-        if i < 128 {
-            df = f64::copysign(1.0, x) * f64::from_bits(ATAN_REDUCE.0[i as usize].1);
-        }
-        let id = f64::copysign(i as f64, x);
-        ah = opq_k[5] * id;
-        al = opq_k[6] * id;
-        at = opq_k[7] * id;
-        let v0 = DoubleDouble::add(DoubleDouble::new(at, al), DoubleDouble::new(0., df));
-        let v1 = DoubleDouble::add(v0, dh);
-        let v2 = DoubleDouble::add(v1, f);
-        al = v2.hi;
-        at = v2.lo;
-    }
-
-    let v2 = DoubleDouble::from_exact_add(ah, al);
-    let v1 = DoubleDouble::from_exact_add(v2.lo, at);
-
-    let z0 = DoubleDouble::quick_mult(DoubleDouble::new(v1.hi, v2.hi), ONE_OVER_PI_DD);
-    // atanpi_end
-    z0.to_f64()
-}
-
-#[inline(always)]
-/// fma - fma
-/// dd_fma - mandatory fma fallback
-fn atanpi_gen_impl<
-    Q: Fn(f64, f64, f64) -> f64,
-    F: Fn(f64, f64, f64) -> f64,
-    DdMul: Fn(DoubleDouble, DoubleDouble) -> DoubleDouble,
-    AtanpiSmall: Fn(f64) -> f64,
->(
-    x: f64,
-    fma: Q,
-    dd_fma: F,
-    dd_mul: DdMul,
-    atanpi_small: AtanpiSmall,
-) -> f64 {
-    let t = x.to_bits();
-    let at: u64 = t & 0x7fff_ffff_ffff_ffff;
-    let mut i = (at >> 51).wrapping_sub(2030u64);
-    static OPQ_K: crate::common::Opq<[f64; 11]> = crate::common::Opq([
-        f64::from_bits(0x3fbc711fd121ae80),
-        f64::from_bits(0xbfc249249176aec0),
-        f64::from_bits(0x3fc99999999998c1),
-        f64::from_bits(0xbfd5555555555555),
-        f64::from_bits(0x3c91a62633145c07),
-        f64::from_bits(0x3ff921fb54442d18),
-        f64::from_bits(0x3c88469898cc5170),
-        f64::from_bits(0x3f8921fb54442d00),
-        f64::from_bits(0xbfc248d2c8444ac6),
-        f64::from_bits(0x3fc9999999069c20),
-        f64::from_bits(0xbfd555555555552b),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    if at < 0x3f7b21c475e6362au64 {
-        // |x| < 0.006624
-        if at < 0x3c90000000000000u64 {
-            crate::common::cold_path();
-            // |x| < 2^-54
-            return atanpi_small(x);
-        }
-        if x == 0. {
-            return x;
-        }
-        let x2 = x * x;
-        let x3 = x * x2;
-        let x4 = x2 * x2;
-
-        let f0 = fma(x2, opq_k[0], opq_k[1]);
-        let f1 = fma(x2, opq_k[2], opq_k[3]);
-
-        let f = x3 * dd_fma(x4, f0, f1);
-        // begin_atanpi
-        /* Here x+f approximates atan(x), with absolute error bounded by
-        0x4.8p-52*f (see atan.c). After multiplying by 1/pi this error
-        will be bounded by 0x1.6fp-52*f. For |x| < 0x1.b21c475e6362ap-8
-        we have |f| < 2^-16*|x|, thus the error is bounded by
-        0x1.6fp-52*2^-16*|x| < 0x1.6fp-68. */
-        // multiply x + f by 1/pi
-        let hy = dd_mul(DoubleDouble::new(f, x), ONE_OVER_PI_DD);
-        /* The rounding error in muldd and the approximation error between
-        1/pi and ONE_OVER_PIH + ONE_OVER_PIL are covered by the difference
-        between 0x4.8p-52*pi and 0x1.6fp-52, which is > 2^-61.8. */
-        let mut ub = hy.hi + dd_fma(f64::from_bits(0x3bb6f00000000000), x, hy.lo);
-        let lb = hy.hi + dd_fma(f64::from_bits(0xbbb6f00000000000), x, hy.lo);
-        if ub == lb {
-            return ub;
-        }
-        // end_atanpi
-        ub = (f + f * f64::from_bits(0x3cd2000000000000)) + x; // atanpi_specific, original value in atan
-        return as_atanpi_refine2(x, ub);
-    }
-    // now |x| >= 0x1.b21c475e6362ap-8
-    let h;
-    let mut a: DoubleDouble;
-    if at > 0x4062ded8e34a9035u64 {
-        // |x| > 0x1.2ded8e34a9035p+7, atanpi|x| > 0.49789
-        if at >= 0x43445f306dc9c883u64 {
-            crate::common::cold_path();
-            // |x| >= 0x1.45f306dc9c883p+53, atanpi|x| > 0.5 - 0x1p-55
-            if at >= (0x7ffu64 << 52) {
-                // case Inf or NaN
-                if at == 0x7ffu64 << 52 {
-                    // Inf
-                    return f64::copysign(0.5, x);
-                } // atanpi_specific
-                return x + x; // NaN
-            }
-            return f64::copysign(0.5, x) - f64::copysign(f64::from_bits(0x3c70000000000000), x);
-        }
-        h = -1.0 / x;
-        a = DoubleDouble::new(f64::copysign(opq_k[4], x), f64::copysign(opq_k[5], x));
-    } else {
-        // 0x1.b21c475e6362ap-8 <= |x| <= 0x1.2ded8e34a9035p+7
-        /* we need to deal with |x| = 1 separately since in this case
-        h=0 below, and the error is measured in terms of multiple of h */
-        if at == 0x3ff0000000000000 {
-            crate::common::cold_path();
-            // |x| = 1
-            return f64::copysign(f64::from_bits(0x3fd0000000000000), x);
-        }
-        let u: u64 = t & 0x0007ffffffffffff;
-        let ut = u >> (51 - 16);
-        let ut2 = (ut * ut) >> 16;
-        let vc = ATAN_CIRCLE[i as usize];
-        i = (((vc[0] as u64).wrapping_shl(16)) + ut * (vc[1] as u64) - ut2 * (vc[2] as u64))
-            >> (16 + 9);
-        let va = ATAN_REDUCE.0[i as usize];
-        let ta = f64::copysign(1.0, x) * f64::from_bits(va.0);
-        let id = f64::copysign(1.0, x) * i as f64;
-        h = (x - ta) / fma(x, ta, 1.);
-        a = DoubleDouble::new(
-            fma(f64::copysign(1.0, x), f64::from_bits(va.1), opq_k[6] * id),
-            opq_k[7] * id,
-        );
-    }
-    let h2 = h * h;
-    let h4 = h2 * h2;
-
-    let f0 = fma(h2, opq_k[8], opq_k[9]);
-    let f1 = fma(h2, opq_k[10], 1.0);
-
-    let f = fma(h4, f0, f1);
-    a.lo = dd_fma(h, f, a.lo);
-    // begin_atanpi
-    /* Now ah + al approximates atan(x) with error bounded by 0x3.fp-52*h
-    (see atan.c), thus by 0x1.41p-52*h after multiplication by 1/pi.
-    We normalize ah+al so that the rounding error in muldd is negligible
-    below. */
-    let e0 = h * f64::from_bits(0x3ccf800000000000); // original value in atan.c
-    let ub0 = (a.lo + e0) + a.hi; // original value in atan.c
-    a = DoubleDouble::from_exact_add(a.hi, a.lo);
-    a = dd_mul(a, ONE_OVER_PI_DD);
-    /* The rounding error in muldd() and the approximation error between 1/pi
-    and ONE_OVER_PIH+ONE_OVER_PIL are absorbed when rounding up 0x3.fp-52*pi
-    to 0x1.41p-52. */
-    let e = h * f64::from_bits(0x3cb4100000000000); // atanpi_specific
-    // end_atanpi
-    let ub = (a.lo + e) + a.hi;
-    let lb = (a.lo - e) + a.hi;
-    if ub == lb {
-        return ub;
-    }
-    as_atanpi_refine2(x, ub0)
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[target_feature(enable = "avx", enable = "fma")]
-unsafe fn atanpi_fma_impl(x: f64) -> f64 {
-    atanpi_gen_impl(
-        x,
-        f64::mul_add,
-        f64::mul_add,
-        DoubleDouble::quick_mult_fma,
-        |x| unsafe { atanpi_small_fma(x) },
-    )
-}
-
-/// Computes atan(x)/pi
+/// Computes atan(x)/π, rounded to nearest.
 ///
 /// Max ULP 0.5
 pub fn f_atanpi(x: f64) -> f64 {
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        atanpi_gen_impl(x, f_fmla, dd_fmla, DoubleDouble::quick_mult, atanpi_small)
-    }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        use std::sync::OnceLock;
-        static EXECUTOR: OnceLock<unsafe fn(f64) -> f64> = OnceLock::new();
-        let q = EXECUTOR.get_or_init(|| {
-            if std::arch::is_x86_feature_detected!("avx")
-                && std::arch::is_x86_feature_detected!("fma")
-            {
-                atanpi_fma_impl
-            } else {
-                fn def_atanpi(x: f64) -> f64 {
-                    atanpi_gen_impl(x, f_fmla, dd_fmla, DoubleDouble::quick_mult, atanpi_small)
-                }
-                def_atanpi
-            }
-        });
-        unsafe { q(x) }
-    }
+    super::atan_core::atan_impl::<true>(x)
 }
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
+    use crate::exponents::GenericExpfBackend;
+    use crate::tangent::atan_core::atan_fast;
+    use crate::tangent::atan_mp::atan_round;
 
     #[test]
     fn atanpi_test() {
@@ -482,5 +49,61 @@ mod tests {
         assert_eq!(f_atanpi(-0.00004577636903266291), -0.000014571070806516354);
         assert_eq!(f_atanpi(-0.4577636903266291), -0.13664770469904508);
         assert_eq!(f_atanpi(0.9876636903266291), 0.24802445507819193);
+    }
+
+    #[test]
+    fn special_values() {
+        for (x, y) in [
+            (0.0, 0.0),
+            (1.0, 0.25),
+            (f64::MAX, 0.5),
+            (f64::INFINITY, 0.5),
+        ] {
+            assert_eq!(f_atanpi(x).to_bits(), f64::to_bits(y));
+            assert_eq!(f_atanpi(-x).to_bits(), (-y).to_bits());
+        }
+        assert!(f_atanpi(f64::NAN).is_nan());
+        assert!(f_atanpi(f64::from_bits(0xfff0_0000_0000_0001)).is_nan());
+    }
+
+    #[test]
+    fn rounding_boundaries() {
+        // MPFR atanpi rounded directly to binary64, including underflow.
+        // Cover the first normal result, the fixed-point cutoff, hard
+        // midpoints on both sides of 1 and the first result equal to 1/2.
+        let cases = [
+            (1, 0),
+            (2, 1),
+            (0x0000c2bbe762a55c, 0x00003dfc5a9545a2),
+            (0x0015cba89af1f855, 0x0006f00f7cd3a40b),
+            (0x002921fb54442d17, 0x000fffffffffffff),
+            (0x002921fb54442d18, 0x0010000000000000),
+            (0x3c8fffffffffffff, 0x3c745f306dc9c882),
+            (0x3c90000000000000, 0x3c745f306dc9c883),
+            (0x3c959af9a1194efe, 0x3c7b824198b94a89),
+            (0x3d3932ddaeecdabe, 0x3d200abfb23406c5),
+            (0x3d58ddcd3207fe60, 0x3d3fa930b4eb436c),
+            (0x3db09df162e4049c, 0x3d952849d0b1e523),
+            (0x3fefffffffffffff, 0x3fcfffffffffffff),
+            (0x3ff55dc826702aee, 0x3fd2e7e37f46f81a),
+            (0x4317483758e69c03, 0x3fdffffffffffffc),
+            (0x43445f306dc9c882, 0x3fdfffffffffffff),
+            (0x43445f306dc9c883, 0x3fe0000000000000),
+        ];
+        for (input, expected) in cases {
+            // Force the final comparison on both sides of the exact result.
+            if input >= 0x3c90_0000_0000_0000 {
+                for lower in [expected - 1, expected] {
+                    let y = atan_round(f64::from_bits(input), f64::from_bits(lower), true);
+                    assert_eq!(y.to_bits(), expected);
+                }
+            }
+            for sign in [0, 1 << 63] {
+                let x = f64::from_bits(input | sign);
+                assert_eq!(f_atanpi(x).to_bits(), expected | sign, "atanpi({x:e})");
+                let portable = atan_fast::<_, true>(x, &GenericExpfBackend {});
+                assert_eq!(portable.to_bits(), expected | sign, "atanpi({x:e})");
+            }
+        }
     }
 }
