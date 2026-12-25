@@ -32,6 +32,7 @@ use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use crate::rounding::CpuRound;
 use crate::sincos_reduce_tables::ONE_TWENTY_EIGHT_OVER_PI;
+use crate::sincospi::{GenSinCosPiBackend, SinCosPiBackend};
 
 #[derive(Debug)]
 pub(crate) struct AngleReduced {
@@ -109,6 +110,11 @@ impl LargeArgumentReduction {
     }
 
     pub(crate) fn reduce(&mut self, x: f64) -> (u64, DoubleDouble) {
+        self.reduce_b(x, &GenSinCosPiBackend {})
+    }
+
+    #[inline(always)]
+    pub(crate) fn reduce_b<B: SinCosPiBackend>(&mut self, x: f64, b: &B) -> (u64, DoubleDouble) {
         const E_BIAS: u64 = (1u64 << (11 - 1u64)) - 1u64;
         let mut xbits = x.to_bits();
         let x_e = ((x.to_bits() >> 52) & 0x7ff) as i64;
@@ -125,11 +131,11 @@ impl LargeArgumentReduction {
         self.x_reduced = f64::from_bits(xbits);
         // x * c_hi = ph.hi + ph.lo exactly.
         let one_pi = ONE_TWENTY_EIGHT_OVER_PI.0[self.idx as usize];
-        let ph = DoubleDouble::from_exact_mult(self.x_reduced, f64::from_bits(one_pi.0));
+        let ph = b.exact_mult(self.x_reduced, f64::from_bits(one_pi.0));
         // x * c_mid = pm.hi + pm.lo exactly.
-        let pm = DoubleDouble::from_exact_mult(self.x_reduced, f64::from_bits(one_pi.1));
+        let pm = b.exact_mult(self.x_reduced, f64::from_bits(one_pi.1));
         // x * c_lo = pl.hi + pl.lo exactly.
-        let pl = DoubleDouble::from_exact_mult(self.x_reduced, f64::from_bits(one_pi.2));
+        let pl = b.exact_mult(self.x_reduced, f64::from_bits(one_pi.2));
         // Extract integral parts and fractional parts of (ph.lo + pm.hi).
         let sum_hi = ph.lo + pm.hi;
         let kd = sum_hi.cpu_round();
@@ -140,7 +146,12 @@ impl LargeArgumentReduction {
         self.y_lo = pl.lo;
 
         // y_l = x * c_lo_2 + pl.lo
-        let y_l = dd_fmla(self.x_reduced, f64::from_bits(one_pi.3), self.y_lo);
+        let c = f64::from_bits(one_pi.3);
+        let y_l = if B::HAS_FMA {
+            b.fma(self.x_reduced, c, self.y_lo)
+        } else {
+            dd_fmla(self.x_reduced, c, self.y_lo)
+        };
         let mut y = DoubleDouble::from_exact_add(self.y_hi, self.y_mid.hi);
         y.lo += self.y_mid.lo + y_l;
 
@@ -171,7 +182,7 @@ impl LargeArgumentReduction {
         // Then,
         //   | {x * 128/pi} - (y_hi + y_lo) | <=  ulp(ulp(y_hi)) <= 2^-105
         //   | {x mod pi/128} - (u.hi + u.lo) | < 2 * 2^-6 * 2^-105 = 2^-110
-        let u = DoubleDouble::quick_mult(y, PI_OVER_128_DD);
+        let u = b.quick_mult(y, PI_OVER_128_DD);
 
         (kd as i64 as u64, u)
     }

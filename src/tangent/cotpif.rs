@@ -27,100 +27,13 @@
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::common::f_fmla;
-use crate::sin_cosf::ArgumentReducerPi;
-use crate::tangent::evalf::tanpif_eval;
-
-/// Computes 1/tan(PI*x)
+/// Computes cot(πx).
+/// Integers give infinity with the sign of x, half-integers give signed zero.
 ///
-/// Max found ULP 0.5
+/// Maximum observed error 0.5 ULP.
 #[inline]
 pub fn f_cotpif(x: f32) -> f32 {
-    let ix = x.to_bits();
-    let e = ix & (0xff << 23);
-    if e > (150 << 23) {
-        crate::common::cold_path();
-        // |x| > 2^23
-        if e == (0xff << 23) {
-            // x = nan or inf
-            if (ix.wrapping_shl(9)) == 0 {
-                // x = inf
-                return f32::NAN;
-            }
-            return x + x; // x = nan
-        }
-        return f32::INFINITY;
-    }
-
-    let argument_reduction = ArgumentReducerPi { x: x as f64 };
-
-    let (y, k) = argument_reduction.reduce();
-
-    if y == 0.0 {
-        crate::common::cold_path();
-        let km = (k.abs() & 31) as i32; // k mod 32
-
-        match km {
-            0 => return f32::copysign(f32::INFINITY, x), // cotpi(n) = ∞
-            16 => return 0.0f32.copysign(x),             // cotpi(n+0.5) = 0
-            8 => return f32::copysign(1.0, x),           // cotpi(n+0.25) = 1
-            24 => return -f32::copysign(1.0, x),         // cotpi(n+0.75) = -1
-            _ => {}
-        }
-    }
-
-    let ax = ix & 0x7fff_ffff;
-    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
-        f64::from_bits(0xbfe60c8539c1dc14),
-        f64::from_bits(0xbff0c152382d7366),
-        f64::from_bits(0x3fd45f306dc9c883),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    if ax < 0x3bc49ba6u32 {
-        crate::common::cold_path();
-        // taylor series for cot(PI*x) where |x| < 0.006
-        let dx = x as f64;
-        let dx_sqr = dx * dx;
-        // cot(PI*x) ~ 1/(PI*x) - PI*x/3 - PI^3*x^3/45 + O(x^5)
-        let r = f_fmla(dx_sqr, opq_k[0], opq_k[1]);
-        let rcp = 1. / dx;
-        return f_fmla(rcp, opq_k[2], r * dx) as f32;
-    }
-
-    // tanpif_eval returns:
-    // - rs.tan_y = tan(pi/32 * y)          -> tangent of the remainder
-    // - rs.tan_k = tan(pi/32 * k)          -> tan of the main angle multiple
-    let rs = tanpif_eval(y, k);
-
-    // Then computing tan through identities
-    // num = tan(k*pi/32) + tan(y*pi/32)
-    let num = rs.tan_y + rs.tan_k;
-    // den = 1 - tan(k*pi/32) * tan(y*pi/32)
-    let den = f_fmla(rs.tan_y, -rs.tan_k, 1.);
-    // cotangent is tangent in inverse order
-    (den / num) as f32
-}
-
-#[cfg(feature = "gamma")]
-#[inline]
-pub(crate) fn cotpif_core(x: f64) -> f64 {
-    let argument_reduction = ArgumentReducerPi { x };
-
-    let (y, k) = argument_reduction.reduce();
-
-    // tanpif_eval returns:
-    // - rs.tan_y = tan(pi/32 * y)          -> tangent of the remainder
-    // - rs.tan_k = tan(pi/32 * k)          -> tan of the main angle multiple
-    let rs = tanpif_eval(y, k);
-
-    // Then computing tan through identities
-    // num = tan(k*pi/32) + tan(y*pi/32)
-    let num = rs.tan_y + rs.tan_k;
-    // den = 1 - tan(k*pi/32) * tan(y*pi/32)
-    let den = f_fmla(rs.tan_y, -rs.tan_k, 1.);
-    // cotangent is tangent in inverse order
-    den / num
+    super::evalf::cotpi(x)
 }
 
 #[cfg(test)]

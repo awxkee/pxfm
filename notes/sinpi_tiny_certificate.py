@@ -2,7 +2,6 @@
 
 from fractions import Fraction
 from math import ceil
-from struct import unpack
 
 
 def pow2(e):
@@ -34,10 +33,6 @@ def floor_sum(n, modulus, slope, intercept):
         slope, modulus = modulus, slope
 
 
-def binary64(bits):
-    return Fraction(unpack(">d", bits.to_bytes(8, "big"))[0])
-
-
 def verify():
     # Machin's identity and exact rational arithmetic throughout.
     atan5_lo, atan5_hi = atan_bounds(5)
@@ -45,20 +40,6 @@ def verify():
     pi_lo = 16 * atan5_lo - 4 * atan239_hi
     pi_hi = 16 * atan5_hi - 4 * atan239_lo
     pi = Fraction(int(pi_lo * pow2(190)), 1 << 190)
-
-    scale = pow2(126)
-    pi_scaled = 0xC90F_DAA2_2168_C234_C4C6_628B_80DC_1CD1
-    assert pi_scaled < pi_lo * scale < pi_hi * scale < pi_scaled + 1
-    cubic_lo, cubic_hi = pi_lo ** 3 * scale / 6, pi_hi ** 3 * scale / 6
-    cubic_bits = 0x47F4_ABBC_E625_BE53
-    cubic = binary64(cubic_bits)
-    assert (binary64(cubic_bits - 1) + cubic) / 2 < cubic_lo
-    assert cubic_hi < (cubic + binary64(cubic_bits + 1)) / 2
-    xmax = pow2(-42)
-    assert cubic_hi * xmax ** 2 < pow2(45)
-    assert cubic_hi * xmax ** 2 * ((1 + pow2(-53)) ** 3 - 1) < Fraction(1, 64)
-    assert pi_hi ** 5 * xmax ** 4 * scale / 120 < pow2(-39)
-    assert pi_lo - pi_hi ** 3 * xmax ** 2 / 6 > 2
 
     def lower_sin(x):
         return pi_lo * x - (pi_hi * x) ** 3 / 6
@@ -68,6 +49,9 @@ def verify():
     modulus = 1 << 200
     midpoint = modulus // 2
     margin = pow2(-66)
+    # See sinpi_kernel_bounds.py for the fixed-point error bound.
+    # The magnitude of a normal result is at most 2^53 ULPs.
+    assert pow2(-123) * pow2(53) < margin
     pad = pow2(-109)
     blocks = 0
     for e in range(-54, -42):

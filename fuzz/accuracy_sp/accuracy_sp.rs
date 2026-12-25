@@ -65,25 +65,6 @@ fn test_method(value: f32, method: fn(f32) -> f32, mpfr_value: &Float, method_na
     );
 }
 
-#[track_caller]
-fn test_method_u(
-    value: f32,
-    method: fn(f32) -> f32,
-    mpfr_value: &Float,
-    method_name: String,
-    ulp: f32,
-) {
-    let xr = method(value);
-    let ulp = count_ulp(xr, mpfr_value);
-    assert!(
-        ulp <= ulp,
-        "ULP should be less than 0.5, but it was {}, on {}, result {xr} using {method_name} on {value} and MPFR {}",
-        ulp,
-        value,
-        mpfr_value.to_f32(),
-    );
-}
-
 fn test_method_max_ulp(
     value: f32,
     method: fn(f32) -> f32,
@@ -224,15 +205,14 @@ fn rootn_m1_mpfr(x: f32, n: i32) -> Float {
     Float::with_val(1000, p - 1u32)
 }
 
-fn jincf(x: f32) -> Float {
+fn jincpi_reference(x: f32) -> f32 {
     if x == 0. {
-        return Float::with_val(100, 1.);
+        return 1.;
     }
-    Float::with_val(100, x)
-        .mul(Float::with_val(100, Constant::Pi))
-        .j1()
-        .div(Float::with_val(100, x).mul(&Float::with_val(100, Constant::Pi)))
-        .mul(&Float::with_val(100, 2))
+    // Even at f32::MAX the product retains over 100 fractional bits.
+    let prec = 256;
+    let z = Float::with_val(prec, x).mul(Float::with_val(prec, Constant::Pi));
+    z.clone().j1().mul(2u32).div(z).to_f32()
 }
 
 fuzz_target!(|data: (f32, f32)| {
@@ -265,8 +245,20 @@ fuzz_target!(|data: (f32, f32)| {
         "f_compoundf".to_string(),
     );
 
-    if x0.abs() < 10000. {
-        test_method_u(x0, f_jincpif, &jincf(x0), "f_jincpif".to_string(), 0.5);
+    let actual = f_jincpif(x0);
+    if x0.is_nan() {
+        assert!(actual.is_nan());
+    } else {
+        let expected = if x0.is_infinite() {
+            0.
+        } else {
+            jincpi_reference(x0)
+        };
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "f_jincpif({x0:e}) returned {actual:e}, MPFR expected {expected:e}"
+        );
     }
     test_method(x0, f_sincpif, &sincpif(x0), "f_sincpif".to_string());
 

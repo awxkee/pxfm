@@ -38,9 +38,9 @@ unsafe fn atan2pi_fma(y: f64, x: f64) -> f64 {
     atan2_fast::<_, true>(y, x, &crate::exponents::FmaBackend {})
 }
 
-/// Computes atan2(y, x) / pi, the angle of the point (x, y) in half-turns, in (-1, 1].
+/// Computes atan2(y, x) / π in half-turns in `[-1, 1]`, rounded to nearest.
 ///
-/// Correctly rounded.
+/// For negative x (including −0), y = ±0 gives ±1.
 pub fn f_atan2pi(y: f64, x: f64) -> f64 {
     #[cfg(not(all(
         any(target_arch = "x86", target_arch = "x86_64"),

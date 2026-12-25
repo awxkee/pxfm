@@ -26,8 +26,8 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! Fixed-width unsigned integers for the exact (midpoint) paths of pow, powm1
-//! and the compound functions. Only cold paths use them.
+//! Fixed-width unsigned integers for the midpoint checks in pow, powm1 and
+//! the compound functions, and for the high-precision jincpi series.
 
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 use std::cmp::Ordering;
@@ -153,6 +153,18 @@ impl<const L: usize> Big<L> {
             }
         }
         Ordering::Equal
+    }
+
+    /// Long division by a nonzero word, discarding the remainder.
+    #[cfg(feature = "bessel")]
+    pub(crate) fn div_word(mut self, divisor: u64) -> Self {
+        let mut rem = 0u128;
+        for v in self.d.iter_mut().rev() {
+            let n = (rem << 64) | *v as u128;
+            *v = (n / divisor as u128) as u64;
+            rem = n % divisor as u128;
+        }
+        self
     }
 
     /// The product, truncated to L limbs.

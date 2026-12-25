@@ -34,22 +34,24 @@
 //! quadrant (see [offset]); atan2pi divides it by pi.
 //!
 //! Fast path: k = round(64 n/d) and c = k/64 split atan(n/d) into
-//! atan(c) + atan(r), r = (n - c d) / (d + c n), |r| <= 2^-7:
+//! atan(c) + atan(r), r = (n - c d) / (d + c n), |r| <= 2^-7 + 2^-53:
 //! - n - c d is a binary64 number (see the comment in [atan2_fast]), so one
 //!   fma gives it exactly;
 //! - d + c n is kept as a double-double, and r comes from a reciprocal of
 //!   its high part, with the residual correcting the result to 2^-100;
 //! - atan(r) - r is a degree-9 odd Taylor polynomial in double precision.
 //!
-//! The total error stays below 2^-65.9 relative, checked by a Ziv test.
+//! Enclose the fast estimate with a relative radius of 1.375 * 2^-66.
 //!
 //! When the test fails, [atan2_accurate] redoes it in double-double
-//! (2^-98), and when that fails too, [atan2_mp] decides it exactly.
+//! (2^-98). For a remaining ambiguity [atan2_round] compares the angle
+//! to the midpoint of the two candidate answers.
 
+use super::atan_mp::atan2_round;
 use crate::common::{Al16, Opq, cold_path, opaque_consts};
 use crate::double_double::DoubleDouble;
-use crate::exponents::{ExpfBackend, GenericExpfBackend};
-use crate::tangent::atan2_mp::atan2_mp;
+use crate::dyadic_float::mulhi_u128;
+use crate::exponents::ExpfBackend;
 
 // mpmath, 300 bits: (lo, hi) = the double-double nearest atan(k/64),
 // k = 0..64:
@@ -191,16 +193,17 @@ static ATANPI_K: Al16<[(u64, u64); 65]> = Al16([
     (0x0000000000000000, 0x3fd0000000000000),
 ]);
 
+const DD_ERR: f64 = f64::from_bits(0x39d0_0000_0000_0000); // 2^-98
 const MAGIC: f64 = f64::from_bits(0x4330_0000_0000_0000); // 2^52
 const INV_PI: DoubleDouble = DoubleDouble::new(
     f64::from_bits(0xbc76b01ec5417056),
     f64::from_bits(0x3fd45f306dc9c883),
 );
 
-/// sign(y) O as a double-double, by [y < 0][quadrant]; the quadrant has bit 0
+/// sign(y) O as a double-double, indexed by `[y < 0][quadrant]`. Bit 0 is
 /// set when |y| > |x| and bit 1 when x < 0. O is 0, pi/2, pi, pi/2 (divided
 /// by pi for atan2pi), and the angle is added with sign
-/// s = -1, +1 in quadrants 1 and 2 (i.e. s < 0 when the bits differ).
+/// s = -1 when the bits differ, +1 otherwise.
 #[inline(always)]
 fn offset<const PI: bool>(y_neg: usize, quadrant: usize) -> DoubleDouble {
     static O: Al16<[[(u64, u64); 4]; 2]> = Al16([
@@ -311,8 +314,15 @@ pub(crate) fn atan2_fast<B: ExpfBackend, const PI: bool>(y: f64, x: f64, b: &B) 
 
     // kf = k = round(64 q), ties to even, from the correctly rounded q.
     let q = n / d;
-    let kf = b.fma(q, c[1], c[0]) - c[0]; // 64 q is exact: one rounding
-    let k = kf as usize;
+    let code = b.fma(q, c[1], c[0]);
+    let kf = code - c[0];
+    // The low seven bits of 2^52 + k encode the integer directly.
+    // For radians on x86 the numeric conversion schedules better.
+    let k = if !PI && cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+        kf as usize
+    } else {
+        (code.to_bits() & 127) as usize
+    };
     let d64 = d * c[2];
 
     // N = n - k d/64 is exact. With d = D 2^(ed-52), D < 2^53, and n on the
@@ -332,21 +342,26 @@ pub(crate) fn atan2_fast<B: ExpfBackend, const PI: bool>(y: f64, x: f64, b: &B) 
     };
 
     // sign(y) s D = ds + kf ns/64 = dh + dl, |dh + dl - D| < 2^-105 D:
-    // the fast two-sum (|ds| >= |cn.hi|) is exact, and cn.lo adds one
-    // rounding of at most ulp(dl) <= 2^-105 D.
+    // With FMA, ds-dh is exact by Sterbenz. Otherwise FastTwoSum
+    // is exact and cn.lo adds one rounding below 2^-105 D.
     let ds = or_sign(d, sbit);
     let ns64 = n * or_sign(c[2], sbit);
-    let cn = b.exact_mult(kf, ns64);
-    let dh = ds + cn.hi;
-    let dl = ((ds - dh) + cn.hi) + cn.lo;
+    let (dh, dl) = if B::HAS_FMA {
+        let dh = b.fma(kf, ns64, ds);
+        (dh, b.fma(kf, ns64, ds - dh))
+    } else {
+        let cn = b.exact_mult(kf, ns64);
+        let dh = ds + cn.hi;
+        (dh, ((ds - dh) + cn.hi) + cn.lo)
+    };
 
-    // r = N / (dh + dl) = rh + rl0 with rh = RN(N RN(1/dh)), |rl0| < 2^-51.4
-    // |r|, and rl0 = (N - rh dh - rh dl) / D: the residual e = N - rh dh is
-    // exact (FMA, or Dekker's product whose high part cancels with N by
-    // Sterbenz), the rh dl term rounds once, and the division by dh is a
-    // product by 1/dh: rl0 comes out within 2^-102 |r|.
-    // atan(rh + rl0) = atan(rh) + rl0 / (1 + rh^2) - ..., so the result takes
-    // rl = rl0 (1 - z), z = rh^2, off by z^2 |rl0| < 2^-79 |r|.
+    // rh uses a rounded reciprocal and product, so N - rh*dh can
+    // require one rounding even with FMA. Without FMA the subtraction
+    // of the high product is exact by Sterbenz. The residual is at most
+    // (2u+u²)|N| where u = 2^-53. Including rh*dl and the reciprocal
+    // correction leaves an error below 2^-100 |r| in rh + rl.
+    // The derivative correction 1 - rh² for atan omits at most
+    // rh^4 |rl|, below 2^-79 |r|.
     let inv = 1.0 / dh;
     let rh = num * inv;
     let e = if B::HAS_FMA {
@@ -360,11 +375,8 @@ pub(crate) fn atan2_fast<B: ExpfBackend, const PI: bool>(y: f64, x: f64, b: &B) 
     let rl = e * inv;
     let rl = b.fma(-z, rl, rl);
 
-    // atan(rh) - rh = rh^3 (a3 + a5 z + a7 z^2 + a9 z^3), |rh| < 2^-7
-    // (1 + 2^-45): truncation < rh^11/11 < 2^-73.4 |r|. Estrin's scheme:
-    // p = c3 ((a3 + a5 z) + z^2 (a7 + a9 z)) rounds six times (the z^2 term
-    // is below 2^-30 of the sum), plus a3 off by 2^-54 (atan2pi: 2^-53):
-    // at most 6.5 2^-53 |p| (7 2^-53), with |p| < 2^-15.58 |r|.
+    // atan(rh) - rh = rh^3 (a3 + a5 z + a7 z² + a9 z³), scaled
+    // by 1/pi for half-turns. |rh| <= 2^-7 (1 + 2^-45).
     let (a3, a5, a7, a9) = (c[4], c[5], c[6], c[7]);
     let z2 = z * z;
     let pq = b.fma(z2, b.fma(z, a9, a7), b.fma(z, a5, a3));
@@ -379,10 +391,9 @@ pub(crate) fn atan2_fast<B: ExpfBackend, const PI: bool>(y: f64, x: f64, b: &B) 
     let sh = o.hi + th;
     let sl = ((o.hi - sh) + th) + (o.lo + tl);
 
-    // u = r (/ pi): exact rh / pi_hi plus the small terms.
-    // result = hi + lo, lo = ((sh - hi) + uh + sl + ul) + rl + p; the
-    // two-sum is exact since |sh| >= |uh| or sh = 0 (|S| >= 2^-6 when
-    // nonzero, |u| <= 2^-7).
+    // For half-turns, keep the exact product rh * INV_PI.hi.
+    // FastTwoSum is exact since sh = 0 or |sh| >= |uh|. Before scaling,
+    // nonzero table angles are at least atan(1/64) and |r| < 0.008.
     let (hi, w, rl) = if PI {
         let u = b.exact_mult(rh, INV_PI.hi);
         let hi = sh + u.hi;
@@ -393,16 +404,17 @@ pub(crate) fn atan2_fast<B: ExpfBackend, const PI: bool>(y: f64, x: f64, b: &B) 
         (hi, ((sh - hi) + rh) + sl, rl)
     };
 
-    // Error, relative to |r|: p 6.5 2^-53 2^-15.58 = 1.08 2^-66 (atan2pi:
-    // 1.17 2^-66), the addition of p 2^-68.59 = 0.17 2^-66, truncation 0.01
-    // 2^-66, and < 2^-100 |result| for the rest: < 1.36 2^-66. And
-    // |r| < 1.00003 |result|: with O = 0, |r| <= q / (1 + qc) and
-    // atan(q) >= q (1 - q^2/3) where it matters (q < 2^-6); with O != 0,
-    // |result| > pi/4. The bounds add err to w before p, which only moves
-    // their own rounding (counted as the addition of p above).
+    // Relative to |rh| (|rh|/pi for half-turns), degree j incurs at
+    // most j+3 roundings including its coefficient. Summing
+    // |rh|^(j-1) ((1+2^-53)^(j+3) - 1)/j over j=3,5,7,9 costs
+    // < 1.001 * 2^-66. Adding p costs < 0.167 * 2^-66, truncation
+    // < 0.006 * 2^-66. The scaled |rh| is at most 1.001 times the
+    // result magnitude. The radius also covers the low-part sums
+    // and derivative correction.
     let err = hi.abs() * c[3];
-    let ub = hi + (((w + err) + rl) + p);
-    let lb = hi + (((w - err) + rl) + p);
+    let w = w + rl;
+    let ub = hi + ((w + err) + p);
+    let lb = hi + ((w - err) + p);
     if ub == lb {
         return lb;
     }
@@ -413,31 +425,22 @@ pub(crate) fn atan2_fast<B: ExpfBackend, const PI: bool>(y: f64, x: f64, b: &B) 
 #[cold]
 #[inline(never)]
 fn atan2_accurate<const PI: bool>(y: f64, x: f64) -> f64 {
-    let (v, a) = atan2_dd::<PI>(y, x);
-    // A few double-double operations of 2^-104 each on top of 2^-103 for r,
-    // relative to |result| >= 0.9998 |r|: well below 2^-98.
-    const EPS: f64 = f64::from_bits(0x39d0000000000000); // 2^-98
-    let err = v.hi.abs() * EPS;
+    let v = atan2_dd::<PI>(y, x);
+    // Allow for the double-double operations and the 2^-103 relative
+    // error in the reduced argument.
+    let err = v.hi.abs() * DD_ERR;
     let ub = v.hi + (v.lo + err);
     let lb = v.hi + (v.lo - err);
     if ub == lb {
         return lb;
     }
-    atan2_mp(a.n, a.d, a.quadrant, a.y_neg, PI)
-}
-
-/// The arguments of [atan2_mp]: 0 <= n <= d, and the quadrant.
-struct Reduced {
-    n: f64,
-    d: f64,
-    quadrant: usize,
-    y_neg: bool,
+    atan2_round(y, x, if y.is_sign_negative() { -ub } else { lb }, PI)
 }
 
 /// atan2(y, x) (/ pi) in double-double, within 2^-98 relative, for x and y
 /// in the range of [atan2_fast].
 #[inline(always)]
-fn atan2_dd<const PI: bool>(y: f64, x: f64) -> (DoubleDouble, Reduced) {
+fn atan2_dd<const PI: bool>(y: f64, x: f64) -> DoubleDouble {
     const ABS: u64 = 0x7fff_ffff_ffff_ffff;
     let ux = x.to_bits();
     let uy = y.to_bits();
@@ -497,176 +500,229 @@ fn atan2_dd<const PI: bool>(y: f64, x: f64) -> (DoubleDouble, Reduced) {
     let sl = ((o.hi - sh) + th) + (o.lo + tl);
     let hi = sh + u.hi;
     let lo = (((sh - hi) + u.hi) + sl) + u.lo;
-    let a = Reduced {
-        n,
-        d,
-        quadrant,
-        y_neg: y_neg != 0,
-    };
-    (DoubleDouble::new(lo, hi), a)
+    DoubleDouble::new(lo, hi)
 }
 
-/// Zeros, infinities, NaN, subnormals, |x| or |y| outside 2^-900..2^991,
-/// and n/d < 2^-60.
+/// Out-of-range exponents, nonfinite values, axes and widely separated inputs.
 #[cold]
 #[inline(never)]
 fn atan2_special<const PI: bool>(y: f64, x: f64) -> f64 {
-    const ABS: u64 = 0x7fff_ffff_ffff_ffff;
-    const INF: u64 = 0x7ff0_0000_0000_0000;
-    if x.is_nan() || y.is_nan() {
-        return x + y;
-    }
-    let ux = x.to_bits();
-    let uy = y.to_bits();
-    let ax = ux & ABS;
-    let ay = uy & ABS;
-    let x_neg = (ux >> 63) as usize;
-    let y_neg = (uy >> 63) as usize;
-    let swap = ay > ax;
-    let quadrant = swap as usize | x_neg << 1;
-    let with_sign = |v: f64| f64::from_bits(v.to_bits() | (uy & !ABS));
-    let half = offset::<PI>(0, 1).hi; // pi/2, or 1/2
-    let full = offset::<PI>(0, 2).hi; // pi, or 1
+    const INF: u64 = f64::INFINITY.to_bits();
+    let ax = x.abs().to_bits();
+    let ay = y.abs().to_bits();
+    let ex = ax >> 52;
+    let ey = ay >> 52;
+    let half = offset::<PI>(0, 1).hi;
+    let full = offset::<PI>(0, 2).hi;
 
+    if ax.max(ay) >= INF {
+        if ax > INF || ay > INF {
+            return x + y;
+        }
+        if ax == INF && ay == INF {
+            let quarter = if x.is_sign_negative() { 0.75 } else { 0.25 };
+            return (quarter * full).copysign(y);
+        }
+        if ay == INF {
+            return half.copysign(y);
+        }
+        return (if x.is_sign_negative() { full } else { 0.0 }).copysign(y);
+    }
     if ay == 0 {
-        // atan2(+-0, x) is +-0 for x > 0 or x = +0, +-pi otherwise
-        return with_sign(if x_neg != 0 { full } else { 0.0 });
-    }
-    if ax == 0 {
-        return with_sign(half);
-    }
-    if ax == INF || ay == INF {
-        let v = if ax != INF {
-            half
-        } else if ay == INF {
-            // pi/4 and 3pi/4 (1/4, 3/4)
-            let quarter = if PI {
-                0.25
-            } else {
-                f64::from_bits(0x3fe921fb54442d18)
-            };
-            if x_neg != 0 {
-                if PI {
-                    0.75
-                } else {
-                    f64::from_bits(0x4002d97c7f3321d2)
-                }
-            } else {
-                quarter
-            }
-        } else if x_neg != 0 {
-            full
+        return if x.is_sign_negative() {
+            full.copysign(y)
         } else {
-            0.0
+            y
         };
-        return with_sign(v);
     }
 
-    let nb = if swap { ax } else { ay };
-    let db = if swap { ay } else { ax };
-    let n = f64::from_bits(nb);
-    let d = f64::from_bits(db);
-    if (db >> 52) - (nb >> 52) <= 60 {
-        // Out of range only by magnitude (n is subnormal only if d is tiny
-        // too): scale both by the same power of two, exactly. The scaled
-        // inputs fall in the fast path's range, or here again with
-        // n/d < 2^-60.
-        let s = if db >> 52 < 123 {
+    // A gap of at least 61 bounds the angle correction by 2^-59,
+    // including when the smaller operand is subnormal. This cannot
+    // move the rounded pi/2 or pi (over 0.22 ulp from a midpoint),
+    // or their scaled values.
+    if ax == 0 || ex.abs_diff(ey) > 60 {
+        let quadrant = (ay > ax) as usize | ((x.to_bits() >> 63) as usize) << 1;
+        if quadrant != 0 {
+            return offset::<PI>(0, quadrant).hi.copysign(y);
+        }
+        let n = y.abs();
+        let result = if PI {
+            atan2pi_tiny(n, x)
+        } else {
+            atan2_tiny(n, x)
+        };
+        return result.copysign(y);
+    }
+
+    // Only the magnitude was out of range. Scale both inputs exactly.
+    // For the two lowest exponent fields the magnitude bits are already
+    // integers in units of 2^-1074. Converting those integers avoids
+    // arithmetic on subnormal operands.
+    let ed = ex.max(ey);
+    let (y, x) = if ed <= 1 {
+        ((ay as f64).copysign(y), (ax as f64).copysign(x))
+    } else {
+        let scale = if ed < 123 {
             f64::from_bits(0x6570_0000_0000_0000) // 2^600
         } else {
             f64::from_bits(0x1a70_0000_0000_0000) // 2^-600
         };
-        return atan2_fast::<GenericExpfBackend, PI>(y * s, x * s, &GenericExpfBackend {});
+        (y * scale, x * scale)
+    };
+    // After scaling the fast path or a large-gap case above always
+    // applies. Retain the runtime FMA selection on x86.
+    if PI {
+        super::f_atan2pi(y, x)
+    } else {
+        super::f_atan2(y, x)
     }
-
-    // n/d < 2^-59 (2^-60 n's exponent field lower, subnormal n included):
-    // atan(q) = q (1 - q^2/3 + ...) with q^2/3 < 2^-119.
-    let q = n / d;
-    if quadrant != 0 {
-        // sign(y) (O +- atan(q)) with atan(q) < 2^-59: O's low part is
-        // 0.2757 ulp(O) for pi/2 and pi, so O.lo +- q rounds O.hi + O.lo +- q
-        // the same way as the exact value. For atan2pi O is 1/2 or 1 and
-        // |q/pi| < 2^-60 is below a quarter ulp on either side: the result
-        // is O.
-        let o = offset::<PI>(y_neg, quadrant);
-        if PI {
-            return o.hi;
-        }
-        let sbit = (swap as u64 ^ x_neg as u64 ^ y_neg as u64) << 63;
-        return o.hi + (o.lo + f64::from_bits(q.to_bits() | sbit));
-    }
-    if !PI {
-        return with_sign(atan2_tiny(n, d, q));
-    }
-    // atan(q)/pi for x > 0, in double-double while q >= 2^-960; atan2_mp
-    // for the rest.
-    if q >= f64::from_bits(0x03f0_0000_0000_0000) {
-        // Scale d to [1, 2): d is normal here, and n to at least 2^-960,
-        // exactly. Then n - q d is exact and normal (also with Dekker's
-        // product, whose splits stay in range).
-        let e = (db >> 52) as i64 - 1023;
-        let pow2 = |k: i64| f64::from_bits(((k + 1023) as u64) << 52);
-        let (s1, s2) = (pow2(-e / 2), pow2(e / 2 - e));
-        let (n, d) = (n * s1 * s2, d * s1 * s2);
-        let p = DoubleDouble::from_exact_mult(q, d);
-        let ql = ((n - p.hi) - p.lo) / d;
-        let u = DoubleDouble::quick_mult(DoubleDouble::new(ql, q), INV_PI);
-        // 2^-103 for q, 2^-104 for the product, 2^-119 for atan(q) - q
-        const EPS: f64 = f64::from_bits(0x39d0000000000000); // 2^-98
-        let err = u.hi * EPS;
-        let ub = u.hi + (u.lo + err);
-        let lb = u.hi + (u.lo - err);
-        if ub == lb {
-            return with_sign(lb);
-        }
-    }
-    atan2_mp(n, d, 0, y_neg != 0, true)
 }
 
-/// atan(n/d) for 0 < n/d < 2^-59, given q = RN(n/d).
+// atan(n/d)/pi with n,d positive, d normal, exponent gap > 60.
+// Dividing normalized significands keeps every correction in range.
+// Even for subnormal n, n*2^54 is normal and d < 2^1024 prevents overflow.
+#[inline(always)]
+fn atan2pi_tiny(n: f64, d: f64) -> f64 {
+    const ONE: u64 = 0x3ff0_0000_0000_0000;
+    const FRAC: u64 = (1 << 52) - 1;
+    let nb = (n * f64::from_bits(0x4350_0000_0000_0000)).to_bits();
+    let db = d.to_bits();
+    let gap = (db >> 52) + 54 - (nb >> 52);
+    if gap >= 1075 {
+        // n/d < 2^-1074, hence atan(n/d)/pi < 2^-1075.
+        return 0.0;
+    }
+    let a = f64::from_bits(ONE | (nb & FRAC));
+    let b = f64::from_bits(ONE | (db & FRAC));
+    let q = DoubleDouble::from_exact_div(a, b);
+    let u = DoubleDouble::quick_mult(q, INV_PI);
+    // |atan(t)/t - 1| < t²/3 < 2^-119. The quotient correction
+    // and product each contribute less than 2^-102 relatively.
+    let err = u.hi * DD_ERR;
+    let mut lo = u.hi + (u.lo - err);
+    let mut hi = u.hi + (u.lo + err);
+    // The normalized quotient is in (1/8, 1), so below this gap
+    // the result is normal and the rescaling is exact.
+    if gap < 1020 && lo == hi {
+        return lo * f64::from_bits((1023 - gap) << 52);
+    }
+    let mut offset = gap << 52;
+    if lo.to_bits() <= offset + FRAC {
+        // Below the normal range, round directly on the subnormal grid
+        // by adding 2^(gap-1022). Its ulp is 2^(gap-1074). An exact
+        // two-sum retains the low bits even when the bias dwarfs u.
+        offset += 1 << 52;
+        let bias = f64::from_bits(offset);
+        let s = DoubleDouble::from_full_exact_add(bias, u.hi);
+        let r = s.lo + u.lo;
+        let err = bias * DD_ERR;
+        lo = s.hi + (r - err);
+        hi = s.hi + (r + err);
+    }
+    let lower = f64::from_bits(lo.to_bits() - offset);
+    if lo == hi {
+        return lower;
+    }
+    atan2pi_tiny_round(a, b, gap, lower)
+}
+
+// With M=m*2^-s the boundary and q=(a/b)*2^-gap, q/M is a ratio
+// of integers with denominator less than 2^107. Consecutive fractions
+// bracketing pi (see notes/atan2_bounds.py) give |q/M - pi| > 2^-215.
+// At gap >= 111 the relative atan correction is < 2^-220, too small
+// to change the decision.
+#[cold]
+#[inline(never)]
+fn atan2pi_tiny_round(a: f64, b: f64, gap: u64, lower: f64) -> f64 {
+    if gap < 111 {
+        let y = f64::from_bits(a.to_bits() - (gap << 52));
+        return atan2_round(y, b, lower, true);
+    }
+    let bits = lower.to_bits();
+    let e = (bits >> 52).saturating_sub(1);
+    let m = 2 * (bits - (e << 52)) + 1;
+    let s = 1075 - e;
+    let sig = |x: f64| (x.to_bits() & ((1 << 52) - 1)) | (1 << 52);
+    let num = (sig(a) as u128) << (s - gap);
+    let den = sig(b) as u128 * m as u128;
+    // No fraction with denominator below 2^107 lies between
+    // the two bounds. Compare against the lower one, with two
+    // 128 x 128 products whose operands are at most 109 bits.
+    const PI_NUM: u128 = 397_982_065_092_389_582_058_319_745_527_393;
+    const PI_DEN: u128 = 126_681_625_842_748_498_335_889_192_663_895;
+    let product = |x: u128, y: u128| (mulhi_u128(x, y), x.wrapping_mul(y));
+    let up = product(num, PI_DEN) > product(den, PI_NUM);
+    f64::from_bits(bits + u64::from(up))
+}
+
+/// atan(n/d) for 0 < n/d < 2^-59.
 ///
 /// atan(q) - q is below q^3/3 < 2^-118 q, and n/d is never that close to a
 /// rounding boundary without being on it: for a boundary m, |n/d - m| is a
 /// nonzero multiple of 2^min(e_n, e_m + e_d) / d, at least 2^-108 q. On a
 /// boundary, which only subnormal results allow (a normal midpoint has 54
 /// significant bits, so m d cannot equal n), atan(n/d) < n/d rounds down.
-fn atan2_tiny(n: f64, d: f64, q: f64) -> f64 {
-    // (2^-1022 itself can be the rounded midpoint just below it)
-    if q > f64::MIN_POSITIVE {
+#[inline(always)]
+fn atan2_tiny(n: f64, d: f64) -> f64 {
+    let q = n / d;
+    let g = q.to_bits();
+    if g > f64::MIN_POSITIVE.to_bits() || g == 0 || g & 1 != 0 {
         return q;
     }
-    // Is n/d = j 2^-1075 with j odd?
-    let split = |v: f64| {
-        let b = v.to_bits();
-        let e = (b >> 52) as i64;
-        let m = b & ((1u64 << 52) - 1);
-        if e == 0 {
-            (m, -1074)
-        } else {
-            (m | (1u64 << 52), e - 1075)
+    // Correct down only at the lower midpoint of an even grid point.
+    // Since 2 <= g <= 2^52, mn*2^shift lies between (2g-1)*md and
+    // (2g+1)*md. Thus 1 <= shift <= 105 and the product fits in u128.
+    let e = (n.to_bits() >> 52).saturating_sub(1);
+    let f = (d.to_bits() >> 52) - 1;
+    let mn = n.to_bits() - (e << 52);
+    let md = d.to_bits() - (f << 52);
+    let shift = 1075 + e - f;
+    let tie = ((mn as u128) << shift) == (2 * g - 1) as u128 * md as u128;
+    f64::from_bits(g - tie as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::atan2_fast;
+    use crate::exponents::GenericExpfBackend;
+    use crate::{f_atan2, f_atan2pi};
+
+    #[test]
+    fn rounding_boundaries() {
+        // MPFR, with both directed endpoints rounding to the same binary64.
+        // Each row gives y, x, the result in radians and the result in half-turns.
+        #[rustfmt::skip]
+        let cases = [
+            // Close to a midpoint after reconstruction around pi and pi/2.
+            (0x053c9d978e7b6ec9, 0x87bcd0d3c56e2faa, 0x400921fb54442526, 0x3feffffffffff5e3),
+            (0x07a4cb1c127fb438, 0x04825f5b09b61037, 0x3ff921fb54442d15, 0x3fdffffffffffffb),
+            // First tiny ratios, including a subnormal numerator.
+            (0x0010000000000000, 0x03dfffffffffffff, 0x3c20000000000001, 0x3c045f306dc9c883),
+            (0x000e31ed94c0ee19, 0x03d206febee47801, 0x3c29328640697f05, 0x3c100a88090d85bc),
+            // Same significands across the gap 110/111 comparator switch.
+            (0x391000e8c017c8eb, 0x3ffa21922bd310fd, 0x3903990b92861c50, 0x38e8f3e67d7a1e50),
+            (0x390000e8c017c8eb, 0x3ffa21922bd310fd, 0x38f3990b92861c50, 0x38d8f3e67d7a1e50),
+            (0x001aa675bb1adc85, 0x3bcc0dcf55e8378b, 0x043e661a9df0cf31, 0x04235a3dc32ecbca),
+            // Opposite sides of the midpoint between zero and the least
+            // subnormal half-turn, plus a midpoint near one subnormal unit.
+            (0x001ff2d3f62f2118, 0x433456cdb8fad952, 2, 0),
+            (0x000fb5c95fdccd75, 0x432400b2a0a5dbdc, 2, 1),
+            (0x00156a4aa740a5a7, 0x432b44453e2404e7, 2, 1),
+        ];
+        let backend = GenericExpfBackend {};
+        for (y, x, rad, pi) in cases {
+            for sign in [0, 1 << 63] {
+                let (y, x) = (f64::from_bits(y | sign), f64::from_bits(x));
+                let expected = [rad | sign, pi | sign];
+                let public = [f_atan2(y, x), f_atan2pi(y, x)];
+                let generic = [
+                    atan2_fast::<_, false>(y, x, &backend),
+                    atan2_fast::<_, true>(y, x, &backend),
+                ];
+                for result in [public, generic] {
+                    assert_eq!(result.map(f64::to_bits), expected, "y={y:e}, x={x:e}");
+                }
+            }
         }
-    };
-    let (mn, en) = split(n);
-    let (md, ed) = split(d);
-    // j = mn 2^s / md
-    let s = en + 1075 - ed;
-    let j = if (0..=74).contains(&s) {
-        let a = (mn as u128) << s;
-        if a % md as u128 != 0 {
-            return q;
-        }
-        a / md as u128
-    } else if (-63..0).contains(&s) {
-        let m = (md as u128) << -s;
-        if mn as u128 % m != 0 {
-            return q;
-        }
-        mn as u128 / m
-    } else {
-        return q;
-    };
-    if j & 1 == 0 {
-        return q;
     }
-    f64::from_bits((j >> 1) as u64)
 }
