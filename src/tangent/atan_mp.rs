@@ -112,9 +112,7 @@ fn add(v: &mut [Digit], w: i64, s: usize, p: u64, d: u64, shift: u64) {
     }
 }
 
-/// The most digits used, near 1600 fractional bits. The inputs and the
-/// midpoint have under 200 bits together and a scale above 2^-160, so 50
-/// digits are already far more than any case is expected to need.
+// The asin and acos comparisons use up to 1592 fractional bits.
 const MAX_DIGITS: usize = 200;
 
 #[inline]
@@ -123,13 +121,20 @@ fn sig(v: f64) -> u64 {
 }
 
 /// 2^-54 <= a < 2^54. Decide between lower and its upper neighbour.
+#[inline]
+pub(super) fn atan_round(a: f64, lower: f64, pi: bool) -> f64 {
+    atan2_round(a, 1.0, lower, pi)
+}
+
+/// Normal inputs and a positive normal lower candidate. The tiny-angle
+/// paths handle smaller midpoints separately, so s is at most 166.
 #[cold]
 #[inline(never)]
-pub(super) fn atan_round(a: f64, lower: f64, pi: bool) -> f64 {
+pub(super) fn atan2_round(y: f64, x: f64, lower: f64, pi: bool) -> f64 {
     let m = 2 * sig(lower) + 1;
     let s = 1076 - (lower.to_bits() >> 52) as usize;
-    let up = above(a, 1.0, m, s, pi);
-    f64::from_bits(lower.to_bits() + up as u64)
+    let up = above(y, x, m, s, pi);
+    f64::from_bits(lower.to_bits() + u64::from(up)).copysign(y)
 }
 
 /// Finite, nonzero y and x, lower the smaller candidate magnitude.
@@ -190,15 +195,17 @@ fn above(y: f64, x: f64, m: u64, s: usize, pi: bool) -> bool {
     // For nonzero rational y/x the angle is transcendental, and a
     // rational multiple of pi only when |y| = |x|, giving 1/4 or 3/4
     // for atan2pi. Thus a rounding midpoint is impossible.
-    // Start with 192 fractional bits and grow only for unresolved signs.
-    let mut n = 25usize;
+    // Retain at least 64 bits below the midpoint unit on the first
+    // pass. Double the workspace for unresolved signs, up to 3192 bits.
+    const MAX_ATAN_DIGITS: usize = 400;
+    let mut n = if s > 128 { 50 } else { 25 };
     loop {
         let mut small = [Digit::default(); 25];
         let mut large;
         let mem = if n == 25 {
             &mut small[..]
         } else {
-            large = [Digit::default(); MAX_DIGITS];
+            large = [Digit::default(); MAX_ATAN_DIGITS];
             &mut large[..n]
         };
         add(
@@ -225,7 +232,7 @@ fn above(y: f64, x: f64, m: u64, s: usize, pi: bool) -> bool {
             hi = (hi + b.sum) >> 8;
             lo = (lo + b.sum) >> 8;
         }
-        if lo == hi || n == MAX_DIGITS {
+        if lo == hi || n == MAX_ATAN_DIGITS {
             return lo < 0;
         }
         n *= 2;

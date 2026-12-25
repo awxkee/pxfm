@@ -258,13 +258,18 @@ fn cathethus(x: f64, y: f64) -> Float {
     Float::with_val(300, d.sqrt_ref())
 }
 
-fn sinc(x: f64) -> Float {
+fn sincpi_reference(x: f64) -> f64 {
     if x == 0. {
-        return Float::with_val(100, 1);
+        return 1.;
+    }
+    if x.fract() == 0. {
+        // The library preserves the input sign at nonzero integers.
+        return 0f64.copysign(x);
     }
     Float::with_val(250, x)
         .sin_pi()
         .div(Float::with_val(250, x).mul(&Float::with_val(250, Constant::Pi)))
+        .to_f64()
 }
 
 #[inline]
@@ -318,15 +323,15 @@ fn mpfr_cosm1(x: f64) -> Float {
     r.mul(Float::with_val(100, -2))
 }
 
-fn jinc(x: f64) -> Float {
+fn jincpi_reference(x: f64) -> f64 {
     if x == 0. {
-        return Float::with_val(90, 1.);
+        return 1.;
     }
-    Float::with_val(500, x)
-        .mul(Float::with_val(500, Constant::Pi))
-        .j1()
-        .div(Float::with_val(500, x).mul(&Float::with_val(500, Constant::Pi)))
-        .mul(&Float::with_val(500, 2))
+    // Keep over 250 fractional bits of phase even for large integer inputs.
+    let exponent = ((x.abs().to_bits() >> 52) as u32).saturating_sub(1023);
+    let prec = 256 + exponent;
+    let z = Float::with_val(prec, x).mul(Float::with_val(prec, Constant::Pi));
+    z.clone().j1().mul(2u32).div(z).to_f64()
 }
 
 static mut MAX_ULP: f64 = 0.;
@@ -364,8 +369,18 @@ fuzz_target!(|data: (f64, f64)| {
         );
     }
 
-    // mpfr computes wrong values
-    test_method(x0, f_sincpi, &sinc(x0), "f_sincpi".to_string(), 0.6);
+    // An error just above half an ulp can itself round to 0.5 in binary64.
+    let actual = f_sincpi(x0);
+    if x0.is_finite() {
+        let expected = sincpi_reference(x0);
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "f_sincpi({x0:e}) returned {actual:e}, MPFR expected {expected:e}"
+        );
+    } else {
+        assert!(actual.is_nan());
+    }
 
     // Compared bitwise: count_ulp_f64 measures in the ulp of the reference's
     // binade, which overstates results just below a power of two.
@@ -379,8 +394,20 @@ fuzz_target!(|data: (f64, f64)| {
         );
     }
 
-    if x0.abs() > 2e-12 && x0.abs() < 1e10 {
-        test_method(x0, f_jincpi, &jinc(x0), "f_jincpi".to_string(), 1.0);
+    let actual = f_jincpi(x0);
+    if x0.is_nan() {
+        assert!(actual.is_nan());
+    } else {
+        let expected = if x0.is_infinite() {
+            0.
+        } else {
+            jincpi_reference(x0)
+        };
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "f_jincpi({x0:e}) returned {actual:e}, MPFR expected {expected:e}"
+        );
     }
 
     if x0.abs() > 2e-6 && x1.abs() > 2e-6 && x0.abs() < 20. && x1.abs() < 20. {
@@ -427,9 +454,9 @@ fuzz_target!(|data: (f64, f64)| {
     test_method(
         x0,
         f_rerf,
-        &mpfr_x0.clone().erf().recip(),
+        &Float::with_val(192, x0).erf().recip(),
         "f_rerf".to_string(),
-        0.50001,
+        0.5,
     );
     test_method(
         x0,

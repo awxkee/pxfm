@@ -26,371 +26,253 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-#![allow(clippy::too_many_arguments)]
-use crate::bessel::j1_coeffs::{J1_ZEROS, J1_ZEROS_VALUE};
-use crate::bessel::j1f::{j1f_asympt_alpha_recip, j1f_asympt_beta_recip};
+use crate::bessel::j1_coeffs::J1_ZEROS;
 use crate::bessel::j1f_coeffs::J1F_COEFFS;
-use crate::bessel::trigo_bessel::sin_small;
-use crate::double_double::DoubleDouble;
-use crate::rounding::CpuRound;
+use crate::common::{Opq, opaque_consts};
+use crate::sincospi::{GenSinCosPiBackend, SinCosPiBackend};
+use crate::sincospi_tables::SINPI_K_PI_OVER_64;
 
-// PI split in two parts, the first one of 28 bits: its product with a number
-// of at most 25 bits, as any f32 is, is exact.
+// Chebyshev interpolation of 2*J1(pi*sqrt(z))/(pi*sqrt(z)) on [0,(9/8)^2]
+// at 11 nodes. Store the nonconstant coefficients and set c0 = 1.
+static SMALL: Opq<[f64; 10]> = Opq([
+    f64::from_bits(0xbff3_bd3c_c9be_45d9),
+    f64::from_bits(0x3fe0_3c1f_081b_5975),
+    f64::from_bits(0xbfba_b48b_9dcb_6ed3),
+    f64::from_bits(0x3f8a_5b66_5b65_f8b7),
+    f64::from_bits(0xbf51_579c_70b2_64d7),
+    f64::from_bits(0x3f10_4d10_c790_d23b),
+    f64::from_bits(0xbec6_fbb5_d367_bf0f),
+    f64::from_bits(0x3e79_31e5_33d3_9ad7),
+    f64::from_bits(0xbe25_eee1_5161_f400),
+    f64::from_bits(0x3dcb_dc6d_0a66_8703),
+]);
 
-pub(crate) trait JincpifBackend {
-    fn round(&self, x: f64) -> f64;
-    fn polyeval6(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64) -> f64;
-    fn polyeval14(
-        &self,
-        x: f64,
-        a0: f64,
-        a1: f64,
-        a2: f64,
-        a3: f64,
-        a4: f64,
-        a5: f64,
-        a6: f64,
-        a7: f64,
-        a8: f64,
-        a9: f64,
-        a10: f64,
-        a11: f64,
-        a12: f64,
-        a13: f64,
-    ) -> f64;
+// Hankel coefficients a0 = 1, a_k/a_(k-1) = (4 - (2k-1)^2)/(8*k*pi).
+// P omits a0 and stores (-1)^j a_(2j), Q stores (-1)^j a_(2j+1).
+static P: Opq<[f64; 5]> = Opq([
+    f64::from_bits(0x3f88_512c_6c00_9aae),
+    f64::from_bits(0xbf58_40dd_b69b_c03a),
+    f64::from_bits(0x3f47_0f9c_ff34_d88b),
+    f64::from_bits(0xbf47_c5eb_fed0_b155),
+    f64::from_bits(0x3f55_461e_c64b_6151),
+]);
+static Q: Opq<[f64; 6]> = Opq([
+    f64::from_bits(0x3fbe_8ec8_a4ae_acc4),
+    f64::from_bits(0xbf6b_175e_b5fe_958b),
+    f64::from_bits(0x3f4d_b8ec_1b09_e47f),
+    f64::from_bits(0xbf45_a0dd_790b_b397),
+    f64::from_bits(0x3f4d_f41e_8c55_9ea9),
+    f64::from_bits(0xbf60_d055_e685_dcc7),
+]);
+
+#[inline(always)]
+fn near_zero(x: f64, b: &impl SinCosPiBackend) -> f32 {
+    let c = opaque_consts(&SMALL);
+    let z = x * x;
+    let w = z * z;
+    let v = w * w;
+    let t0 = b.fma(z, c[1], c[0]);
+    let t1 = b.fma(z, c[3], c[2]);
+    let t2 = b.fma(z, c[5], c[4]);
+    let t3 = b.fma(z, c[7], c[6]);
+    let t4 = b.fma(z, c[9], c[8]);
+    let p = b.fma(v, b.fma(v, t4, b.fma(w, t3, t2)), b.fma(w, t1, t0));
+    b.fma(z, p, 1.) as f32
 }
 
-struct GenJincpifBackend {}
-
-impl JincpifBackend for GenJincpifBackend {
-    #[inline(always)]
-    fn round(&self, x: f64) -> f64 {
-        x.cpu_round()
-    }
-
-    #[inline(always)]
-    fn polyeval6(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64) -> f64 {
-        use crate::polyeval::f_polyeval6;
-        f_polyeval6(x, a0, a1, a2, a3, a4, a5)
-    }
-
-    #[inline(always)]
-    fn polyeval14(
-        &self,
-        x: f64,
-        a0: f64,
-        a1: f64,
-        a2: f64,
-        a3: f64,
-        a4: f64,
-        a5: f64,
-        a6: f64,
-        a7: f64,
-        a8: f64,
-        a9: f64,
-        a10: f64,
-        a11: f64,
-        a12: f64,
-        a13: f64,
-    ) -> f64 {
-        use crate::polyeval::f_polyeval14;
-        f_polyeval14(
-            x, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13,
-        )
-    }
+#[inline(always)]
+fn middle(x: f64, b: &impl SinCosPiBackend) -> f32 {
+    // Each half-unit interval selects the nearby zero or extremum of J1.
+    // These interval boundaries differ from j1f's. Check all f32 inputs
+    // in both arithmetic modes when changing the shared coefficients.
+    let k = (2. * x) as u32 as usize;
+    let (lo, hi) = J1_ZEROS.0[k];
+    // The high product is exact for f32 x. Keep the low part of pi*x
+    // until after subtraction to preserve precision close to a root.
+    let a = x * f64::from_bits(0x4009_21fb_5400_0000) - f64::from_bits(hi);
+    let r = a + (x * f64::from_bits(0x3e21_0b46_11a6_2633) - f64::from_bits(lo));
+    let c = &J1F_COEFFS.0[k - 1];
+    let pair = |i: usize| b.fma(r, f64::from_bits(c[i + 1]), f64::from_bits(c[i]));
+    let z = r * r;
+    let w = z * z;
+    let t0 = b.fma(z, pair(2), pair(0));
+    let t1 = b.fma(z, pair(6), pair(4));
+    let t2 = b.fma(z, pair(10), pair(8));
+    let p = b.fma(w * w, b.fma(w, pair(12), t2), b.fma(w, t1, t0));
+    (p / (x * std::f64::consts::FRAC_PI_2)) as f32
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-struct FmaJincpifBackend {}
+#[inline(always)]
+fn tail(x: f64, b: &impl SinCosPiBackend) -> f32 {
+    let inv = 1. / x;
+    let z = inv * inv;
+    let w = z * z;
+    let a = opaque_consts(&P);
+    let c = opaque_consts(&Q);
+    let p = b.fma(
+        z,
+        b.fma(
+            w,
+            b.fma(w, a[4], b.fma(z, a[3], a[2])),
+            b.fma(z, a[1], a[0]),
+        ),
+        1.,
+    );
+    let q = inv
+        * b.fma(
+            w,
+            b.fma(w, b.fma(z, c[5], c[4]), b.fma(z, c[3], c[2])),
+            b.fma(z, c[1], c[0]),
+        );
+    // For theta = pi*(x - 1/4), the phase factor is P*sin(theta) + Q*cos(theta).
+    // Reduce to the nearest 1/64 so the residual angle is at most pi/128.
+    let (y, grid) = if cfg!(all(target_arch = "x86", not(target_feature = "sse2"))) {
+        // x87 may retain excess precision after adding the bias.
+        let (y, k) = b.arg_reduce_pi_64_even(x);
+        (y, k as u64)
+    } else {
+        // Adding 2^52 rounds 64*x and leaves the grid index in the low bits.
+        let bias = f64::from_bits(0x4330_0000_0000_0000);
+        let code = b.fma(x, 64., bias);
+        (b.fma(code - bias, -1. / 64., x), code.to_bits())
+    };
+    let k = grid - 16;
+    let s = f64::from_bits(SINPI_K_PI_OVER_64.0[(k & 127) as usize].1);
+    let d = f64::from_bits(SINPI_K_PI_OVER_64.0[((k + 32) & 127) as usize].1);
+    let u = y * std::f64::consts::PI;
+    let r = u * u;
+    let l = u * b.fma(r, b.polyeval3(r, -1. / 6., 1. / 120., -1. / 5040.), 1.);
+    let h = b.fma(r, b.polyeval3(r, -0.5, 1. / 24., -1. / 720.), 1.);
+    let sin = b.fma(s, h, d * l);
+    let cos = b.fma(d, h, -s * l);
+    let v = b.fma(p, sin, q * cos);
+    // 2*sqrt(2)/(pi^2*x^(3/2))
+    let scale = f64::from_bits(0x3fd2_5751_e561_4413) * x.sqrt() * z;
+    (v * scale) as f32
+}
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-impl JincpifBackend for FmaJincpifBackend {
-    #[inline(always)]
-    fn round(&self, x: f64) -> f64 {
-        x.round()
-    }
-
-    #[inline(always)]
-    fn polyeval6(&self, x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64, a5: f64) -> f64 {
-        use crate::polyeval::d_polyeval6;
-        d_polyeval6(x, a0, a1, a2, a3, a4, a5)
-    }
-
-    #[inline(always)]
-    fn polyeval14(
-        &self,
-        x: f64,
-        a0: f64,
-        a1: f64,
-        a2: f64,
-        a3: f64,
-        a4: f64,
-        a5: f64,
-        a6: f64,
-        a7: f64,
-        a8: f64,
-        a9: f64,
-        a10: f64,
-        a11: f64,
-        a12: f64,
-        a13: f64,
-    ) -> f64 {
-        use crate::polyeval::d_polyeval14;
-        d_polyeval14(
-            x, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13,
-        )
+#[inline(always)]
+fn integer(ax: u32, x: f64, b: &impl SinCosPiBackend) -> f32 {
+    // Every f32 >= 2^23 is integral, and from 2^24 onward all are even.
+    // The phase reduces to (-1)^(x+1)*(P-Q)/sqrt(2). Keep through x^-2.
+    let inv = 1. / x;
+    let p = b.fma(
+        inv,
+        b.fma(inv, opaque_consts(&P)[0], -opaque_consts(&Q)[0]),
+        1.,
+    );
+    let scale = f64::from_bits(0x3fc9_f02f_6222_c720) * x.sqrt() * (inv * inv);
+    let y = (scale * p) as f32;
+    if (ax < 0x4b80_0000) & (ax & 1 == 1) {
+        y
+    } else {
+        -y
     }
 }
 
 #[inline(always)]
-fn jincpif_gen<B: JincpifBackend>(x: f32, backend: B) -> f32 {
-    let ux = x.to_bits().wrapping_shl(1);
-    if ux >= 0xffu32 << 24 || ux <= 0x6800_0000u32 {
-        // |x| <= f32::EPSILON, |x| == inf, |x| == NaN
-        if ux <= 0x6800_0000u32 {
-            // |x| == 0
+fn run(input: f32, b: impl SinCosPiBackend) -> f32 {
+    let ax = input.to_bits() & 0x7fff_ffff;
+    if ax <= 0x3f90_0000 {
+        // Return 1 well inside the constant region to avoid widening
+        // subnormals. This keeps the branch predictable for small inputs.
+        if ax <= 0x3300_0000 {
             return 1.;
         }
-        if x.is_infinite() {
-            return 0.;
-        }
-        return x + f32::NAN; // x == NaN
+        return near_zero(input as f64, &b);
     }
-
-    let ax = x.to_bits() & 0x7fff_ffff;
-
-    if ax < 0x429533c2u32 {
-        // |x| < 74.60109
-        if ax <= 0x3e800000u32 {
-            // |x| < 0.25
-            return jincf_near_zero(f32::from_bits(ax), &backend);
-        }
-        let scaled_pix = f32::from_bits(ax) * std::f32::consts::PI; // just test boundaries
-        if scaled_pix < 74.60109 {
-            return jincpif_small_argument(f32::from_bits(ax), &backend);
-        }
+    let x = input.abs() as f64;
+    if ax < 0x41c0_0000 {
+        return middle(x, &b);
     }
-
-    jincpif_asympt(f32::from_bits(ax), &backend) as f32
+    if ax < 0x4b00_0000 {
+        return tail(x, &b);
+    }
+    // First finite magnitude for which the integer tail rounds to -0.
+    if ax >= 0x70b0_a3f4 {
+        if ax >= 0x7f80_0000 {
+            return if input.is_infinite() {
+                0.
+            } else {
+                input + f32::NAN
+            };
+        }
+        return -0.;
+    }
+    integer(ax, x, &b)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
 #[target_feature(enable = "avx", enable = "fma")]
-unsafe fn jincpif_fma_impl(x: f32) -> f32 {
-    jincpif_gen(x, FmaJincpifBackend {})
+unsafe fn fused(x: f32) -> f32 {
+    run(x, crate::sincospi::FmaSinCosPiBackend {})
 }
 
-/// Normalized jinc 2*J1(PI\*x)/(pi\*x)
-///
+/// Normalized jinc `2*J1(π*x)/(π*x)`, with value 1 at zero.
 pub fn f_jincpif(x: f32) -> f32 {
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        jincpif_gen(x, GenJincpifBackend {})
-    }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
     {
         use std::sync::OnceLock;
-        static EXECUTOR: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
-        let q = EXECUTOR.get_or_init(|| {
+        static KERNEL: OnceLock<unsafe fn(f32) -> f32> = OnceLock::new();
+        fn generic(x: f32) -> f32 {
+            run(x, GenSinCosPiBackend {})
+        }
+        let f = KERNEL.get_or_init(|| {
             if std::arch::is_x86_feature_detected!("avx")
                 && std::arch::is_x86_feature_detected!("fma")
             {
-                jincpif_fma_impl
+                fused
             } else {
-                fn def_jincpif(x: f32) -> f32 {
-                    jincpif_gen(x, GenJincpifBackend {})
-                }
-                def_jincpif
+                generic
             }
         });
-        unsafe { q(x) }
+        // SAFETY: the specialized kernel requires both detected features.
+        unsafe { f(x) }
     }
-}
-
-#[inline(always)]
-fn jincf_near_zero<B: JincpifBackend>(x: f32, backend: &B) -> f32 {
-    let dx = x as f64;
-    static OPQ_K: crate::common::Opq<[f64; 10]> = crate::common::Opq([
-        f64::from_bits(0xbfe46cd1822a5aa0),
-        f64::from_bits(0xbfee583c923dc6f4),
-        f64::from_bits(0x3fe3834f47496519),
-        f64::from_bits(0x3fc8118468756e6f),
-        f64::from_bits(0xbfbfaff09f13df88),
-        f64::from_bits(0xbfe46cd1822a4cb0),
-        f64::from_bits(0x3fd2447a026f477a),
-        f64::from_bits(0xbfc6bdf2192404e5),
-        f64::from_bits(0x3fa0cf182218e448),
-        f64::from_bits(0xbf939ab46c3f7a7d),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    // Generated in Wolfram Mathematica:
-    // <<FunctionApproximations`
-    // ClearAll["Global`*"]
-    // f[x_]:=2*BesselJ[1,x*Pi]/(x*Pi)
-    // {err,approx}=MiniMaxApproximation[f[z],{z,{2^-23,0.3},5,5},WorkingPrecision->60]
-    // poly=Numerator[approx][[1]];
-    // coeffs=CoefficientList[poly,z];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    // poly=Denominator[approx][[1]];
-    // coeffs=CoefficientList[poly,z];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    let p_num = backend.polyeval6(
-        dx,
-        f64::from_bits(0x3ff0000000000002),
-        opq_k[0],
-        opq_k[1],
-        opq_k[2],
-        opq_k[3],
-        opq_k[4],
-    );
-    let p_den = backend.polyeval6(
-        dx,
-        f64::from_bits(0x3ff0000000000000),
-        opq_k[5],
-        opq_k[6],
-        opq_k[7],
-        opq_k[8],
-        opq_k[9],
-    );
-    (p_num / p_den) as f32
-}
-
-/// This method on small range searches for nearest zero or extremum.
-/// Then picks stored series expansion at the point end evaluates the poly at the point.
-#[inline(always)]
-fn jincpif_small_argument<B: JincpifBackend>(ox: f32, backend: &B) -> f32 {
-    static OPQ_K: crate::common::Opq<[f64; 3]> = crate::common::Opq([
-        f64::from_bits(0x400921fb54442d18),
-        f64::from_bits(0x400921fb54000000),
-        f64::from_bits(0x3e210b4611a62633),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-
-    let x = ox as f64 * opq_k[0];
-    let x_abs = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
-
-    // let avg_step = 74.60109 / 47.0;
-    // let inv_step = 1.0 / avg_step;
-
-    const INV_STEP: f64 = 0.6300176043004198;
-
-    let inv_scale = x;
-
-    let fx = x_abs * INV_STEP;
-    const J1_ZEROS_COUNT: f64 = (J1_ZEROS.0.len() - 1) as f64;
-    let idx0 = unsafe { fx.min(J1_ZEROS_COUNT).to_int_unchecked::<usize>() };
-    let idx1 = (idx0 + 1).min(J1_ZEROS.0.len() - 1);
-
-    let found_zero0 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx0]);
-    let found_zero1 = DoubleDouble::from_bit_pair(J1_ZEROS.0[idx1]);
-
-    let dist0 = (found_zero0.hi - x_abs).abs();
-    let dist1 = (found_zero1.hi - x_abs).abs();
-
-    let (found_zero, idx, dist) = if dist0 < dist1 {
-        (found_zero0, idx0, dist0)
-    } else {
-        (found_zero1, idx1, dist1)
-    };
-
-    if idx == 0 {
-        return jincf_near_zero(ox, backend);
-    }
-
-    // We hit exact zero, value, better to return it directly
-    if dist == 0. {
-        return (f64::from_bits(J1_ZEROS_VALUE[idx]) / inv_scale * 2.) as f32;
-    }
-
-    let c = &J1F_COEFFS.0[idx - 1];
-
-    // Close to a zero the difference has to be accurate: x * PI is taken as an
-    // exact product.
-    let dox = ox as f64;
-    let r = (dox * opq_k[1] - found_zero.hi) + (dox * opq_k[2] - found_zero.lo);
-
-    let p = backend.polyeval14(
-        r,
-        f64::from_bits(c[0]),
-        f64::from_bits(c[1]),
-        f64::from_bits(c[2]),
-        f64::from_bits(c[3]),
-        f64::from_bits(c[4]),
-        f64::from_bits(c[5]),
-        f64::from_bits(c[6]),
-        f64::from_bits(c[7]),
-        f64::from_bits(c[8]),
-        f64::from_bits(c[9]),
-        f64::from_bits(c[10]),
-        f64::from_bits(c[11]),
-        f64::from_bits(c[12]),
-        f64::from_bits(c[13]),
-    );
-
-    (p / inv_scale * 2.) as f32
-}
-
-/*
-   Evaluates:
-   J1 = sqrt(2/(PI*x)) * beta(x) * cos(x - 3*PI/4 - alpha(x))
-   discarding 1*PI/2 using identities gives:
-   J1 = sqrt(2/(PI*x)) * beta(x) * sin(x - PI/4 - alpha(x))
-
-   to avoid squashing small (-PI/4 - alpha(x)) into a large x actual expansion is:
-
-   J1 = sqrt(2/(PI*x)) * beta(x) * sin((x mod 2*PI) - PI/4 - alpha(x))
-*/
-#[inline(always)]
-pub(crate) fn jincpif_asympt<B: JincpifBackend>(x: f32, backend: &B) -> f64 {
-    let dox = x as f64;
-    static OPQ_K: crate::common::Opq<[f64; 4]> = crate::common::Opq([
-        f64::from_bits(0x400921fb54442d18),
-        f64::from_bits(0x400921fb54000000),
-        f64::from_bits(0x3e210b4611a62633),
-        f64::from_bits(0x3fd25751e5614413),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-    let dx = dox * opq_k[0];
-    let recip = 1. / dx;
-
-    let alpha = j1f_asympt_alpha_recip(recip);
-    let beta = j1f_asympt_beta_recip(recip);
-
-    // The argument is a multiple of PI, so the reduction is done before
-    // multiplying by PI, where it is exact:
-    // k = round(x), q = (x - k) - 1/4, then
-    // sin(x * PI - PI / 4 - alpha) = (-1)^k * sin(q * PI - alpha).
-    let kd = backend.round(dox);
-    let q = (dox - kd) - 0.25;
-    // Parity of k: any f32 above 2^24 is an even integer, so k is clamped
-    // to keep the conversion in range.
-    let k = unsafe { kd.min(1073741824.).to_int_unchecked::<i64>() };
-    let sign = (k as u64 & 1) << 63;
-
-    // Zeros of J1(PI * x) are close to x = k + 1/4, where q is 0 or tiny and
-    // q * PI cancels with alpha: q * PI is taken as an exact product, and the
-    // reduction above never leaves a multiple of PI in it, to keep the
-    // difference accurate.
-    let hi = q * opq_k[1];
-    let lo = q * opq_k[2];
-    let r0 = (hi - alpha) + lo;
-
-    let m_sin = sin_small(r0);
-
-    // 2 * sqrt(2 / (PI * (x * PI))) / (x * PI) = 2^(3/2) / PI^2 * sqrt(x) / x^2,
-    // with 1 / x = PI * recip.
-    let inv_x = recip * opq_k[0];
-    let z0 = beta * m_sin;
-    let scale = (opq_k[3] * dox.sqrt()) * (inv_x * inv_x);
-    f64::from_bits((scale * z0).to_bits() ^ sign)
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    run(x, GenSinCosPiBackend {})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_jincpif_boundaries() {
+        // Rounded with MPFR at the unity, polynomial, integer and underflow boundaries.
+        for (bits, expected) in [
+            (0x3922_f983, 0x3f80_0000),
+            (0x3922_f984, 0x3f7f_ffff),
+            (0x3f80_0000, 0x3e39_8a55),
+            (0x3f80_0001, 0x3e39_8a4d),
+            (0x3f90_0000, 0x3d8e_8ae8),
+            (0x3f90_0001, 0x3d8e_8adb),
+            (0x41bf_ffff, 0xbae0_c946),
+            (0x41c0_0000, 0xbae0_c8eb),
+            (0x4aff_ffff, 0xad12_ba90),
+            (0x4b00_0000, 0xad12_ba8f),
+            (0x4b00_0001, 0x2d12_ba8d),
+            (0x4b7f_ffff, 0x2c4f_817c),
+            (0x4b80_0000, 0xac4f_817b),
+            (0x70b0_a3f3, 0x8000_0001),
+            (0x70b0_a3f4, 0x8000_0000),
+            (0x7f7f_ffff, 0x8000_0000),
+            (0x7f80_0000, 0x0000_0000),
+        ] {
+            let x = f32::from_bits(bits);
+            assert_eq!(f_jincpif(x).to_bits(), expected, "x = {x:e}");
+            assert_eq!(f_jincpif(-x).to_bits(), expected, "x = -{x:e}");
+        }
+    }
 
     #[test]
     fn test_jincpif() {
