@@ -29,21 +29,80 @@
 
 use crate::double_double::DoubleDouble;
 use crate::exponents::{ExpfBackend, GenericExpfBackend};
-use crate::hyperbolic::hyp_core::{
-    div_residual, exp_arg, exp_lo, exp2_dd, odd_series, odd_series2, pow2i,
-};
-use crate::hyperbolic::tanh_dyadic;
+use crate::hyperbolic::hyp_core::odd_series;
+use crate::hyperbolic::tanh_table::TANH_TABLE;
 
-/// (tanh(x)/x - 1 + x^2/3)/x^4 in y = x^2 for y <= 1/64, relative error 2^-56 (Sollya).
-static TANH_Q: crate::common::Opq<[f64; 7]> = crate::common::Opq([
-    f64::from_bits(0x3fc1111111111111),
-    f64::from_bits(0xbfaba1ba1ba1b83a),
-    f64::from_bits(0x3f9664f488247428),
-    f64::from_bits(0xbf8226e3489f007c),
-    f64::from_bits(0x3f6d6d26458ec4cb),
-    f64::from_bits(0xbf57d092dfc208cf),
-    f64::from_bits(0x3f419b58d1dce77c),
-]);
+// Retry the midpoint comparison with 192 fractional bits. The products
+// before rescaling need 384 bits. Work backwards through the series for
+// 1 - exp(-z) so only division by a single word is needed.
+#[cold]
+#[inline(never)]
+fn refine(x: f64, lo: f64) -> f64 {
+    use crate::bigint::Big;
+    type Fixed = Big<6>;
+    fn scaled(x: f64, midpoint: bool) -> Fixed {
+        let bits = x.to_bits();
+        let sig = (1 << 52) | (bits & ((1 << 52) - 1));
+        Fixed::from_u64(2 * sig + midpoint as u64).shl((bits >> 52) as usize + 192 - 1023 - 53)
+    }
+    let z = scaled(x, false).shr(8);
+    let mut u = Fixed::ZERO;
+    for k in (1..=27).rev() {
+        u = z.sub(&z.mul(&u).shr(192)).div_word(k);
+    }
+    for _ in 0..9 {
+        u = u.add(&u).sub(&u.mul(&u).shr(192));
+    }
+    let m = scaled(lo, true);
+    let above = u.add(&u.mul(&m).shr(192)).cmp(&m.add(&m)).is_gt();
+    f64::from_bits(lo.to_bits() + above as u64)
+}
+
+// Round both ends of the error interval. A disagreement leaves exactly
+// one midpoint to test. The small series works on signed arguments.
+#[inline(always)]
+fn finish_small(x: f64, lo: f64, hi: f64) -> f64 {
+    if lo == hi {
+        return lo;
+    }
+    resolve_signed(x, lo, hi)
+}
+
+#[cold]
+#[inline(never)]
+fn resolve_signed(x: f64, lo: f64, hi: f64) -> f64 {
+    debug_assert_eq!(lo.to_bits().abs_diff(hi.to_bits()), 1);
+    resolve(x.abs(), lo.abs().min(hi.abs())).copysign(x)
+}
+
+// For u = 1 - exp(-2x) and m the midpoint above lo, tanh(x) > m
+// exactly when (1 + m)*u > 2m. Work with 128 fractional bits throughout.
+// Compute u first at z = x/256 < 0.075, then double the argument nine times.
+#[inline(always)]
+fn resolve(x: f64, lo: f64) -> f64 {
+    use crate::dyadic_float::mulhi_u128 as mul;
+    // Both arguments are normal. Appending one bit to the significand
+    // represents the midpoint exactly, including at a binade boundary.
+    fn frac(v: f64, mid: bool) -> u128 {
+        let b = v.to_bits();
+        let m = (1 << 52) | (b & ((1 << 52) - 1));
+        ((2 * m + mid as u64) as u128) << ((b >> 52) + 128 - 1023 - 53)
+    }
+    let z = frac(x * (1. / 256.), false);
+    let mut u = crate::exponents::one_minus_exp_neg_q128(z);
+    for _ in 0..9 {
+        u += u - mul(u, u);
+    }
+    let m = frac(lo, true);
+    // Rearrange to avoid an integer bit. If u < m the comparison
+    // already favors lo. See notes/tanh_bounds.py for the error budget.
+    let a = u.saturating_sub(m);
+    let b = m - mul(m, u);
+    if a.abs_diff(b) <= 4096 {
+        return refine(x, lo);
+    }
+    f64::from_bits(lo.to_bits() + (a > b) as u64)
+}
 
 /// (tanh(x)/x - 1 + x^2/3 - 2x^4/15)/x^6 in y = x^2 for y <= 1/16, relative error
 /// 2^-54.2 (Sollya).
@@ -60,21 +119,13 @@ static TANH_Q3: crate::common::Opq<[f64; 8]> = crate::common::Opq([
 
 const M_THIRD: DoubleDouble = DoubleDouble::from_bit_pair((0xbc75555555555555, 0xbfd5555555555555));
 
-#[cold]
-#[inline(never)]
-fn tanh_hard(x: f64) -> f64 {
-    f64::copysign(tanh_dyadic(x.abs()), x)
-}
-
-/// tanh for |x| < 2^-7, zero and subnormals included: x - x*y*P(y),
-/// P = 1/3 - 2y/15 + 17y^2/315 - 62y^3/2835, all in double (subtracted, so that
-/// -0 comes out of lb). The roundings of y, x*y, P (with 1/3) and l give below
-/// 4.5*2^-53 of |x*y*P| <= 0.3334|x*y|, the rounding of l +- e 0.34*2^-53|x*y| and
-/// the truncation 2^-62|x*y|: below 2^-52.1|x*y|.
+/// For 2^-27 <= |x| < 2^-9, compute x - x*y*P(y) in binary64.
+/// Here y = x^2 and P = 1/3 - 2y/15 + 17y^2/315. The first omitted
+/// term is at most (62/2835)*2^-54. Including rounding of the endpoints,
+/// the error stays below 2^-51.5 * |x|^3.
 #[inline(always)]
 fn tanh_tiny<B: ExpfBackend>(x: f64, bk: &B) -> f64 {
-    static OPQ_T: crate::common::Opq<[f64; 5]> = crate::common::Opq([
-        f64::from_bits(0xbf9664f4882c10fa), // -62/2835
+    static OPQ_T: crate::common::Opq<[f64; 4]> = crate::common::Opq([
         f64::from_bits(0x3faba1ba1ba1ba1c), // 17/315
         f64::from_bits(0xbfc1111111111111), // -2/15
         f64::from_bits(0x3fd5555555555555), // 1/3
@@ -82,172 +133,126 @@ fn tanh_tiny<B: ExpfBackend>(x: f64, bk: &B) -> f64 {
     ]);
     let k = crate::common::opaque_consts(&OPQ_T);
     let y = x * x;
-    let p = bk.fma(y, bk.fma(y, bk.fma(y, k[0], k[1]), k[2]), k[3]);
+    let p = bk.fma(y, bk.fma(y, k[0], k[1]), k[2]);
     let xy = x * y;
     let l = xy * p;
-    let e = xy.abs() * k[4];
+    let e = xy.abs() * k[3];
     let ub = x - (l - e);
     let lb = x - (l + e);
-    if ub == lb {
-        return lb;
-    }
-    tanh_hard(x)
+    finish_small(x, lb, ub)
 }
 
 #[inline(always)]
-fn tanh_gen<B: ExpfBackend>(x: f64, bk: &B) -> f64 {
-    let ax = x.abs();
-    let aix = ax.to_bits();
-    if aix >= 0x40330fc1931f09ca {
-        // |x| >= 0x1.30fc1931f09cap+4: tanh(x) rounds to +-1 to nearest
-        if aix < 0x7ff0000000000000 {
-            return f64::copysign(1.0 - f64::from_bits(0x3c80000000000000), x);
-        }
-        if aix == 0x7ff0000000000000 {
-            return f64::copysign(1.0, x);
-        }
-        return x + x; // nan
+fn small<B: ExpfBackend>(x: f64, bk: &B) -> f64 {
+    if x.abs().to_bits() < 0.001953125f64.to_bits() {
+        return tanh_tiny(x, bk);
     }
-    if aix < 0x3fd0000000000000 {
-        if aix < 0x3f80000000000000 {
-            return tanh_tiny(x, bk);
-        }
-        // 2^-7 <= |x| < 1/4
-        let x2 = bk.exact_mult(x, x);
-        let y = x2.hi;
-        let y2 = y * y;
-        let y4 = y2 * y2;
-        let (h, l, e) = if aix < 0x3fc0000000000000 {
-            // |x| < 1/8: x + x^3*(-1/3 + y*Q(y))
-            let k = crate::common::opaque_consts(&TANH_Q);
-            let q = bk.fma(
-                y4,
-                bk.fma(y2, k[6], bk.fma(y, k[5], k[4])),
-                bk.fma(y2, bk.fma(y, k[3], k[2]), bk.fma(y, k[1], k[0])),
-            );
-            let (h, l, x4) = odd_series(x, x2, M_THIRD, q, bk);
-            // odd_series: 2^-50.6|x*x^4*Q| with Q < 0.134, and the error of q (2^-56,
-            // 1.5*2^-53): below 0.92*2^-53|x|*x^4, plus 2^-102|x|
-            let e = ax
-                * bk.fma(
-                    x4,
-                    f64::from_bits(0x3cb6a09e667f3bcd), // 2^-51.5
-                    f64::from_bits(0x39b0000000000000), // 2^-100
-                );
-            (h, l, e)
-        } else {
-            // 1/8 <= |x| < 1/4: x + x^3*(-1/3 + 2y/15 + y^2*Q3(y))
-            let k = crate::common::opaque_consts(&TANH_Q3);
-            let q = bk.fma(
-                y4,
-                bk.fma(y2, bk.fma(y, k[7], k[6]), bk.fma(y, k[5], k[4])),
-                bk.fma(y2, bk.fma(y, k[3], k[2]), bk.fma(y, k[1], k[0])),
-            );
-            const C2: DoubleDouble =
-                DoubleDouble::from_bit_pair((0x3c41111111111111, 0x3fc1111111111111));
-            let (h, l, x6) = odd_series2(x, x2, M_THIRD, C2, q, bk);
-            // odd_series2: 7*2^-53|x*x^6*Q3| with |Q3| < 0.054, and the error of q
-            // (2^-54.2, 1.5*2^-53): below 0.48*2^-53|x|*x^6, plus 2^-102|x|
-            let e = ax
-                * bk.fma(
-                    x6,
-                    f64::from_bits(0x3ca6a09e667f3bcd), // 2^-53.5
-                    f64::from_bits(0x39b0000000000000), // 2^-100
-                );
-            (h, l, e)
-        };
-        let ub = h + (l + e);
-        let lb = h + (l - e);
-        if ub == lb {
-            return lb;
-        }
-        return tanh_hard(x);
-    }
-    // E = e^(2|x|) = 2^ie*(zh + lo): the absolute error of zh + lo is below 2.1*2^-68
-    // (3.8*2^-68 without FMA) for zh in [1, 2), see sinh.
-    let a = exp_arg(2.0 * ax, bk);
-    let (ie, zh, zl) = exp2_dd(a.kd, bk);
-    let lo = exp_lo(zh, zl, &a, bk);
-    let sp = pow2i(ie);
-    let el = lo * sp;
-    if aix < 0x3fe199999999999a {
-        // 1/4 <= |x| < 0.55: tanh = M/(M + 2), M = E - 1, ie is 0 or 1 and
-        // mh = zh*2^ie - 1 in [0.64, 2.01] is exact
-        let mh = zh * sp - 1.0;
-        let s = mh + 2.0;
-        let serr = (2.0 - s) + mh;
-        // D = M + 2 = dh + dl normalized, so the quotient needs no second-order term
-        let dh = s + el;
-        let dl = ((s - dh) + el) + serr;
-        let nh = mh + el;
-        let nl = (mh - nh) + el;
-        let rinv = 1.0 / dh;
-        let qh = nh * rinv;
-        // (N - qh*D)/D, with nh - qh*dh exact
-        let r0 = div_residual(nh, qh, dh, bk);
-        let ql = bk.fma(-qh, dl, r0 + nl) * rinv;
-        // The error of M, 2^ie*2.1*2^-68 (3.8 without FMA), scaled by d(M/(M+2))/dM =
-        // 2/(M + 2)^2 (below 0.285, 0.222 for ie = 1): below 2^-68.1 (2^-67.2); the
-        // other roundings are below 2^-104.
-        let e = if B::HAS_FMA {
-            f64::from_bits(0x3bc6a09e667f3bcd) // 2^-66.5
-        } else {
-            f64::from_bits(0x3bd0000000000000) // 2^-66
-        };
-        let ub = qh + (ql + e);
-        let lb = qh + (ql - e);
-        if ub == lb {
-            return f64::copysign(lb, x);
-        }
-        return tanh_hard(x);
-    }
-    // 0.55 <= |x| < 19.07: tanh = 1 - 2/(E + 1), E >= 3
-    let eh = zh * sp;
-    let s = eh + 1.0;
-    if aix >= 0x4016000000000000 {
-        // |x| >= 5.5: r = 2/(E + 1) < 2^-14.8 is needed only to about 2^-51 relative.
-        // The roundings of s, dh and r, and that of r -+ e, with the error of E: below
-        // 4.02*2^-53 relative.
-        let r = 2.0 / (s + el);
-        let e = r * f64::from_bits(0x3cc6a09e667f3bcd); // 2^-50.5
-        let ub = 1.0 - (r - e);
-        let lb = 1.0 - (r + e);
-        if ub == lb {
-            return f64::copysign(lb, x);
-        }
-        return tanh_hard(x);
-    }
-    let serr = (eh - s) + 1.0;
-    let dh = s + el;
-    let dl = ((s - dh) + el) + serr;
-    let rinv = 1.0 / dh;
-    let rh = 2.0 * rinv;
-    // (2 - rh*D)/D, with 2 - rh*dh exact
-    let r0 = div_residual(2.0, rh, dh, bk);
-    let rl = bk.fma(-rh, dl, r0) * rinv;
-    let hi = 1.0 - rh;
-    let lo = ((1.0 - hi) - rh) - rl;
-    // r = 2/(E + 1) <= 1/2 has the relative error of E, below 2.1*2^-68 (3.8 without
-    // FMA), so an absolute error below rh*2^-66.9 (rh*2^-66.1); the other roundings are
-    // below 2^-100.
-    let e = bk.fma(
-        rh,
-        if B::HAS_FMA {
-            f64::from_bits(0x3bd0000000000000) // 2^-66
-        } else {
-            f64::from_bits(0x3bd6a09e667f3bcd) // 2^-65.5
-        },
-        f64::from_bits(0x39b0000000000000), // 2^-100
+    let x2 = bk.exact_mult(x, x);
+    let y = x2.hi;
+    let y2 = y * y;
+    let y4 = y2 * y2;
+    // 2^-9 <= |x| < 1/4: x + x^3*(-1/3 + 2y/15 + y^2*Q3(y))
+    let k = crate::common::opaque_consts(&TANH_Q3);
+    let q = bk.fma(
+        y4,
+        bk.fma(y2, bk.fma(y, k[7], k[6]), bk.fma(y, k[5], k[4])),
+        bk.fma(y2, bk.fma(y, k[3], k[2]), bk.fma(y, k[1], k[0])),
     );
-    let ub = hi + (lo + e);
-    let lb = hi + (lo - e);
-    if ub == lb {
-        return f64::copysign(lb, x);
-    }
-    tanh_hard(x)
+
+    let q = bk.fma(y, q, f64::from_bits(0x3fc1_1111_1111_1111));
+    let (h, l) = if B::HAS_FMA {
+        // Fold the cubic term into x and recover its residual with an FMA.
+        let c = bk.exact_mult(y, M_THIRD.hi);
+        let h = bk.fma(x, c.hi, x);
+        let e = bk.fma(x, c.hi, x - h);
+        let cl = c.lo + bk.fma(y, M_THIRD.lo, x2.lo * M_THIRD.hi);
+        (h, bk.fma(x, bk.fma(y2, q, cl), e))
+    } else {
+        let (h, l, _) = odd_series(x, x2, M_THIRD, q, bk);
+        (h, l)
+    };
+    // The cubic term is compensated. Allow 2 unit roundoffs on |x|^5
+    // for the remaining terms and 2^-100 on |x| for the low parts.
+    let e = x.abs()
+        * bk.fma(
+            y2,
+            f64::from_bits(0x3cb0_0000_0000_0000), // 2^-52
+            f64::from_bits(0x39b0_0000_0000_0000), // 2^-100
+        );
+    finish_small(x, h + (l - e), h + (l + e))
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+// For t = tanh(center), a = 1 - t^2 and d = x - center, the addition
+// formula gives tanh(x) = t + a*d/(1+q), where q = t*d + d*coth(d) - 1.
+// Split off the linear term so the division only affects the O(d^2) tail.
+#[inline(always)]
+fn direct<B: ExpfBackend>(value: f64, b: &B) -> f64 {
+    let x = value.abs();
+    // Keep five fraction bits and round to the nearest center. The
+    // subtraction is exact, with |d| <= 1/8 below 15.875 and <= 1/4 above.
+    const SHIFT: u32 = 47;
+    let r = x.to_bits() + (1 << (SHIFT - 1));
+    let index = ((r >> SHIFT) - (0.25f64.to_bits() >> SHIFT)) as usize;
+    let center = f64::from_bits((r >> SHIFT) << SHIFT);
+    let d = x - center;
+    let (lo, hi, bl, bh) = TANH_TABLE.0[index];
+    let t = f64::from_bits(hi);
+    let l = f64::from_bits(lo);
+    let a = f64::from_bits(bh);
+    let al = f64::from_bits(bl);
+    // t and h are within a factor of two, so t - h is exact.
+    let (h, e) = if B::HAS_FMA {
+        let h = b.fma(a, d, t);
+        (h, b.fma(a, d, t - h))
+    } else {
+        let p = b.exact_mult(a, d);
+        let h = t + p.hi;
+        (h, ((t - h) + p.hi) + p.lo)
+    };
+    let low = e + b.fma(al, d, l);
+
+    // v approximates (d*coth(d) - 1)/d^2 through d^8.
+    static COEFFS: crate::common::Opq<[f64; 7]> = crate::common::Opq([
+        2.0 / 93555.0,
+        -1.0 / 4725.0,
+        2.0 / 945.0,
+        -1.0 / 45.0,
+        1.0 / 3.0,
+        f64::from_bits(0x3ce0_0000_0000_0000), // 2^-48
+        f64::from_bits(0x3a80_0000_0000_0000), // 2^-87
+    ]);
+    let k = crate::common::opaque_consts(&COEFFS);
+    let z = d * d;
+    let w = z * z;
+    let v = b.fma(w, b.fma(z, k[0], k[1]), b.fma(z, k[2], k[3]));
+    let v = b.fma(z, v, k[4]);
+    let q = d * b.fma(d, v, t);
+    let c = q / (1. + q);
+    let tail = b.fma(-a * d, c, low);
+
+    // Allow 32 unit roundoffs on the tail scale, plus 2^-87*x for
+    // the split linear term and truncation in the widest intervals.
+    let bound = (t + d.abs()) * z * a * k[5] + x * k[6];
+    let lower = h + (tail - bound);
+    let upper = h + (tail + bound);
+    if lower == upper {
+        return lower.copysign(value);
+    }
+    resolve_signed(value, lower, upper)
+}
+
+#[inline(always)]
+fn tanh_gen<B: ExpfBackend>(x: f64, b: &B) -> f64 {
+    if x.abs().to_bits() < 0.25f64.to_bits() {
+        return small(x, b);
+    }
+    direct(x, b)
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "fma")
+))]
 #[target_feature(enable = "avx", enable = "fma")]
 unsafe fn tanh_fma_impl(x: f64) -> f64 {
     use crate::exponents::FmaBackend;
@@ -258,11 +263,32 @@ unsafe fn tanh_fma_impl(x: f64) -> f64 {
 ///
 /// Correctly rounded (to nearest).
 pub fn f_tanh(x: f64) -> f64 {
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    // Below 2^-27, |x - tanh(x)| <= |x|^3/3 is below half an ulp.
+    // SAT is the first binary64 argument with tanh(x) above 1 - 2^-54.
+    const MIN: f64 = f64::from_bits(0x3e40_0000_0000_0000);
+    const SAT: f64 = f64::from_bits(0x4033_0fc1_931f_09ca);
+    if x.abs().to_bits() < MIN.to_bits() {
+        return x;
+    }
+    if x.abs().to_bits() >= SAT.to_bits() {
+        return if x.is_nan() {
+            x + x
+        } else {
+            1.0f64.copysign(x)
+        };
+    }
+
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
     {
         tanh_gen(x, &GenericExpfBackend {})
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
     {
         use std::sync::OnceLock;
         static EXECUTOR: OnceLock<unsafe fn(f64) -> f64> = OnceLock::new();
@@ -296,5 +322,53 @@ mod tests {
         assert_eq!(f_tanh(-3.0), -0.9950547536867305);
         assert_eq!(f_tanh(20.0), 1.0);
         assert!(f_tanh(f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn rounding_boundaries() {
+        for (input, expected) in [
+            (0, 0),
+            (1, 1),
+            (0x3e40_0000_0000_0000, 0x3e40_0000_0000_0000),
+            (0x3e4d_12ed_0af1_a27f, 0x3e4d_12ed_0af1_a27f),
+            (0x3e4d_12ed_0af1_a280, 0x3e4d_12ed_0af1_a27f),
+            (0x3f5f_ffff_ffff_ffff, 0x3f5f_fffd_5555_9999),
+            (0x3f60_0000_0000_0000, 0x3f5f_fffd_5555_999a),
+            (0x3f60_0000_0000_0001, 0x3f5f_fffd_5555_999c),
+            (0x3fcf_ffff_ffff_ffff, 0x3fcf_597e_a69a_1c85),
+            (0x3fd0_0000_0000_0000, 0x3fcf_597e_a69a_1c86),
+            (0x3fd0_0000_0000_0001, 0x3fcf_597e_a69a_1c88),
+            (0x3fef_c000_0000_0000, 0x3fe8_43f0_cdb5_9a51),
+            (0x402f_c000_0000_0000, 0x3fef_ffff_ffff_fedb),
+            (0x4033_0fc1_931f_09c9, 0x3fef_ffff_ffff_ffff),
+            (0x4033_0fc1_931f_09ca, 0x3ff0_0000_0000_0000),
+            (0x7ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+        ] {
+            for sign in [0, 1 << 63] {
+                let x = f64::from_bits(input | sign);
+                assert_eq!(f_tanh(x).to_bits(), expected | sign, "tanh({x:e})");
+            }
+        }
+    }
+
+    #[test]
+    fn near_midpoints() {
+        // MPFR results. The first is within 1.2e-24 ulp of a midpoint.
+        for (input, expected, rounded_up) in [
+            (0x3e9e_0000_0000_00e1, 0x3e9d_ffff_ffff_feaf, true),
+            (0x3e9e_1229_55a0_ed8e, 0x3e9e_1229_55a0_eb57, false),
+            (0x3fbf_9d47_3a2e_c428, 0x3fbf_7462_90a7_1bb4, true),
+            (0x3fe8_ae38_5f57_a774, 0x3fe4_b9ad_50ef_9657, false),
+            (0x4007_5c19_4f03_3b8b, 0x3fef_d07a_1794_294a, true),
+            (0x402d_d3c9_b972_acd7, 0x3fef_ffff_ffff_f82d, true),
+            (0x402f_09f3_495d_b4e9, 0x3fef_ffff_ffff_fdab, false),
+        ] {
+            let x = f64::from_bits(input);
+            let lo = f64::from_bits(expected - rounded_up as u64);
+            assert_eq!(resolve(x, lo).to_bits(), expected);
+            assert_eq!(refine(x, lo).to_bits(), expected);
+            assert_eq!(f_tanh(x).to_bits(), expected);
+            assert_eq!(f_tanh(-x).to_bits(), expected | (1 << 63));
+        }
     }
 }

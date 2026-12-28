@@ -35,6 +35,7 @@ mod erfcxf;
 mod erff;
 mod erffc;
 mod inverf;
+mod inverf_tables;
 mod inverfc;
 mod inverfcf;
 mod inverff;

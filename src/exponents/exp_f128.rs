@@ -30,6 +30,41 @@ use crate::common::f_fmla;
 use crate::double_double::DoubleDouble;
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
 
+/// Compute 1 - exp(-z) for 0 < z < 0.075 with 128 fractional bits.
+#[inline(always)]
+pub(crate) fn one_minus_exp_neg_q128(z: u128) -> u128 {
+    use crate::dyadic_float::mulhi_u128 as mul;
+    // Round 2^128/k! to nearest, for k = 2..=21.
+    const C: [u128; 20] = [
+        0x80000000000000000000000000000000,
+        0x2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab,
+        0x0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab,
+        0x02222222222222222222222222222222,
+        0x005b05b05b05b05b05b05b05b05b05b0,
+        0x000d00d00d00d00d00d00d00d00d00d0,
+        0x0001a01a01a01a01a01a01a01a01a01a,
+        0x00002e3bc74aad8e671f5583911ca003,
+        0x0000049f93edde27d71cbbc05b4fa99a,
+        0x0000006b99159fd5138e3f9d1f92e0df,
+        0x00000008f76c77fc6c4bdaa26d4c3d68,
+        0x00000000b092309d43684be51c198e92,
+        0x000000000c9cba54603e4e905d6f8a2f,
+        0x0000000000d73f9f399dc0f88ec32b58,
+        0x00000000000d73f9f399dc0f88ec32b6,
+        0x000000000000ca963b81856a53593029,
+        0x0000000000000b413c31dcbecbbdd802,
+        0x0000000000000097a4da340a0ab92651,
+        0x0000000000000007950ae900808941ea,
+        0x00000000000000005c6e3bdb73d5c630,
+    ];
+
+    let mut p = C[19];
+    for &c in C[..19].iter().rev() {
+        p = c - mul(p, z);
+    }
+    z - mul(z, mul(z, p))
+}
+
 #[inline]
 fn poly_exp_f128(x: DyadicFloat128) -> DyadicFloat128 {
     static COEFFS_128: [DyadicFloat128; 8] = [

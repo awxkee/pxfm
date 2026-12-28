@@ -2146,30 +2146,26 @@ pub(crate) static LGAMMA_NEG_ZEROS: crate::common::Al16<[[u64; 15]; 26]> = crate
     ],
 ]);
 
-/// Taylor coefficients of sin(pi*y)/y in y^2, (lo, hi) pairs
-pub(crate) static LGAMMA_SINPI_TAYLOR: crate::common::Al16<[(u64, u64); 8]> =
-    crate::common::Al16([
-        (0x3ca1a62633145c07, 0x400921fb54442d18),
-        (0x3cb05511c68476a8, 0xc014abbce625be53),
-        (0xbc96dc0cbddb0fc3, 0x400466bc6775aae2),
-        (0x3c8066847a026e69, 0xbfe32d2cce62bd86),
-        (0xbc51be14e6e8854a, 0x3fb50783487ee782),
-        (0xbc188ef203b0a336, 0xbf7e3074fde8871f),
-        (0x3bc94682b2571263, 0x3f3e8f434d018d63),
-        (0x3b9bab97c50b4cd0, 0xbef6fadb9f155744),
-    ]);
-
-/// Taylor coefficients of cos(pi*y) in y^2, (lo, hi) pairs
-pub(crate) static LGAMMA_COSPI_TAYLOR: crate::common::Al16<[(u64, u64); 8]> =
+/// Taylor coefficients of sin(pi*y)/(pi*y) in y^2, (lo, hi) pairs
+pub(crate) static LGAMMA_SINC_TAYLOR: crate::common::Al16<[(u64, u64); 17]> =
     crate::common::Al16([
         (0x0000000000000000, 0x3ff0000000000000),
-        (0xbcb692b71366cc04, 0xc013bd3cc9be45de),
-        (0xbcb32b33f87fc145, 0x40103c1f081b5ac4),
-        (0x3c4d582920937625, 0xbff55d3c7e3cbffa),
-        (0xbc37362f495c096d, 0x3fce1f506891babb),
-        (0x3c35961232276df6, 0xbf9a6d1f2a204a8c),
-        (0xbbfc8a14c8bd6bc5, 0x3f5f9d38a3763cc3),
-        (0xbba6de1e0a0c23b9, 0xbf1b6e24f44b128f),
+        (0xbc81873d8912200c, 0xbffa51a6625307d3),
+        (0x3c8487acd8cd312c, 0x3fe9f9cb402bc46c),
+        (0x3c5461b9cb783f4c, 0xbfc86a8e4720db67),
+        (0x3c27494ad340e176, 0x3f9ac6805cf350a6),
+        (0xbc09073895b4c74d, 0xbf633816aa4607ab),
+        (0x3bc0e61a9828f8c2, 0x3f2374719fab3915),
+        (0x3b71ababb65fecf3, 0xbedd42498d1ce099),
+        (0x3b3c9302ba499e77, 0x3e90fc992ff39e13),
+        (0x3acaaa1a2bd821cb, 0xbe3f5f9d970ca6df),
+        (0x3a850c98c7a1a08c, 0x3de79788684225ea),
+        (0xba09704c5a23d371, 0xbd8d7353939082fe),
+        (0x39cac6970599cfe4, 0x3d2f0115b37351eb),
+        (0x3947ab6cd5e57341, 0xbccbe5bbb762c2f9),
+        (0x38e305663fab5b72, 0x3c65b38da2f2e943),
+        (0xb85758a0fc166b86, 0xbbfd7aa5d6c0d77f),
+        (0x380e96ff7c8d7aae, 0x3b91a216298364b3),
     ]);
 
 /// Taylor coefficients of lgamma(2 + u) / u, (lo, hi) pairs

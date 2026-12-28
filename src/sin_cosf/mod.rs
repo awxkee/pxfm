@@ -43,6 +43,8 @@ mod sinf;
 mod sinmxf;
 mod sinpif;
 
+#[cfg(feature = "gamma")]
+pub(crate) use argument_reduction::round_small;
 pub use cosf::f_cosf;
 pub use cosm1f::f_cosm1f;
 pub use cospif::f_cospif;
@@ -56,5 +58,3 @@ pub use sincpif::f_sincpif;
 pub use sinf::f_sinf;
 pub use sinmxf::f_sinmxf;
 pub use sinpif::f_sinpif;
-#[cfg(feature = "gamma")]
-pub(crate) use sinpif::fast_sinpif;

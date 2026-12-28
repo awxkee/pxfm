@@ -26,235 +26,332 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dyad_fmla, f_fmla};
+use super::inverf_tables::{ANCHORS, INV_FACT, POLY, Polynomial};
 use crate::double_double::DoubleDouble;
-use crate::err::erf::{erf_accurate, erf_fast};
-use crate::err::inverfc::inverfc_tail;
-use crate::f_exp;
-use crate::polyeval::{f_polyeval4, f_polyeval7, f_polyeval9, f_polyeval10};
+use crate::dyadic_float::{DyadicFloat128, DyadicSign};
+use crate::exponents::{ExpfBackend, GenericExpfBackend};
+use crate::pow_exec::pow_log_1_b;
 
-/// sqrt(pi)/2, the derivative of erfinv at 0, as a double-double.
+/// sqrt(pi)/2, the derivative of erfinv at zero.
 pub(crate) const SQRT_PI_OVER_2: DoubleDouble =
     DoubleDouble::from_bit_pair((0xbc8618f13eb7ca89, 0x3fec5bf891b4ef6b));
 
-/// Rounds y + d to the nearest double, where d is a Newton correction of y
-/// toward erfinv(x), computed from an accurate erf(y).
-///
-/// One Newton step on erf(y) = x leaves an error of about y * e^2 for an
-/// initial relative error e: from a result within a few ulps this is below
-/// 2^-100, as is the error of [erf_accurate]. Correct rounding is therefore
-/// expected but not proven: no misrounding is known.
+// Below 2^-56 the nonlinear correction is below 2^-59 ulp. The closest
+// possible linear product to a midpoint is over 0.99 * 2^-53 ulp away.
+// See notes/erfinv.py for the significand bound.
+#[inline]
+fn tiny(x: f64) -> f64 {
+    if GenericExpfBackend::HAS_FMA {
+        // The high product residual is exact, even if y is subnormal.
+        // Scale it by 2^106 to keep the low part until the final FMA.
+        const SCALE: f64 = f64::from_bits(0x4690_0000_0000_0000);
+        let y = x * SQRT_PI_OVER_2.hi;
+        let sx = x * SCALE;
+        let r = sx.mul_add(SQRT_PI_OVER_2.hi, -y * SCALE);
+        let d = sx.mul_add(SQRT_PI_OVER_2.lo, r);
+        return d.mul_add(1. / SCALE, y);
+    }
+
+    // Multiply the significand by floor(2^128 * sqrt(pi)/2).
+    // A subnormal uses the same grid as the first normal binade.
+    const C: u128 = 0xe2df_c48d_a77b_553c_e1d8_2906_aedc_9c1f;
+    let bits = x.to_bits();
+    let exponent = (bits >> 52).saturating_sub(1);
+    let m = (bits - (exponent << 52)) as u128;
+    let p = m * (C >> 64) + ((m * (C & u64::MAX as u128)) >> 64);
+    // Keep two guard bits. Use the second if the product drops a binade.
+    let top = (p >> 62) as u64;
+    let down = u64::from((exponent > 0) & (top < 1 << 54));
+    let rounded = ((top >> (1 - down)) + 1) >> 1;
+    f64::from_bits(((exponent - down) << 52) + rounded)
+}
+
+// Compare erf at the exact midpoint of adjacent candidates with the input.
+// Anchor at c=j/4 and let h = midpoint - c, so |h| <= 1/8 up to a rounding error.
+// erf(c+h)-erf(c) = erf'(c)*h*integral_0^1 exp(a*t + b*t^2/2) dt,
+// a=-2*c*h, b=-2*h^2. If d_k is the kth derivative of the integrand
+// at 0, d_k = a*d_(k-1) + (k-1)*b*d_(k-2). Sum d_k/(k+1)! backwards.
+// Use 128 significant bits here. Two binary64 words can lose the sign
+// of the residual even for arguments very close to zero.
 #[cold]
 #[inline(never)]
-fn inverf_newton_accurate(x: DoubleDouble, y: f64) -> f64 {
-    let e = erf_accurate(y);
-    // e is within a few ulps of x, so x.hi - e.hi is exact.
-    let r = (x.hi - e.hi) + (x.lo - e.lo);
-    // d/dx erfinv(x) = sqrt(pi)/2 * exp(erfinv(x)^2)
-    let d = r * (SQRT_PI_OVER_2.hi * f_exp(y * y));
-    DoubleDouble::from_exact_add(y, d).to_f64()
-}
-
-/// erfinv(x) rounded to nearest, for 2^-61 <= x <= 0.75 given as x.hi + x.lo.
-/// With `X_IS_F64`, x.lo is zero and the products skip it.
-#[inline(always)]
-pub(crate) fn inverf_core<const X_IS_F64: bool>(x: DoubleDouble) -> f64 {
-    static OPQ_K: crate::common::Opq<[f64; 35]> = crate::common::Opq([
-        f64::from_bits(0x3fcdb29fb2fee5e4),
-        f64::from_bits(0x3fc053c2c0ab91c5),
-        f64::from_bits(0x3fb62847c47dda48),
-        f64::from_bits(0x3fb0a13189c6ef7a),
-        f64::from_bits(0x3faa7c85c89bb08b),
-        f64::from_bits(0x3fa5eeb1d488e312),
-        f64::from_bits(0x3fa2aba98b98c6bc),
-        f64::from_bits(0x3fa0398a906bd082),
-        f64::from_bits(0x3f93c2fc5d00e0c8),
-        f64::from_bits(0xbfc76fcfd022e3ff),
-        f64::from_bits(0x3fe6f8443546010a),
-        f64::from_bits(0xbff80996754ceb79),
-        f64::from_bits(0x3ffcf778d5ef0504),
-        f64::from_bits(0xbff433be821423d0),
-        f64::from_bits(0x3fdf15f19e9d8da4),
-        f64::from_bits(0xbfb770b6827e0829),
-        f64::from_bits(0x3f7a98a2980282bb),
-        f64::from_bits(0xbf142a246fd2c07c),
-        f64::from_bits(0x3f92388d5d757e3a),
-        f64::from_bits(0xbfc6ca7da581358c),
-        f64::from_bits(0x3fe7c82ce417b4e0),
-        f64::from_bits(0xbffad58651fd1a51),
-        f64::from_bits(0x4001bdb67e93a242),
-        f64::from_bits(0xbffbdaeff6fbb81c),
-        f64::from_bits(0x3fe91b12cf47da3a),
-        f64::from_bits(0xbfc7c5d0ffb7f1da),
-        f64::from_bits(0x3f939ada247f7609),
-        f64::from_bits(0xbf41be65038ccfe6),
-        f64::from_bits(0x3fc5555555555555),
-        f64::from_bits(0x3fa5555555555555),
-        f64::from_bits(0x3f81111111111111),
-        f64::from_bits(0x3f56c16c16c16c17),
-        f64::from_bits(0x3f2a01a01a01a01a),
-        f64::from_bits(0x3efa01a01a01a01a),
-        f64::from_bits(0x3fec5bf891b4ef6b),
-    ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
-
-    // Each branch returns when the rounding test passes, and otherwise passes
-    // its result to [inverf_newton_accurate].
-    let k = if x.hi <= 0.0095 {
-        // Taylor series of erfinv up to x^9. The first omitted term is below
-        // 2^-71 of the result. Here x^2 <= 2^-13.4, so everything past the
-        // first term is below 2^-15.6 of the result and is summed in double
-        // precision: its rounding errors stay below 2^-68.
-        // Generated by SageMath:
-        // from mpmath import mp, erfinv, taylor
-        // mp.prec = 300
-        // ser = taylor(erfinv, 0, 23)
-        // for i in range(1, len(ser), 2):
-        //     print(double_to_hex(RealField(300)(ser[i])))
-        let z2 = if X_IS_F64 {
-            DoubleDouble::from_exact_mult(x.hi, x.hi)
-        } else {
-            DoubleDouble::quick_mult(x, x)
-        };
-        let p = f_polyeval4(z2.hi, opq_k[0], opq_k[1], opq_k[2], opq_k[3]);
-        let r = DoubleDouble::mul_f64_add(z2, p, SQRT_PI_OVER_2);
-        if X_IS_F64 {
-            DoubleDouble::quick_mult_f64(r, x.hi)
-        } else {
-            DoubleDouble::quick_mult(r, x)
-        }
-    } else if x.hi <= 0.06 {
-        // Taylor series of erfinv up to x^17, see above. The first omitted
-        // term is below 2^-78 of the result. Here x^2 <= 2^-8.1, so the terms
-        // from x^5 on are below 2^-19 of the result and are summed in double
-        // precision.
-        let z2 = if X_IS_F64 {
-            DoubleDouble::from_exact_mult(x.hi, x.hi)
-        } else {
-            DoubleDouble::quick_mult(x, x)
-        };
-        let p = f_polyeval7(
-            z2.hi, opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
-        );
-        let mut r = DoubleDouble::mul_f64_add(
-            z2,
-            p,
-            DoubleDouble::from_bit_pair((0xbc33ea2ef8dde075, 0x3fcdb29fb2fee5e4)),
-        );
-        r = DoubleDouble::mul_add(z2, r, SQRT_PI_OVER_2);
-        if X_IS_F64 {
-            DoubleDouble::quick_mult_f64(r, x.hi)
-        } else {
-            DoubleDouble::quick_mult(r, x)
-        }
-    } else {
-        // A double precision rational approximation gives y0 to about 2^-48,
-        // and one Newton step on erf(y) = x with the double-double erf_fast
-        // (relative error 2^-68.9) brings it to about 2^-67.
-        //
-        // Rational approximation of erfinv(x)/x in z = x^2, written as
-        // polynomials in z - 0.5625. Generated in Wolfram Mathematica:
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=InverseErf[x]/x
-        // g[x_] =f[Sqrt[x]];
-        // {err0,approx}=MiniMaxApproximation[g[z],{z,{0.06,0.75},9,9},WorkingPrecision->75, MaxIterations->100]
-        // num=Numerator[approx][[1]];
-        // den=Denominator[approx][[1]];
-        // x0=SetPrecision[0.5625,75];
-        // coeffs=Table[SeriesCoefficient[num[x],{x,x0,k}],{k,0,9}];
-        // coeffs=Table[SeriesCoefficient[den[x],{x,x0,k}],{k,0,9}];
-        let vz = f_fmla(x.hi, x.hi, -0.5625);
-        let num = f_polyeval10(
-            vz, opq_k[8], opq_k[9], opq_k[10], opq_k[11], opq_k[12], opq_k[13], opq_k[14],
-            opq_k[15], opq_k[16], opq_k[17],
-        );
-        let den = f_polyeval10(
-            vz, opq_k[18], opq_k[19], opq_k[20], opq_k[21], opq_k[22], opq_k[23], opq_k[24],
-            opq_k[25], opq_k[26], opq_k[27],
-        );
-        let y0 = x.hi * (num / den);
-        let e = erf_fast(y0).result;
-        // e is within a few ulps of x, so x.hi - e.hi is exact.
-        let r = (x.hi - e.hi) + (x.lo - e.lo);
-        // The correction is about 2^-48 of y0, so the derivative
-        // sqrt(pi)/2 * exp(y0^2) is needed only to about 2^-20: the Taylor
-        // series of exp to degree 8 on y0^2 <= 0.67 is within 2^-23.
-        let g = f_polyeval9(
-            y0 * y0,
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3ff0000000000000),
-            f64::from_bits(0x3fe0000000000000),
-            opq_k[28],
-            opq_k[29],
-            opq_k[30],
-            opq_k[31],
-            opq_k[32],
-            opq_k[33],
-        );
-        DoubleDouble::from_exact_add(y0, r * (g * opq_k[34]))
-    };
-    let err = k.hi * f64::from_bits(0x3bd0000000000000); // 2^-66
-    let ub = k.hi + (k.lo + err);
-    let lb = k.hi + (k.lo - err);
-    if ub == lb {
-        return ub;
+fn refine(input: f64, complement: bool, lower: f64, upper: f64) -> f64 {
+    debug_assert_eq!(upper.to_bits(), lower.to_bits() + 1);
+    // Keep the wide arithmetic out of line to share it across the loop
+    // and the reductions on either side.
+    #[inline(never)]
+    fn add(x: DyadicFloat128, y: DyadicFloat128) -> DyadicFloat128 {
+        x + y
     }
-    inverf_newton_accurate(x, k.to_f64())
+    #[inline(never)]
+    fn mul(x: DyadicFloat128, y: DyadicFloat128) -> DyadicFloat128 {
+        x * y
+    }
+    let wide = DyadicFloat128::new_from_f64;
+    let j = (lower * 4. + 0.5) as usize;
+    let c = j as f64 * 0.25;
+    let h = add(add(wide(lower), wide(-c)), wide((upper - lower) * 0.5));
+    let a = mul(wide(-2. * c), h);
+    let b = mul(mul(wide(-2.), h), h);
+    // The positive majorant exp(|a|*R+|b|*R^2/2)/R^(n+1)
+    // bounds the integral tail. See notes/erfinv.py.
+    let n = if j <= 2 {
+        32
+    } else if j <= 24 {
+        48
+    } else {
+        72
+    };
+    let mut next = INV_FACT.get(n);
+    let mut next2 = DyadicFloat128::zero();
+    for k in (0..n).rev() {
+        let q = add(
+            add(INV_FACT.get(k), mul(a, next)),
+            mul(mul(b, wide((k + 1) as f64)), next2),
+        );
+        next2 = next;
+        next = q;
+    }
+    let value = ANCHORS.get(2 * j);
+    let derivative = ANCHORS.get(2 * j + 1);
+    // The tail stores erfc(c) directly. Compare it with the exact
+    // complement instead of subtracting nearly equal values around 1.
+    let x = if (j <= 2) == complement {
+        add(wide(1.), wide(-input))
+    } else {
+        wide(input)
+    };
+    let base = if j <= 2 {
+        add(value, x.negated())
+    } else {
+        add(x, value.negated())
+    };
+    if add(base, mul(mul(derivative, h), next)).sign == DyadicSign::Pos {
+        lower
+    } else {
+        upper
+    }
 }
 
-/// Inverse error function
+// Split a+b*t. On every cell |b*t| < 0.4*a, so a-h is exact
+// by Sterbenz and the unfused version can use FastTwoSum.
+#[inline(always)]
+fn step<B: ExpfBackend>(a: f64, b: f64, t: f64, bk: &B) -> DoubleDouble {
+    if B::HAS_FMA {
+        let h = bk.fma(b, t, a);
+        DoubleDouble::new(bk.fma(b, t, a - h), h)
+    } else {
+        let p = bk.exact_mult(t, b);
+        let s = DoubleDouble::from_exact_add(a, p.hi);
+        DoubleDouble::new(s.lo + p.lo, s.hi)
+    }
+}
+
+// Taylor series of erfinv(x)/x in z=x^2, through z^4 or z^9.
+// At x < 0.01 the leading product needs a residual. Up to 1/16
+// also keep the low part of z and the linear coefficient.
+#[inline(always)]
+fn small<B: ExpfBackend>(x: f64, bk: &B) -> (DoubleDouble, f64) {
+    const C: [u64; 8] = [
+        0x3fc053c2c0ab91c5,
+        0x3fb62847c47dda48,
+        0x3fb0a13189c6ef7a,
+        0x3faa7c85c89bb08b,
+        0x3fa5eeb1d488e312,
+        0x3fa2aba98b98c6bc,
+        0x3fa0398a906bd082,
+        0x3f9ca6f47e062dc7,
+    ];
+    const C1: DoubleDouble = DoubleDouble::from_bit_pair((0xbc33ea2ef8dde075, 0x3fcdb29fb2fee5e4));
+    if x < 0.01 {
+        let t = x * x;
+        let p = bk.fma(
+            t * t,
+            bk.fma(t, f64::from_bits(C[2]), f64::from_bits(C[1])),
+            bk.fma(t, f64::from_bits(C[0]), C1.hi),
+        );
+        let h = bk.exact_mult(x, SQRT_PI_OVER_2.hi);
+        let lo = bk.fma(x, bk.fma(t, p, SQRT_PI_OVER_2.lo), h.lo);
+        let err = x * bk.fma(
+            t,
+            f64::from_bits(0x3cb0000000000000), // 2^-52
+            f64::from_bits(0x3ab0000000000000), // 2^-84
+        );
+        return (DoubleDouble::new(lo, h.hi), err);
+    }
+    let z = bk.exact_mult(x, x);
+    let t = z.hi;
+    let t2 = t * t;
+    let pair = |i: usize| bk.fma(t, f64::from_bits(C[i + 1]), f64::from_bits(C[i]));
+    let p = bk.fma(
+        t2 * t2,
+        bk.fma(t2, pair(6), pair(4)),
+        bk.fma(t2, pair(2), pair(0)),
+    );
+    let v = step(SQRT_PI_OVER_2.hi, C1.hi, t, bk);
+    let lo = bk.fma(
+        t2,
+        p,
+        bk.fma(z.lo, C1.hi, bk.fma(t, C1.lo, v.lo + SQRT_PI_OVER_2.lo)),
+    );
+    let y = bk.quick_mult_f64(DoubleDouble::new(lo, v.hi), x);
+    let err = x * bk.fma(
+        t2,
+        f64::from_bits(0x3cc0000000000000), // 2^-51
+        f64::from_bits(0x3ad0000000000000), // 2^-82
+    );
+    (y, err)
+}
+
+#[inline(always)]
+fn polynomial<B: ExpfBackend, const LOG: bool>(
+    row: &Polynomial,
+    dx: DoubleDouble,
+    bk: &B,
+) -> (DoubleDouble, f64) {
+    let t = dx.hi;
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let c = |i: usize| f64::from_bits(row.hi[i]);
+    let l = |i: usize| f64::from_bits(row.lo[i]);
+    let pair = |i| bk.fma(t, c(i + 1), c(i));
+    let quad = |i| bk.fma(t2, pair(i + 2), pair(i));
+    let tail = bk.fma(t4, bk.fma(t4, quad(11), quad(7)), quad(3));
+    // Coefficients 0..=2 have a second word. Start their Horner steps
+    // independently of the Estrin tree for degrees 3..=14.
+    let p = step(c(1), c(2), t, bk);
+    let q = step(c(0), p.hi, t, bk);
+    let mut pl = p.lo + l(1);
+    let mut ql = q.lo + l(0);
+    if LOG {
+        pl = bk.fma(dx.lo, c(2), pl);
+        ql = bk.fma(dx.lo, p.hi, ql);
+    }
+    let lo = bk.fma(t, bk.fma(t, bk.fma(t, tail, l(2)), pl), ql);
+    // Allow 16u on the cubic term for rounding the tail and the low
+    // word, plus a relative allowance for the fit and log reduction.
+    let err = bk.fma(
+        (t2 * t * c(3)).abs(),
+        f64::from_bits(0x3ce0000000000000),        // 2^-49
+        q.hi * f64::from_bits(0x3bc0000000000000), // 2^-67
+    );
+    (DoubleDouble::new(lo, q.hi), err)
+}
+
+#[inline(always)]
+fn approximation<B: ExpfBackend, const COMPLEMENT: bool>(
+    input: f64,
+    bk: &B,
+) -> (DoubleDouble, f64) {
+    let (x, q) = if COMPLEMENT {
+        (1. - input, input)
+    } else {
+        (input, 1. - input)
+    };
+    if x < 0.0625 {
+        return small(x, bk);
+    }
+    // Split each binade into eight equal cells. At q <= 1/64,
+    // interpolate erfcinv(exp(-z)) in z=-log(q) to cover the entire
+    // tail, including q=2^-1074. Here 4 < z < 768.
+    if q <= 0.015625 {
+        let l = -pow_log_1_b(q, bk).0;
+        let z = DoubleDouble::from_exact_add(l.hi, l.lo);
+        let i = ((z.hi.to_bits() - 4f64.to_bits()) >> 49) as usize;
+        let row = &POLY[47 + i];
+        let t = DoubleDouble::from_exact_add(z.hi - row.center, z.lo);
+        return polynomial::<B, true>(row, t, bk);
+    }
+    // Index by q=1-x, but form the remainder from the original input.
+    // Both subtractions below are exact. Rounding q for x<1/2 can
+    // only select a neighboring cell at a boundary.
+    let i = ((1f64.to_bits() - q.to_bits()) >> 49) as usize;
+    let row = &POLY[i - 1];
+    let t = if COMPLEMENT {
+        (1. - row.center) - q
+    } else {
+        x - row.center
+    };
+    polynomial::<B, false>(row, DoubleDouble::new(0., t), bk)
+}
+
+#[inline(always)]
+fn run<B: ExpfBackend, const COMPLEMENT: bool>(input: f64, bk: &B) -> f64 {
+    let (r, err) = approximation::<B, COMPLEMENT>(input, bk);
+    let lower = r.hi + (r.lo - err);
+    let upper = r.hi + (r.lo + err);
+    if lower == upper {
+        return lower;
+    }
+    refine(input, COMPLEMENT, lower, upper)
+}
+
+#[inline]
+pub(super) fn inverf_core<const COMPLEMENT: bool>(x: f64) -> f64 {
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    {
+        #[target_feature(enable = "avx", enable = "fma")]
+        unsafe fn fused<const COMPLEMENT: bool>(x: f64) -> f64 {
+            run::<_, COMPLEMENT>(x, &crate::exponents::FmaBackend {})
+        }
+        if std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: AVX and FMA are present.
+            return unsafe { fused::<COMPLEMENT>(x) };
+        }
+    }
+    run::<_, COMPLEMENT>(x, &GenericExpfBackend {})
+}
+
+/// Inverse error function.
 ///
 /// ulp 0.5
 pub fn f_erfinv(x: f64) -> f64 {
-    let ax = x.to_bits() & 0x7fff_ffff_ffff_ffff;
-
-    if ax >= 0x3ff0000000000000u64 || ax < 0x3c20000000000000u64 {
-        // |x| >= 1, NaN, or |x| < 2^-61
-        if ax == 0 {
-            // |x| == 0
-            return x;
-        }
-
-        if ax < 0x3c20000000000000u64 {
-            // |x| < 2^-61: erfinv(x) = sqrt(pi)/2 * x * (1 + pi/12 x^2 + ...),
-            // where the second term is below 2^-123. As in f_erf, round the
-            // product with a double-double constant once, scaled by 2^106 to
-            // keep subnormal results exact.
-            let y = SQRT_PI_OVER_2.hi * x; // tentative result
-            let sx = x * f64::from_bits(0x4690000000000000);
-            let mut p = DoubleDouble::quick_mult_f64(SQRT_PI_OVER_2, sx);
-            // h - y*2^106 is exact since h and y are very close
-            p.lo += f_fmla(-y, f64::from_bits(0x4690000000000000), p.hi);
-            return dyad_fmla(p.lo, f64::from_bits(0x3950000000000000), y);
-        }
-
-        if ax == 0x3ff0000000000000u64 {
-            // |x| == 1
-            return if x.is_sign_negative() {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-        return f64::NAN; // x == NaN, x = Inf, x > 1
+    let a = x.abs();
+    let bits = a.to_bits();
+    if bits >= 1f64.to_bits() {
+        return if a == 1. {
+            f64::INFINITY.copysign(x)
+        } else {
+            f64::NAN
+        };
     }
-
-    let z = f64::from_bits(ax);
-
-    if ax <= 0x3fe8000000000000u64 {
-        // |x| <= 0.75
-        return f64::copysign(inverf_core::<true>(DoubleDouble::new(0., z)), x);
+    if bits < 0x3c70_0000_0000_0000 {
+        return tiny(a).copysign(x);
     }
-
-    // |x| > 0.75: 1 - |x| is exact
-    f64::copysign(inverfc_tail(1.0 - z), x)
+    inverf_core::<false>(a).copysign(x)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounding_boundaries() {
+        // The first four results lie within 2^-50 ulp of a rounding midpoint.
+        for (input, expected) in [
+            (0x3ccc_b73f_f9dd_252c, 0x3cc9_72e0_2780_955f),
+            (0x3cab_8686_241a_f59c, 0x3ca8_64d1_bcf3_0dda),
+            (0x000d_8a20_39f9_11e3, 0x000b_ffc6_2a7e_fd85),
+            (0x3c6b_3a57_aeaa_69b8, 0x3c68_214e_224f_abfa),
+            (0x3c70_24b6_bd91_d9ee, 0x3c6c_9d0b_6729_2bea),
+            (0x3f84_7ae1_47ad_94ce, 0x3f82_2680_c94c_3cab),
+            (0x3fb1_50be_6644_ea00, 0x3fae_ba44_89ce_2b30),
+            (0x3fee_eec0_5a7c_e434, 0x3ff8_12b3_9d7b_1947),
+            (0x3fef_fff0_0000_002e, 0x4009_50f7_c43d_5453),
+        ] {
+            for sign in [0, 1u64 << 63] {
+                let x = f64::from_bits(input | sign);
+                assert_eq!(f_erfinv(x).to_bits(), expected | sign, "{x:?}");
+            }
+        }
+        assert_eq!(f_erfinv(1.), f64::INFINITY);
+        assert_eq!(f_erfinv(-1.), f64::NEG_INFINITY);
+        assert!(f_erfinv(f64::from_bits(1f64.to_bits() + 1)).is_nan());
+    }
 
     #[test]
     fn test_erfinv() {

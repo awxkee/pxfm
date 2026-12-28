@@ -26,258 +26,209 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{f_fmla, is_integerf};
-use crate::polyeval::{f_polyeval6, f_polyeval10};
-use crate::sin_cosf::fast_sinpif;
+use crate::common::{Opq, f_fmla, opaque_consts};
+use crate::polyeval::{f_estrin_polyeval5, f_estrin_polyeval8, f_estrin_polyeval9};
+use crate::sin_cosf::round_small;
 
-#[inline]
-fn approx_trigamma(x: f64) -> f64 {
-    static OPQ_K: crate::common::Opq<[f64; 61]> = crate::common::Opq([
-        f64::from_bits(0x3ffa51a6625307d3),
-        f64::from_bits(0x40142fc9c4f02b3f),
-        f64::from_bits(0x401b30a762805b44),
-        f64::from_bits(0x4014dc84c95656bd),
-        f64::from_bits(0x4003e44f4c820b4c),
-        f64::from_bits(0x3fe81f37523197d3),
-        f64::from_bits(0x3fc22bffe2490221),
-        f64::from_bits(0x3f8f221a6329ea36),
-        f64::from_bits(0x3f47406930b9563c),
-        f64::from_bits(0xbd99cd44c6ad497a),
-        f64::from_bits(0x40121e3db4e0a2f3),
-        f64::from_bits(0x40218e97a5430c4f),
-        f64::from_bits(0x402329897737b159),
-        f64::from_bits(0x401a0fdc27807c2d),
-        f64::from_bits(0x4006ff242e1f3a51),
-        f64::from_bits(0x3fea6eda129c4e85),
-        f64::from_bits(0x3fc32700b2ae2e88),
-        f64::from_bits(0x3f8fdc1dc6116d41),
-        f64::from_bits(0x3f4740690261cfbc),
-        f64::from_bits(0x4015167fa2d2b5a8),
-        f64::from_bits(0x401dd40865d5985e),
-        f64::from_bits(0x4018353d9425fb58),
-        f64::from_bits(0x4008a12aa45851fa),
-        f64::from_bits(0x3ff018736d0c5dbe),
-        f64::from_bits(0x3fca715702bdb519),
-        f64::from_bits(0x3f9908a9d73d983c),
-        f64::from_bits(0x3f54fd9cbbb46314),
-        f64::from_bits(0xbd00b8a28c578ab5),
-        f64::from_bits(0x4012aa7f041a768b),
-        f64::from_bits(0x4022c2604e5f9c7a),
-        f64::from_bits(0x4025655b63c2db22),
-        f64::from_bits(0x401eaa8e59c8295d),
-        f64::from_bits(0x400cc8724a58809c),
-        f64::from_bits(0x3ff1c7a91c8e3c40),
-        f64::from_bits(0x3fcc05613a11183e),
-        f64::from_bits(0x3f99b096bd3ce542),
-        f64::from_bits(0x3f54fd9cbb9c6167),
-        f64::from_bits(0x3ffa51a664b1b211),
-        f64::from_bits(0x4016d7f75881312a),
-        f64::from_bits(0x4021b10defb47bcc),
-        f64::from_bits(0x401fe9633665e1bf),
-        f64::from_bits(0x4012601cce6766d7),
-        f64::from_bits(0x3ffbd0ece1c435f1),
-        f64::from_bits(0x3fdb3fd0e233c485),
-        f64::from_bits(0x3faffdedea90b870),
-        f64::from_bits(0x3f71a4bbf0d00147),
-        f64::from_bits(0xbc0aae286498a357),
-        f64::from_bits(0x4013bbbd604d685d),
-        f64::from_bits(0x40253a4fca05438e),
-        f64::from_bits(0x402a4aba4634f14f),
-        f64::from_bits(0x4024cdd23bd6284a),
-        f64::from_bits(0x4015fbe371275c3f),
-        f64::from_bits(0x3fff4d7ebf7d1ed0),
-        f64::from_bits(0x3fdd459154d7bc72),
-        f64::from_bits(0x3fb08c1cd4cedca3),
-        f64::from_bits(0x3f71a4bbf0d0012d),
-        f64::from_bits(0x3fc5555555555555),
-        f64::from_bits(0xbfa1111111111111),
-        f64::from_bits(0x3f98618618618618),
-        f64::from_bits(0x3fb364d9364d9365),
-        f64::from_bits(0xbfd0330330330330),
+// Rational interpolation of ψ₁(1+x) on [0, 16]. Shifting away from
+// the pole lets both signs use the same approximation. See
+// notes/trigammaf.py for the interpolation nodes and coefficients.
+//
+// In the SSE2 build, sharing a single copy of this kernel is both
+// smaller and faster than inlining it into both sign branches.
+#[cfg_attr(
+    all(target_feature = "sse2", not(target_feature = "avx")),
+    inline(never)
+)]
+#[cfg_attr(
+    not(all(target_feature = "sse2", not(target_feature = "avx"))),
+    inline(always)
+)]
+fn regular(x: f64) -> f64 {
+    static P: Opq<[f64; 8]> = Opq([
+        f64::from_bits(0x3ffa_51a6_6253_07d3),
+        f64::from_bits(0x4014_8746_3a5e_42df),
+        f64::from_bits(0x401b_f8ff_cc30_7a73),
+        f64::from_bits(0x4015_826d_b22d_5ccd),
+        f64::from_bits(0x4004_2cb9_cc12_4e85),
+        f64::from_bits(0x3fe7_2883_6631_1aa4),
+        f64::from_bits(0x3fbe_4ab6_4f33_ecde),
+        f64::from_bits(0x3f81_8f4d_b77f_5ede),
     ]);
-    #[allow(unused_variables)]
-    let opq_k = crate::common::opaque_consts(&OPQ_K);
+    static Q: Opq<[f64; 9]> = Opq([
+        f64::from_bits(0x3ff0_0000_0000_0000),
+        f64::from_bits(0x4012_536d_1eec_028a),
+        f64::from_bits(0x4021_f25b_181c_371d),
+        f64::from_bits(0x4023_b948_5f9d_58b5),
+        f64::from_bits(0x401a_c64d_f1d7_3a81),
+        f64::from_bits(0x4007_2540_b9aa_0293),
+        f64::from_bits(0x3fe9_1309_3a68_7504),
+        f64::from_bits(0x3fbf_63ab_2aaa_5c05),
+        f64::from_bits(0x3f81_8f4d_b77f_85b9),
+    ]);
+    let p = opaque_consts(&P);
+    let q = opaque_consts(&Q);
+    let n = f_estrin_polyeval8(x, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    let d = f_estrin_polyeval9(x, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8]);
+    n / d
+}
 
-    if x <= 1. {
-        // Polynomial for Trigamma[x+1]
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[1, x+1]
-        // {err0,approx,err1}=MiniMaxApproximation[f[z],{z,{-0.99999999,0},9,9},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx];
-        // den=Denominator[approx];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_polyeval10(
-            x, opq_k[0], opq_k[1], opq_k[2], opq_k[3], opq_k[4], opq_k[5], opq_k[6], opq_k[7],
-            opq_k[8], opq_k[9],
-        );
-        let p_den = f_polyeval10(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            opq_k[10],
-            opq_k[11],
-            opq_k[12],
-            opq_k[13],
-            opq_k[14],
-            opq_k[15],
-            opq_k[16],
-            opq_k[17],
-            opq_k[18],
-        );
-        return p_num / p_den + 1. / (x * x);
-    } else if x <= 4. {
-        // Polynomial for Trigamma[x+1]
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[1, x+1]
-        // {err0,approx,err1}=MiniMaxApproximation[f[z],{z,{0,3},9,9},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx];
-        // den=Denominator[approx];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_polyeval10(
-            x, opq_k[0], opq_k[19], opq_k[20], opq_k[21], opq_k[22], opq_k[23], opq_k[24],
-            opq_k[25], opq_k[26], opq_k[27],
-        );
-        let p_den = f_polyeval10(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            opq_k[28],
-            opq_k[29],
-            opq_k[30],
-            opq_k[31],
-            opq_k[32],
-            opq_k[33],
-            opq_k[34],
-            opq_k[35],
-            opq_k[36],
-        );
-        return p_num / p_den + 1. / (x * x);
-    } else if x <= 10. {
-        // Polynomial for Trigamma[x+1]
-        // <<FunctionApproximations`
-        // ClearAll["Global`*"]
-        // f[x_]:=PolyGamma[1, x+1]
-        // {err0,approx,err1}=MiniMaxApproximation[f[z],{z,{3,9},9,9},WorkingPrecision->75,MaxIterations->100]
-        // num=Numerator[approx];
-        // den=Denominator[approx];
-        // poly=num;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        // poly=den;
-        // coeffs=CoefficientList[poly,z];
-        // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-        let p_num = f_polyeval10(
-            x, opq_k[37], opq_k[38], opq_k[39], opq_k[40], opq_k[41], opq_k[42], opq_k[43],
-            opq_k[44], opq_k[45], opq_k[46],
-        );
-        let p_den = f_polyeval10(
-            x,
-            f64::from_bits(0x3ff0000000000000),
-            opq_k[47],
-            opq_k[48],
-            opq_k[49],
-            opq_k[50],
-            opq_k[51],
-            opq_k[52],
-            opq_k[53],
-            opq_k[54],
-            opq_k[55],
-        );
-        return p_num / p_den + 1. / (x * x);
+// Center the asymptotic expansion halfway between consecutive poles.
+// ψ₁(x + 1/2) ~ t + Σ B₂ₖ(1/2) t^(2k+1), t = 1/x, x >= 15.5.
+#[inline(always)]
+fn large(x: f64) -> f64 {
+    let t = 1. / x;
+    let z = t * t;
+    let p = f_fmla(z, -2555. / 33792., 127. / 3840.);
+    let p = f_fmla(z, p, -31. / 1344.);
+    let p = f_fmla(z, p, 7. / 240.);
+    let p = f_fmla(z, p, -1. / 12.);
+    f_fmla(z * t, p, t)
+}
+
+// With z = d², interpolate π²/sin²(πd) - 1/z on [0, 1/4].
+// Restore the pole in the numerator to use just one division.
+#[inline(always)]
+fn reflection(d: f64) -> f64 {
+    static S: Opq<[f64; 10]> = Opq([
+        f64::from_bits(0x400a_51a6_6253_07d4),
+        f64::from_bits(0xbfff_ffe4_84af_87ff),
+        f64::from_bits(0x3fea_381b_1b69_ad6d),
+        f64::from_bits(0xbfb4_861b_9557_d9d6),
+        f64::from_bits(0x3f4b_168a_ec07_a1b4),
+        f64::from_bits(0x3ff0_0000_0000_0000),
+        f64::from_bits(0xc004_a79b_bcf4_9bc5),
+        f64::from_bits(0x4002_063e_08f2_79e4),
+        f64::from_bits(0xbfe8_56c1_252a_f15b),
+        f64::from_bits(0x3fb6_e1e2_a769_58fe),
+    ]);
+    let c = opaque_consts(&S);
+    let z = d * d;
+    let p = f_estrin_polyeval5(z, c[0], c[1], c[2], c[3], c[4]);
+    let q = f_estrin_polyeval5(z, c[5], c[6], c[7], c[8], c[9]);
+    f_fmla(z, p, q) / (z * q)
+}
+
+// A midpoint of normal binary32 values has exactly 28 trailing zeros
+// in its binary64 significand. Only then do we need the residual.
+#[inline(always)]
+fn rounded(y: f64, residual: impl FnOnce() -> f64) -> f32 {
+    let bits = y.to_bits();
+    if (bits & 0x1fff_ffff) == 0x1000_0000 {
+        let e = residual();
+        if e > 0. {
+            return f64::from_bits(bits + 1) as f32;
+        }
+        if e < 0. {
+            return f64::from_bits(bits - 1) as f32;
+        }
     }
-    // asymptotic expansion Trigamma[x] = 1/x + 1/x^2 + sum(Bernoulli(2*k)/x^(2*k + 1))
-    // Generated in SageMath:
-    // var('x')
-    // def bernoulli_terms(x, N):
-    //     S = 0
-    //     for k in range(1, N+1):
-    //         B = bernoulli(2*k)
-    //         term = B*x**(-(2*k+1))
-    //         S += term
-    //     return S
-    //
-    // terms = bernoulli_terms(x, 7)
-    // coeffs = [RealField(150)(terms.coefficient(x, n)) for n in range(0, terms.degree(x)+1, 1)]
-    // for k in range(0, 14):
-    //     c = terms.coefficient(x, -k)  # coefficient of x^(-k)
-    //     if c == 0:
-    //         continue
-    //     print("f64::from_bits(" + double_to_hex(c) + "),")
-    let r = 1. / x;
-    let r2 = r * r;
-    let p = f_polyeval6(
-        r2, opq_k[56], opq_k[57], opq_k[58], opq_k[57], opq_k[59], opq_k[60],
-    );
-    f_fmla(p, r2 * r, f_fmla(r2, 0.5, r))
+    y as f32
 }
 
 /// Computes the trigamma function ψ₁(x).
 ///
 /// The trigamma function is the second derivative of the logarithm of the gamma function.
+///
+/// Maximum error 0.5 ULP in round-to-nearest mode.
 pub fn f_trigammaf(x: f32) -> f32 {
-    let xb = x.to_bits();
-    // filter out exceptional cases
-    if xb >= 0xffu32 << 23 || xb == 0 {
-        if x.is_infinite() {
-            return if x.is_sign_negative() {
-                f32::NEG_INFINITY
-            } else {
-                0.
-            };
-        }
-        if x.is_nan() {
-            return f32::NAN;
-        }
-        if xb.wrapping_shl(1) == 0 {
-            return f32::INFINITY;
-        }
-    }
-
     let ax = x.to_bits() & 0x7fff_ffff;
-
-    if ax <= 0x34000000u32 {
-        // |x| < f32::EPSILON
-        let dx = x as f64;
-        return (1. / (dx * dx)) as f32;
-    }
-
-    let mut dx = x as f64;
-
-    let mut result = 0.;
-    let mut sum_parity: f64 = 1.0;
-
-    if x < 0. {
-        // singularity at negative integers
-        if is_integerf(x) {
+    if ax <= 0x3980_0000 {
+        // |x| <= 2^-12. The pole overflows through |x| = 2^-64.
+        if ax <= 0x1f80_0000 {
             return f32::INFINITY;
         }
-        // reflection formula
-        // Trigamma[1-x] + Trigamma[x] = PI^2 / sinpi^2(x)
-        const SQR_PI: f64 = f64::from_bits(0x4023bd3cc9be45de); // pi^2
-        let sinpi_ax = fast_sinpif(-x);
-        dx = 1. - dx;
-        result = SQR_PI / (sinpi_ax * sinpi_ax);
-        sum_parity = -1.;
+        // ψ₁(1+x) = ζ(2) - 2ζ(3)x + 3ζ(4)x² + O(x³).
+        let t = x as f64;
+        let p = f_fmla(t, 3.2469697011334146, -2.4041138063191885);
+        let tail = f_fmla(t, p, 1.6449340668482264);
+        let pole = 1. / (t * t);
+        let y = pole + tail;
+        return rounded(y, || tail - (y - pole));
     }
-
-    let r = approx_trigamma(dx) * sum_parity;
-    result += r;
-    result as f32
+    if x > 0. {
+        let a = x as f64;
+        if ax >= 0x4b80_0000 {
+            // x >= 2^24. At a midpoint, y has 25 significant bits so
+            // y*x is exact. Recover the reciprocal residual and include
+            // the leading correction, both scaled by x - 1/2.
+            let y = 1. / (a - 0.5);
+            return rounded(y, || ((1. - y * a) + 0.5 * y) - y * y / 12.);
+        }
+        if a >= 16. {
+            return large(a - 0.5) as f32;
+        }
+        return (1. / (a * a) + regular(a)) as f32;
+    }
+    if ax >= 0x4b00_0000 {
+        // All finite binary32 values at or below -2^23 are poles.
+        if x.is_nan() {
+            return x + x;
+        }
+        if x == f32::NEG_INFINITY {
+            return f32::NEG_INFINITY;
+        }
+        return f32::INFINITY;
+    }
+    // ψ₁(-a) = π²/sin²(πa) - ψ₁(1+a). The distance to the nearest
+    // integer is exact and its square determines the reflection term.
+    let a = -(x as f64);
+    let d = a - round_small(a);
+    if d == 0. {
+        return f32::INFINITY;
+    }
+    let y = if a >= 16. { large(a + 0.5) } else { regular(a) };
+    (reflection(d) - y) as f32
 }
 
 #[cfg(test)]
 mod tests {
     use crate::f_trigammaf;
+
+    #[test]
+    fn test_trigammaf_rounding() {
+        // Directed MPFR bounds for both signs near zero.
+        for (bits, expected) in [
+            (0x1f80_0000, 0x7f80_0000),
+            (0x1f80_0001, 0x7f7f_fffc),
+            (0x3251_da38, 0x59be_7c4b),
+            (0x32d1_da38, 0x58be_7c4b),
+            (0x3351_da38, 0x57be_7c4b),
+            (0x33d1_da38, 0x56be_7c4b),
+            (0x33b4_79ca, 0x5700_c5b1),
+        ] {
+            let x = f32::from_bits(bits);
+            assert_eq!(f_trigammaf(x).to_bits(), expected, "x = {x:e}");
+            assert_eq!(f_trigammaf(-x).to_bits(), expected, "x = -{x:e}");
+        }
+        // Branch boundaries, reflected arguments and near-midpoint results.
+        for (bits, expected) in [
+            (0x397f_ffff, 0x4b80_0002),
+            (0x3980_0000, 0x4b80_0001),
+            (0x3980_0001, 0x4b7f_fffe),
+            (0xb980_0001, 0x4b7f_fffe),
+            (0x4180_0000, 0x3d84_1551),
+            (0x417f_ffff, 0x3d84_1552),
+            (0xc17f_ffff, 0x5380_0000),
+            (0xc180_0001, 0x5280_0000),
+            (0xbff3_e3ee, 0x42e5_54b0),
+            (0xc18d_3ba7, 0x4148_b7cd),
+            (0xc524_53b8, 0x41b1_78ec),
+            (0x430d_09e9, 0x3be9_28b3),
+            (0x4b7f_ffff, 0x3380_0001),
+            (0x4b80_0000, 0x3380_0000),
+            (0x4d52_986d, 0x319b_98d1),
+            (0x4e6e_f28a, 0x3089_2281),
+            (0x50e6_81c5, 0x2e0e_2801),
+            (0xcaff_ffff, 0x411d_e9e6),
+            (0x7e80_0000, 0x0080_0000),
+            (0x7e80_0001, 0x007f_ffff),
+            (0x7f7f_ffff, 0x0020_0000),
+        ] {
+            let x = f32::from_bits(bits);
+            assert_eq!(f_trigammaf(x).to_bits(), expected, "x = {x:e}");
+        }
+    }
 
     #[test]
     fn test_trigamma() {

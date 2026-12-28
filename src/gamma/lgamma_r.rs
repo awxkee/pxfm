@@ -28,31 +28,15 @@
  */
 use crate::gamma::lgamma::lgamma_core;
 
-/// Computes log(gamma(x))
+/// Computes log(|Gamma(x)|) and the sign of Gamma(x).
 ///
-/// Returns gamma value + sign.
+/// At a negative integer the sign is the limit from the left. Signed
+/// zeros retain their sign. Infinities and NaNs return sign +1.
 ///
 /// ulp 0.5
 pub fn f_lgamma_r(x: f64) -> (f64, i32) {
-    // filter out exceptional cases
-    let nx = x.to_bits().wrapping_shl(1);
-    if nx >= 0xfeaea9b24f16a34cu64 || nx == 0 {
-        // |x| >= 0x1.006df1bfac84ep+1015, zero, inf or NaN
-        if x.is_nan() {
-            return (f64::NAN, 1);
-        }
-        if nx == 0 {
-            return (f64::INFINITY, 1 - 2 * ((x.to_bits() >> 63) as i32));
-        }
-        if x.is_infinite() || x.is_sign_positive() {
-            return (f64::INFINITY, 1);
-        }
-        // huge negative numbers are even integers
-        return (f64::INFINITY, -1);
-    }
-
-    let (r, sign_gam) = lgamma_core(x);
-    (r.to_f64(), sign_gam)
+    let (r, sign) = lgamma_core(x);
+    (r.hi, sign)
 }
 
 #[cfg(test)]
@@ -60,7 +44,7 @@ mod tests {
     use crate::f_lgamma_r;
 
     #[test]
-    fn test_lgamma_rf() {
+    fn test_lgamma_r() {
         assert_eq!(f_lgamma_r(-0.), (f64::INFINITY, -1));
         assert_eq!(f_lgamma_r(f64::NEG_INFINITY), (f64::INFINITY, 1));
         assert_eq!(f_lgamma_r(f64::INFINITY), (f64::INFINITY, 1));
