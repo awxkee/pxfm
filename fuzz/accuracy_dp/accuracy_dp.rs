@@ -258,6 +258,36 @@ fn cathethus(x: f64, y: f64) -> Float {
     Float::with_val(300, d.sqrt_ref())
 }
 
+fn logistic_reference(x: f64) -> f64 {
+    use rug::float::Round::{Down, Up};
+    use rug::ops::AddAssignRound;
+
+    if x <= -750.0 {
+        return 0.0;
+    }
+    if x >= 40.0 {
+        return 1.0;
+    }
+    // Reciprocation reverses the bounds. Extra precision resolves inputs
+    // where 1/2 + x/4 is a midpoint and the cubic term decides rounding.
+    let mut precision = 128;
+    loop {
+        let bound = |direction, reciprocal| {
+            let mut d = Float::with_val(precision, -x);
+            d.exp_round(direction);
+            d.add_assign_round(1, direction);
+            d.recip_round(reciprocal);
+            round_f64(&d)
+        };
+        let lo = bound(Up, Down);
+        let hi = bound(Down, Up);
+        if lo == hi {
+            return lo;
+        }
+        precision *= 2;
+    }
+}
+
 fn sincpi_reference(x: f64) -> f64 {
     if x == 0. {
         return 1.;
@@ -332,6 +362,66 @@ fn jincpi_reference(x: f64) -> f64 {
     let prec = 256 + exponent;
     let z = Float::with_val(prec, x).mul(Float::with_val(prec, Constant::Pi));
     z.clone().j1().mul(2u32).div(z).to_f64()
+}
+
+// The inverse is correctly rounded when the two adjacent rounding
+// midpoints map to opposite sides of the input. Compare against the
+// smaller of erf and erfc to keep the target exact in the tails.
+fn check_inverse_erf(x: f64, complement: bool) {
+    let y = if complement {
+        f_erfcinv(x)
+    } else {
+        f_erfinv(x)
+    };
+    let (a, negative) = if complement {
+        if !(0.0..=2.0).contains(&x) {
+            assert!(y.is_nan());
+            return;
+        }
+        if x == 1.0 {
+            assert_eq!(y.to_bits(), 0);
+            return;
+        }
+        if x > 1.0 { (2.0 - x, true) } else { (x, false) }
+    } else {
+        if !(-1.0..=1.0).contains(&x) {
+            assert!(y.is_nan());
+            return;
+        }
+        if x == 0.0 {
+            assert_eq!(y.to_bits(), x.to_bits());
+            return;
+        }
+        (x.abs(), x.is_sign_negative())
+    };
+    assert_eq!(y.is_sign_negative(), negative, "x={x:e}, y={y:e}");
+    if a == if complement { 0.0 } else { 1.0 } {
+        assert!(y.is_infinite());
+        return;
+    }
+    assert!(y.is_finite() && y != 0.0);
+    let tail = (a > 0.5) != complement;
+    let target = if a > 0.5 { 1.0 - a } else { a };
+    let bits = y.abs().to_bits();
+    for i in [bits - 1, bits] {
+        let mut precision = 80;
+        loop {
+            let mut mid = Float::with_val(precision, f64::from_bits(i));
+            mid += f64::from_bits(i + 1);
+            mid /= 2;
+            let value = if tail { mid.erfc() } else { mid.erf() };
+            if value != target {
+                let above = if tail { value < target } else { value > target };
+                assert_eq!(
+                    above,
+                    i == bits,
+                    "complement={complement}, x={x:e}, y={y:e}"
+                );
+                break;
+            }
+            precision *= 2;
+        }
+    }
 }
 
 static mut MAX_ULP: f64 = 0.;
@@ -435,14 +525,26 @@ fuzz_target!(|data: (f64, f64)| {
             0.5,
         );
     }
-    if x0 < 1e+50 {
-        test_method(
-            x0,
-            f_lgamma,
-            &mpfr_x0.clone().ln_abs_gamma().0,
-            "f_lgamma".to_string(),
-            0.5,
-        );
+    // Round log|Gamma| directly to 53 bits in MPFR, including the last
+    // finite inputs. At poles use the sign convention of f_lgamma_r.
+    let actual = f_lgamma(x0);
+    let (value, sign) = f_lgamma_r(x0);
+    if x0.is_nan() {
+        assert!(actual.is_nan() && value.is_nan());
+        assert_eq!(sign, 1);
+    } else {
+        let (expected, expected_sign) = if x0.is_infinite() {
+            (f64::INFINITY, 1)
+        } else if x0 <= 0. && x0.fract() == 0. {
+            let negative = x0.is_sign_negative() && x0 % 2. == 0.;
+            (f64::INFINITY, if negative { -1 } else { 1 })
+        } else {
+            let (lg, s) = Float::with_val(53, x0).ln_abs_gamma();
+            (lg.to_f64(), if s.is_lt() { -1 } else { 1 })
+        };
+        assert_eq!(actual.to_bits(), expected.to_bits(), "f_lgamma({x0:e})");
+        assert_eq!(value.to_bits(), expected.to_bits(), "f_lgamma_r({x0:e})");
+        assert_eq!(sign, expected_sign, "f_lgamma_r({x0:e}) sign");
     }
     test_method(
         x0,
@@ -502,6 +604,8 @@ fuzz_target!(|data: (f64, f64)| {
     );
 
     test_method(x0, f_erf, &mpfr_x0.clone().erf(), "f_erf".to_string(), 0.5);
+    check_inverse_erf(x0, false);
+    check_inverse_erf(x0, true);
     test_method(
         x0,
         f_atanh,
@@ -509,13 +613,19 @@ fuzz_target!(|data: (f64, f64)| {
         "f_atanh".to_string(),
         0.5,
     );
-    test_method(
-        x0,
-        f_tanh,
-        &mpfr_x0.clone().tanh(),
-        "f_tanh".to_string(),
-        0.5,
-    );
+    // Round once to binary64 precision in MPFR. An error computed at
+    // 100 bits can lose which side of a midpoint tanh(x) lies on.
+    let actual = f_tanh(x0);
+    if x0.is_nan() {
+        assert!(actual.is_nan());
+    } else {
+        let expected = Float::with_val(53, x0).tanh().to_f64();
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "f_tanh({x0:e}) returned {actual:e}, MPFR expected {expected:e}"
+        );
+    }
     test_method(
         x0,
         f_cosh,
@@ -673,6 +783,17 @@ fuzz_target!(|data: (f64, f64)| {
         "f_log10".to_string(),
         0.5,
     );
+    let actual = f_logistic(x0);
+    if x0.is_nan() {
+        assert!(actual.is_nan());
+    } else {
+        let expected = logistic_reference(x0);
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "f_logistic({x0:e}) returned {actual:e}, MPFR expected {expected:e}"
+        );
+    }
     test_method(x0, f_exp, &mpfr_x0.clone().exp(), "f_exp".to_string(), 0.5);
     test_method(
         x0,

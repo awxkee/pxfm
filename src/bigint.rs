@@ -26,7 +26,7 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! Fixed-width unsigned integers for the midpoint checks in pow, powm1 and
+//! Fixed-width unsigned integers for the midpoint checks in pow, powm1, tanh, and
 //! the compound functions, and for the high-precision jincpi series.
 
 use crate::dyadic_float::{DyadicFloat128, DyadicSign};
@@ -156,7 +156,6 @@ impl<const L: usize> Big<L> {
     }
 
     /// Long division by a nonzero word, discarding the remainder.
-    #[cfg(feature = "bessel")]
     pub(crate) fn div_word(mut self, divisor: u64) -> Self {
         let mut rem = 0u128;
         for v in self.d.iter_mut().rev() {

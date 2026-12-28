@@ -8,7 +8,7 @@
 #    c0, c1, c2 are stored as double-double, the rest as doubles.
 #    Polynomial is a Chebyshev fit of (lgamma(c + t) - lgamma(c)) / t.
 # 2. Zeros of lgamma(x) on the negative axis with Taylor expansions around them.
-# 3. Taylor coefficients of sin(pi*y)/y, cos(pi*y), lgamma(2 + u)/u and Stirling series
+# 3. Taylor coefficients of sin(pi*y)/(pi*y), lgamma(2 + u)/u and Stirling series
 #    coefficients for the accurate path.
 # 4. Piecewise polynomials for log(sin(pi*x)/(pi*x)) on [0, 1/2] for the reflection formula.
 from mpmath import mp, mpf, loggamma, chebyfit, polyval, psi, log, fabs, factorial, gamma
@@ -71,13 +71,13 @@ sys.stderr.write("poly worst rel err 2^%.2f\n" % float(mp.log(worst, 2)))
 
 out.append("/// lgamma(c + t) = c0 + t * (c1 + t * (c2 + ... )), see notes/lgamma_tables.py\n")
 out.append("/// layout: [c0.hi, c0.lo, c1.hi, c1.lo, c2.hi, c2.lo, c3, ..., c11]\n")
-out.append("pub(crate) static LGAMMA_POLY: [[u64; 15]; %d] = [\n" % len(rows))
+out.append("pub(crate) static LGAMMA_POLY: crate::common::Al16<[[u64; 15]; %d]> = crate::common::Al16([\n" % len(rows))
 for row in rows:
     out.append("    [\n")
     for v in row:
         out.append("        0x%016x,\n" % d2u(v))
     out.append("    ],\n")
-out.append("];\n\n")
+out.append("]);\n\n")
 
 # zeros
 def zero(guess):
@@ -122,44 +122,40 @@ for (n, z) in zs:
     sys.stderr.write("n=%d z=%.17g min|lgamma| near = 2^%.1f  a1=%.3g a2/a1=%.3g ulp*a1=2^%.1f\n" % (n, float(z), float(mp.log(m, 2)) if m != 0 else -9999, float(a[0]), float(a[1] / a[0]), float(mp.log(fabs(a[0]) * ulp, 2))))
     row = list(td(z)) + list(dd(a[0])) + list(dd(a[1])) + list(dd(a[2])) + list(dd(a[3])) + [rn(a[4]), rn(a[5]), rn(a[6]), rn(a[7])]
     lines.append(row)
-out.append("pub(crate) static LGAMMA_NEG_ZEROS: [[u64; 15]; %d] = [\n" % len(lines))
+out.append("pub(crate) static LGAMMA_NEG_ZEROS: crate::common::Al16<[[u64; 15]; %d]> = crate::common::Al16([\n" % len(lines))
 for row in lines:
     out.append("    [\n")
     for v in row:
         out.append("        0x%016x,\n" % d2u(v))
     out.append("    ],\n")
-out.append("];\n")
+out.append("]);\n")
 
-# Taylor coefficients of sin(pi*y)/y and cos(pi*y) in y^2, double-double
-out.append("\n/// Taylor coefficients of sin(pi*y)/y in y^2, (lo, hi) pairs\n")
-out.append("pub(crate) static LGAMMA_SINPI_TAYLOR: [(u64, u64); 8] = [\n")
-for j in range(8):
-    h, l = dd((-1) ** j * mp.pi ** (2 * j + 1) / factorial(2 * j + 1))
+# Taylor coefficients of sinc(pi*y) in y^2 for the reflection formula.
+# On [0, 1/2], the first omitted term is below 2^-110.
+assert (mp.pi / 2) ** 34 / factorial(35) < mpf(2) ** -110
+out.append("\n/// Taylor coefficients of sin(pi*y)/(pi*y) in y^2, (lo, hi) pairs\n")
+out.append("pub(crate) static LGAMMA_SINC_TAYLOR: crate::common::Al16<[(u64, u64); 17]> = crate::common::Al16([\n")
+for j in range(17):
+    h, l = dd((-1) ** j * mp.pi ** (2 * j) / factorial(2 * j + 1))
     out.append("    (0x%016x, 0x%016x),\n" % (d2u(l), d2u(h)))
-out.append("];\n")
-out.append("\n/// Taylor coefficients of cos(pi*y) in y^2, (lo, hi) pairs\n")
-out.append("pub(crate) static LGAMMA_COSPI_TAYLOR: [(u64, u64); 8] = [\n")
-for j in range(8):
-    h, l = dd((-1) ** j * mp.pi ** (2 * j) / factorial(2 * j))
-    out.append("    (0x%016x, 0x%016x),\n" % (d2u(l), d2u(h)))
-out.append("];\n")
+out.append("]);\n")
 
 # Taylor coefficients of lgamma(2 + u) / u, double-double
 from mpmath import zeta, euler, bernoulli
 out.append("\n/// Taylor coefficients of lgamma(2 + u) / u, (lo, hi) pairs\n")
-out.append("pub(crate) static LGAMMA_TAYLOR_AT_2: [(u64, u64); 22] = [\n")
+out.append("pub(crate) static LGAMMA_TAYLOR_AT_2: crate::common::Al16<[(u64, u64); 22]> = crate::common::Al16([\n")
 for k in range(1, 23):
     v = 1 - euler if k == 1 else (-1) ** k * (zeta(k) - 1) / k
     h, l = dd(v)
     out.append("    (0x%016x, 0x%016x),\n" % (d2u(l), d2u(h)))
-out.append("];\n")
+out.append("]);\n")
 # Stirling series coefficients B_{2k} / (2k * (2k - 1)), double-double
 out.append("\n/// Stirling series coefficients B(2k) / (2k * (2k - 1)), k = 1.., (lo, hi) pairs\n")
-out.append("pub(crate) static LGAMMA_STIRLING: [(u64, u64); 20] = [\n")
+out.append("pub(crate) static LGAMMA_STIRLING: crate::common::Al16<[(u64, u64); 20]> = crate::common::Al16([\n")
 for k in range(1, 21):
     h, l = dd(bernoulli(2 * k) / (2 * k * (2 * k - 1)))
     out.append("    (0x%016x, 0x%016x),\n" % (d2u(l), d2u(h)))
-out.append("];\n")
+out.append("]);\n")
 
 # log(sin(pi*x)/(pi*x)) around c = i/32, i = 0..=16, |t| <= 1/64, same layout as LGAMMA_POLY
 from mpmath import sin, pi, cot
@@ -194,11 +190,11 @@ for i in range(17):
     rows.append(row)
 sys.stderr.write("lsinc worst abs err 2^%.2f\n" % float(mp.log(worst, 2)))
 out.append("\n/// log(sin(pi*x)/(pi*x)) around c = i/32, |t| <= 1/64, same layout as [LGAMMA_POLY]\n")
-out.append("pub(crate) static LGAMMA_LOG_SINC: [[u64; 15]; %d] = [\n" % len(rows))
+out.append("pub(crate) static LGAMMA_LOG_SINC: crate::common::Al16<[[u64; 15]; %d]> = crate::common::Al16([\n" % len(rows))
 for row in rows:
     out.append("    [\n")
     for v in row:
         out.append("        0x%016x,\n" % d2u(v))
     out.append("    ],\n")
-out.append("];\n")
+out.append("]);\n")
 open("lgamma_tables_body.rs", "w").write("".join(out))

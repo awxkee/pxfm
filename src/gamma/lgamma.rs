@@ -26,156 +26,136 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::common::{dd_fmla, f_fmla, is_odd_integer};
+use crate::common::{f_fmla, is_odd_integer};
 use crate::double_double::DoubleDouble;
+use crate::exponents::{ExpfBackend, GenericExpfBackend};
 use crate::gamma::lgamma_tables::{
-    LGAMMA_COSPI_TAYLOR, LGAMMA_LOG_SINC, LGAMMA_NEG_ZEROS, LGAMMA_POLY, LGAMMA_SINPI_TAYLOR,
-    LGAMMA_STIRLING, LGAMMA_TAYLOR_AT_2,
+    LGAMMA_LOG_SINC, LGAMMA_NEG_ZEROS, LGAMMA_POLY, LGAMMA_SINC_TAYLOR, LGAMMA_STIRLING,
+    LGAMMA_TAYLOR_AT_2,
 };
-use crate::logs::{fast_log_d_to_dd, fast_log_dd, log_dd, log1p_dd};
+use crate::logs::{fast_log_d_to_dd, log_dd};
 use crate::polyeval::{f_polyeval4, f_polyeval8};
+use crate::pow_exec::pow_log_1_b;
 use crate::rounding::CpuFloor;
-use crate::sincospi_tables::SINPI_K_PI_OVER_64;
 
-#[cold]
-fn lgamma_0p5_to_1(dx: f64, v_log: DoubleDouble) -> DoubleDouble {
-    // Log[Gamma[x+1]]
-    // <<FunctionApproximations`
-    // ClearAll["Global`*"]
-    // f[x_]:=LogGamma[x+1]
-    // {err0,approx}=MiniMaxApproximation[f[z],{z,{0.5,0.99999999999999999},9,9},WorkingPrecision->90]
-    // num=Numerator[approx][[1]];
-    // den=Denominator[approx][[1]];
-    // poly=den;
-    // coeffs=CoefficientList[poly,z];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    const P: [(u64, u64); 10] = [
-        (0xb967217bfcc647c2, 0xbcc9b2c47481ff4f),
-        (0xbc7eff78623354d7, 0xbfe2788cfc6fb552),
-        (0xbc9886c6f42886e0, 0xbff3c6a7f676cf4c),
-        (0x3c77ed956ff8e661, 0xbfdaf57ee2a64253),
-        (0x3c8723f3a5de4fd5, 0x3feb961a3d8bbe89),
-        (0x3c8848ddf2e2726f, 0x3fedc9f11015d4ca),
-        (0xbc799f3b76da571b, 0x3fd7ac6e82c07787),
-        (0xbc5cb131b054a5f5, 0x3fb103e7e288f4da),
-        (0x3bfe93ab961d39a4, 0x3f74789410ab2cf5),
-        (0x3babcb1e8a573475, 0x3f1d74e78621d316),
-    ];
+// First positive binary64 for which log(Gamma(x)) rounds to infinity.
+const OVERFLOW: u64 = 0x7f57_54d9_278b_51a8;
+const HUGE: f64 = f64::from_bits(0x4690_0000_0000_0000); // 2^106
+const TINY: f64 = f64::from_bits(0x3950_0000_0000_0000); // 2^-106
 
-    let [p_num] = DoubleDouble::horner_pairs_f64(dx, [&P[0..=9]]);
+// pow_log_1_b has relative error below 2^-73.5 outside [1/sqrt(2), sqrt(2)].
+// In that interval its relative error is below 2^-67, so allow 2^-68 absolute.
+const LOG_ERR: f64 = f64::from_bits(0x3b60_0000_0000_0000); // 2^-73
+const LOG_NEAR_ONE_ERR: f64 = f64::from_bits(0x3bb0_0000_0000_0000); // 2^-68
 
-    const Q: [(u64, u64); 10] = [
-        (0x0000000000000000, 0x3ff0000000000000),
-        (0xbca99871cf68ff41, 0x400c87945e972c56),
-        (0xbc8292764aa01c02, 0x401477d734273be4),
-        (0xbcaf0f1758e16cb3, 0x400e53c84c87f686),
-        (0xbc901825b170e576, 0x3ff8c99df9c66865),
-        (0x3c78af0564323160, 0x3fd629441413e902),
-        (0x3c3293dd176164f3, 0x3fa42e466fd1464e),
-        (0xbbf3fbc18666280b, 0x3f5f9cd4c60c4e7d),
-        (0xbb4036ba7be37458, 0x3efb2d3ed43aab6f),
-        (0xbaf7a3a7d5321f53, 0xbe665e3fadf143a6),
-    ];
-
-    let [mut p_den] = DoubleDouble::horner_pairs_f64(dx, [&Q[1..=9]]);
-    p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-    DoubleDouble::full_dd_sub(DoubleDouble::div(p_num, p_den), v_log)
+// Above 2^106 the rest of Stirling's series is smaller than 2^-106
+// relative to x*(log(x)-1). Keep the product scaled until normalized,
+// both for x*log(x) near overflow and for Dekker splitting without FMA.
+#[inline]
+fn lgamma_huge<B: ExpfBackend>(x: f64, log: DoubleDouble, bk: &B) -> DoubleDouble {
+    const SCALE: f64 = f64::from_bits(0x47f0_0000_0000_0000); // 2^128
+    let l = DoubleDouble::add_f64(log, -1.);
+    let y = bk.quick_mult_f64(DoubleDouble::from_exact_add(l.hi, l.lo), x * (1. / SCALE));
+    let y = DoubleDouble::from_exact_add(y.hi, y.lo);
+    DoubleDouble::new(y.lo * SCALE, y.hi * SCALE)
 }
 
-#[cold]
-fn lgamma_1_to_4(dx: f64, v_log: DoubleDouble) -> DoubleDouble {
-    // Log[Gamma[x+1]]
-    // <<FunctionApproximations`
-    // ClearAll["Global`*"]
-    // f[x_]:=LogGamma[x+1]
-    // {err0,approx}=MiniMaxApproximation[f[z],{z,{1.0000000000000000001,4},13,13},WorkingPrecision->90]
-    // num=Numerator[approx][[1]];
-    // den=Denominator[approx][[1]];
-    // poly=den;
-    // coeffs=CoefficientList[poly,z];
-    // TableForm[Table[Row[{"'",NumberForm[coeffs[[i+1]],{50,50},ExponentFunction->(Null&)],"',"}],{i,0,Length[coeffs]-1}]]
-    const P: [(u64, u64); 14] = [
-        (0x398e8eb32d541d21, 0xbcf55335b06a5df1),
-        (0xbc60fc919ad95ffb, 0xbfe2788cfc6fb2c4),
-        (0x3c98d8e5e64ea307, 0xbffb5e5c82450af5),
-        (0x3c778a3bdabcdb1f, 0xbff824ecfcecbcd5),
-        (0x3c77768d59db11a0, 0x3fd6a097c5fa0036),
-        (0x3c9f4a74ad888f08, 0x3ff9297ba86cc14e),
-        (0xbc97e1e1819d78bd, 0x3ff3dd0025109756),
-        (0xbc6f1b00b6ce8a2a, 0x3fdfded97a03f2f3),
-        (0xbc55487a80e322fe, 0x3fbd5639f2258856),
-        (0x3bede86c7e0323ce, 0x3f8f7261ccd00da5),
-        (0x3bcde1ee8e81b7b5, 0x3f52fbfb5a8c7221),
-        (0x3ba8ed54c3db7fde, 0x3f07d48361a072b6),
-        (0xbb4c30e2cdaa48f2, 0x3eaa8661f0313183),
-        (0xbac575d303dd9b93, 0x3e3205d52df415e6),
-    ];
+#[inline(always)]
+fn poly_tail<B: ExpfBackend>(t: f64, c: &[u64; 15], b: &B) -> f64 {
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let p0 = b.fma(t, f64::from_bits(c[7]), f64::from_bits(c[6]));
+    let p1 = b.fma(t, f64::from_bits(c[9]), f64::from_bits(c[8]));
+    let p2 = b.fma(t, f64::from_bits(c[11]), f64::from_bits(c[10]));
+    let p3 = b.fma(t, f64::from_bits(c[13]), f64::from_bits(c[12]));
+    let q0 = b.fma(t2, p1, p0);
+    let q1 = b.fma(t2, p3, p2);
+    let q2 = b.fma(t4, f64::from_bits(c[14]), q1);
+    b.fma(t4, q2, q0)
+}
 
-    let [p_num] = DoubleDouble::horner_pairs_f64(dx, [&P[0..=13]]);
+// For the lgamma grid only, the two leading Horner steps admit a
+// three-operation multiply-add with residual. The subtraction a - h is
+// exact over the entire cell, as checked in grid_residuals_are_exact.
+// Keep the cubic and higher terms in the low word until the rounding test.
+#[inline(always)]
+fn grid_poly<B: ExpfBackend>(t: f64, c: &[u64; 15], b: &B) -> DoubleDouble {
+    let r = poly_tail(t, c, b);
+    let step = |a: f64, p: f64| {
+        if B::HAS_FMA {
+            let h = b.fma(t, p, a);
+            DoubleDouble::new(b.fma(t, p, a - h), h)
+        } else {
+            let q = b.exact_mult(t, p);
+            let v = DoubleDouble::from_exact_add(a, q.hi);
+            DoubleDouble::new(v.lo + q.lo, v.hi)
+        }
+    };
+    let s2l = b.fma(t, r, f64::from_bits(c[5]));
+    let s1 = step(f64::from_bits(c[2]), f64::from_bits(c[4]));
+    let s0 = step(f64::from_bits(c[0]), s1.hi);
+    let s1l = b.fma(t, s2l, s1.lo + f64::from_bits(c[3]));
+    let s0l = b.fma(t, s1l, s0.lo + f64::from_bits(c[1]));
+    DoubleDouble::new(s0l, s0.hi)
+}
 
-    const Q: [(u64, u64); 14] = [
-        (0x0000000000000000, 0x3ff0000000000000),
-        (0x3cbde8d771be8aba, 0x40118da297250deb),
-        (0xbccdbba67547f5dc, 0x4020589156c4058c),
-        (0x3caca498a3ea822e, 0x4020e9442d441e22),
-        (0xbca6a7d3651d1b42, 0x40156480b1dc22fe),
-        (0x3ca79ba727e70ad6, 0x40013006d1e5d08c),
-        (0x3c8c2b824cfce390, 0x3fe1b0eb2f75de3f),
-        (0xbc5208ab1ad4d8e0, 0x3fb709e145993376),
-        (0xbc21d64934aab809, 0x3f825ee5a8799658),
-        (0x3bc29531f5a4518d, 0x3f40ed532b6bffdd),
-        (0x3b994fb11dace77e, 0x3ef052da92364c6d),
-        (0xbb1f0fb3869f715e, 0x3e8b6bbbe7aae5eb),
-        (0x3a81d8373548a8a8, 0x3e09b5304c6d77ba),
-        (0x3992e1e6b163e1f7, 0xbd50eee2d9d4e7b9),
-    ];
+// Adding a number with ulp equal to the grid step rounds to the nearest
+// center. Its low bits give the grid index, and the remainder is exact.
+#[inline(always)]
+fn reduce(x: f64, step: f64) -> (usize, f64) {
+    let shift = step * 6_755_399_441_055_744.; // 1.5 * 2^52
+    let u = x + shift;
+    (u.to_bits() as u32 as usize, x - (u - shift))
+}
 
-    let [mut p_den] = DoubleDouble::horner_pairs_f64(dx, [&Q[1..=13]]);
-    p_den = DoubleDouble::mul_f64_add_f64(p_den, dx, f64::from_bits(0x3ff0000000000000));
-    let mut k = DoubleDouble::div(p_num, p_den);
-    k = DoubleDouble::from_exact_add(k.hi, k.lo);
-    DoubleDouble::full_dd_sub(k, v_log)
+#[inline(always)]
+pub(super) fn gamma_grid(x: f64) -> (&'static [u64; 15], f64) {
+    let (step, offset) = if x >= 4. {
+        (0.25, 49)
+    } else if x >= 0.96875 {
+        (0.0625, 0)
+    } else {
+        (0.03125, 82)
+    };
+    let (i, t) = reduce(x, step);
+    (&LGAMMA_POLY.0[i - 16 + offset], t)
 }
 
 /// Evaluates lgamma(c + t) = c0 + t * (c1 + t * (c2 + t * (c3 + ...)))
 /// where c0, c1, c2 are double-double, and the tail is evaluated in double.
 ///
-/// Relative error is below 2^-63.
+/// The other tables (including log-sinc) need general two-sums.
 #[inline(always)]
 pub(crate) fn lgamma_poly(t: f64, c: &[u64; 15]) -> DoubleDouble {
-    let t2 = t * t;
-    let t4 = t2 * t2;
-    let p0 = f_fmla(t, f64::from_bits(c[7]), f64::from_bits(c[6]));
-    let p1 = f_fmla(t, f64::from_bits(c[9]), f64::from_bits(c[8]));
-    let p2 = f_fmla(t, f64::from_bits(c[11]), f64::from_bits(c[10]));
-    let p3 = f_fmla(t, f64::from_bits(c[13]), f64::from_bits(c[12]));
-    let q0 = f_fmla(t2, p1, p0);
-    let q1 = f_fmla(t2, p3, p2);
-    let q2 = f_fmla(t4, f64::from_bits(c[14]), q1);
-    let r = f_fmla(t4, q2, q0);
+    poly_full(t, c, &GenericExpfBackend {})
+}
+
+#[inline(always)]
+fn poly_full<B: ExpfBackend>(t: f64, c: &[u64; 15], b: &B) -> DoubleDouble {
+    let r = poly_tail(t, c, b);
     // s2 = c2 + t * r
     let s2h = f64::from_bits(c[4]);
-    let s2l = f_fmla(t, r, f64::from_bits(c[5]));
+    let s2l = b.fma(t, r, f64::from_bits(c[5]));
     // s1 = c1 + t * s2
     let ph = t * s2h;
-    let pl = f_fmla(t, s2l, dd_fmla(t, s2h, -ph));
+    let pl = b.fma(t, s2l, b.dd_fma(t, s2h, -ph));
     let s1 = DoubleDouble::from_full_exact_add(f64::from_bits(c[2]), ph);
     let s1l = s1.lo + (f64::from_bits(c[3]) + pl);
     // s0 = c0 + t * s1
     let ph = t * s1.hi;
-    let pl = f_fmla(t, s1l, dd_fmla(t, s1.hi, -ph));
+    let pl = b.fma(t, s1l, b.dd_fma(t, s1.hi, -ph));
     let s0 = DoubleDouble::from_full_exact_add(f64::from_bits(c[0]), ph);
     let s0l = s0.lo + (f64::from_bits(c[1]) + pl);
     DoubleDouble::from_exact_add(s0.hi, s0l)
 }
 
-/// Absolute error bound of [lgamma_poly].
+/// Absolute error bound for the grid approximation.
 ///
 /// Error is dominated by rounding of the tail that starts at c3*t^3.
 #[inline(always)]
 fn lgamma_poly_err(t: f64, c: &[u64; 15], r: DoubleDouble) -> f64 {
-    let c3 = f64::from_bits(c[6] & 0x7fff_ffff_ffff_ffff);
-    let t3 = (t * t) * f64::from_bits(t.to_bits() & 0x7fff_ffff_ffff_ffff);
+    let c3 = f64::from_bits(c[6]).abs();
+    let t3 = (t * t) * t.abs();
     f_fmla(
         t3 * c3,
         f64::from_bits(0x3ce0000000000000),              // 2^-49
@@ -183,47 +163,16 @@ fn lgamma_poly_err(t: f64, c: &[u64; 15], r: DoubleDouble) -> f64 {
     )
 }
 
-/// sin(pi*x) for 0 < x <= 0.5 with relative error around 2^-100
-#[inline]
-fn sinpi_accurate(x: f64) -> DoubleDouble {
-    let k = (x * 64. + 0.5) as usize;
-    let y = f_fmla(k as f64, -1. / 64., x); // exact
-    let y2 = DoubleDouble::from_exact_mult(y, y);
-
-    let mut s = DoubleDouble::from_bit_pair(LGAMMA_SINPI_TAYLOR.0[7]);
-    let mut c = DoubleDouble::from_bit_pair(LGAMMA_COSPI_TAYLOR.0[7]);
-    for i in (0..7).rev() {
-        s = DoubleDouble::mul_add(s, y2, DoubleDouble::from_bit_pair(LGAMMA_SINPI_TAYLOR.0[i]));
-        c = DoubleDouble::mul_add(c, y2, DoubleDouble::from_bit_pair(LGAMMA_COSPI_TAYLOR.0[i]));
-    }
-    s = DoubleDouble::mult_f64(s, y);
-    if k == 0 {
-        return s;
-    }
-    let sin_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64.0[k]);
-    let cos_k = DoubleDouble::from_bit_pair(SINPI_K_PI_OVER_64.0[k + 32]);
-    let a = DoubleDouble::mult(sin_k, c);
-    let b = DoubleDouble::mult(cos_k, s);
-    DoubleDouble::full_dd_add(a, b)
-}
-
-/// Computes log(pi / (x * |sin(pi*x)|)), x > 0 and x is not an integer
+/// Compute -log(a * |sin(pi*a)| / pi) for positive nonintegral a.
+/// On 0 < f <= 1/2 the first omitted sinc term is at most (pi/2)^34/35!.
 #[inline]
 fn reflection_accurate(ax: f64) -> DoubleDouble {
-    let y1 = ax.cpu_floor();
-    let mut fraction = ax - y1;
-    if fraction > 0.5 {
-        fraction = 1. - fraction; // exact
-    }
-    let a = sinpi_accurate(fraction);
-    let den = DoubleDouble::mult_f64(a, ax);
-    let den = DoubleDouble::from_exact_add(den.hi, den.lo);
-    let mut l = log_dd(den.hi);
-    // log(hi + lo) = log(hi) + log(1 + lo/hi)
-    l = DoubleDouble::full_add_f64(l, den.lo / den.hi);
-    const LOG_PI: DoubleDouble =
-        DoubleDouble::from_bit_pair((0x3c67abf2ad8d5088, 0x3ff250d048e7a1bd));
-    DoubleDouble::full_dd_sub(LOG_PI, l)
+    let fraction = ax - ax.cpu_floor();
+    let f = fraction.min(1. - fraction);
+    let z = DoubleDouble::from_exact_mult(f, f);
+    let [p] = DoubleDouble::horner_pairs_px(z, [&LGAMMA_SINC_TAYLOR.0]);
+    let den = DoubleDouble::mult(DoubleDouble::from_exact_mult(f, ax), p);
+    -DoubleDouble::full_add_f64(log_dd(den.hi), den.lo / den.hi)
 }
 
 /// lgamma(x) around its zeros at negative x.
@@ -280,10 +229,7 @@ fn lgamma_near_negative_zero(x: f64, ax: f64) -> DoubleDouble {
 /// lgamma(2 + u) for |u| <= 0.05 by Taylor series, keeps full relative accuracy around zero
 #[inline]
 fn lgamma_taylor_at_2(u: f64) -> DoubleDouble {
-    let mut p = DoubleDouble::from_bit_pair(LGAMMA_TAYLOR_AT_2.0[21]);
-    for i in (0..21).rev() {
-        p = DoubleDouble::mul_f64_add(p, u, DoubleDouble::from_bit_pair(LGAMMA_TAYLOR_AT_2.0[i]));
-    }
+    let [p] = DoubleDouble::horner_pairs_f64(u, [&LGAMMA_TAYLOR_AT_2.0]);
     let p = DoubleDouble::from_exact_add(p.hi, p.lo);
     DoubleDouble::mult_f64(p, u)
 }
@@ -295,10 +241,7 @@ fn lgamma_taylor_at_2(u: f64) -> DoubleDouble {
 fn stirling_accurate(y: DoubleDouble) -> DoubleDouble {
     let y_recip = y.recip();
     let y_sqr = DoubleDouble::mult(y_recip, y_recip);
-    let mut p = DoubleDouble::from_bit_pair(LGAMMA_STIRLING.0[19]);
-    for i in (0..19).rev() {
-        p = DoubleDouble::mul_add(p, y_sqr, DoubleDouble::from_bit_pair(LGAMMA_STIRLING.0[i]));
-    }
+    let [p] = DoubleDouble::horner_pairs_px(y_sqr, [&LGAMMA_STIRLING.0]);
     let p = DoubleDouble::mult(p, y_recip);
 
     const LOG2_PI_OVER_2: DoubleDouble =
@@ -338,25 +281,19 @@ fn lgamma_shifted(ax: f64) -> DoubleDouble {
 #[cold]
 #[inline(never)]
 fn lgamma_accurate(ax: f64, is_positive: bool) -> DoubleDouble {
-    if ax < 0.05 {
-        // lgamma(x) = lgamma(1 + x) - log(|x|) = lgamma(2 + x) - log(1 + x) - log(|x|)
-        let x = if is_positive { ax } else { -ax };
-        let v = DoubleDouble::full_dd_sub(lgamma_taylor_at_2(x), log1p_dd(x));
-        return DoubleDouble::full_dd_sub(v, log_dd(ax));
+    if ax >= HUGE {
+        return lgamma_huge(ax, log_dd(ax), &GenericExpfBackend {});
     }
-    let r = if ax <= 0.5 {
-        lgamma_shifted(ax)
-    } else if ax < 0.95 {
-        lgamma_0p5_to_1(ax, log_dd(ax))
-    } else if ax < 1.05 {
+    if ax < TINY {
+        return -log_dd(ax);
+    }
+    let r = if (ax - 1.).abs() < 0.05 {
         // lgamma(x) = lgamma(x + 1) - log(x), where both terms have high relative
         // accuracy around 1
         let dx = ax - 1.; // exact
-        DoubleDouble::full_dd_sub(lgamma_taylor_at_2(dx), log1p_dd(dx))
+        DoubleDouble::full_dd_sub(lgamma_taylor_at_2(dx), log_dd(ax))
     } else if (ax - 2.).abs() < 0.05 {
         lgamma_taylor_at_2(ax - 2.)
-    } else if ax <= 4. {
-        lgamma_1_to_4(ax, log_dd(ax))
     } else if ax < 12. {
         lgamma_shifted(ax)
     } else {
@@ -371,14 +308,53 @@ fn lgamma_accurate(ax: f64, is_positive: bool) -> DoubleDouble {
 
 #[inline]
 pub(crate) fn lgamma_core(x: f64) -> (DoubleDouble, i32) {
-    let (r, err, signgam) = lgamma_fast(x);
+    let ax = x.abs();
+    if ax.to_bits() >= OVERFLOW || ax == 0. {
+        if x.is_nan() {
+            return (DoubleDouble::new(0., f64::NAN), 1);
+        }
+        let sign = if x.is_sign_negative() && x.is_finite() {
+            -1
+        } else {
+            1
+        };
+        return (DoubleDouble::new(0., f64::INFINITY), sign);
+    }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    ))]
+    let (r, err, signgam) = {
+        #[target_feature(enable = "avx", enable = "fma")]
+        unsafe fn fused(x: f64) -> (DoubleDouble, f64, i32) {
+            lgamma_fast(x, &crate::exponents::FmaBackend {})
+        }
+        if std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: both features were detected above.
+            unsafe { fused(x) }
+        } else {
+            lgamma_fast(x, &GenericExpfBackend {})
+        }
+    };
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )))]
+    let (r, err, signgam) = lgamma_fast(x, &GenericExpfBackend {});
+    // Poles, exact zeros, and the dedicated negative-root expansion.
+    if err == 0. {
+        return (r, signgam);
+    }
     let ub = r.hi + (r.lo + err);
     let lb = r.hi + (r.lo - err);
     if ub == lb {
-        return (r, signgam);
+        // The two public APIs only need ub. Preserve the residual for
+        // incomplete gamma and log-beta, which use the two-word result.
+        return (DoubleDouble::new((r.hi - ub) + r.lo, ub), signgam);
     }
-    let ax = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
-    (lgamma_accurate(ax, x.is_sign_positive()), signgam)
+    let y = lgamma_accurate(ax, x.is_sign_positive());
+    (DoubleDouble::from_exact_add(y.hi, y.lo), signgam)
 }
 
 /// Stirling's approximation for x >= 12, returns approximation and its absolute error bound
@@ -388,21 +364,30 @@ pub(crate) fn lgamma_core(x: f64) -> (DoubleDouble, i32) {
 /// With `half = 0.5` computes lgamma(x) + log(x) instead.
 #[inline(always)]
 pub(crate) fn lgamma_stirling_parts(ax: f64, half: f64) -> (DoubleDouble, f64) {
-    let d_log = fast_log_d_to_dd(ax);
+    stirling_parts(ax, half, fast_log_d_to_dd(ax), &GenericExpfBackend {})
+}
+
+#[inline(always)]
+fn stirling_parts<B: ExpfBackend>(
+    ax: f64,
+    half: f64,
+    d_log: DoubleDouble,
+    bk: &B,
+) -> (DoubleDouble, f64) {
     // (x - 1/2) * log(x), x - 1/2 is exact for x < 2^52
     let xm = DoubleDouble::from_exact_add(ax, half);
     let ph = xm.hi * d_log.hi;
-    let pl = f_fmla(
+    let pl = bk.fma(
         xm.lo,
         d_log.hi,
-        f_fmla(xm.hi, d_log.lo, dd_fmla(xm.hi, d_log.hi, -ph)),
+        bk.fma(xm.hi, d_log.lo, bk.dd_fma(xm.hi, d_log.hi, -ph)),
     );
     // log(x) > 2.48, so |ph| > |x|
     let s0 = DoubleDouble::from_exact_sub(ph, ax);
 
     // y = 1/x in double-double
     let yh = 1. / ax;
-    let yl = dd_fmla(-ax, yh, 1.) * yh;
+    let yl = bk.dd_fma(-ax, yh, 1.) * yh;
     let y2 = yh * yh;
     static OPQ_K: crate::common::Opq<[f64; 12]> = crate::common::Opq([
         f64::from_bits(0xbf66c16c16c16c17),
@@ -436,21 +421,21 @@ pub(crate) fn lgamma_stirling_parts(ax: f64, half: f64) -> (DoubleDouble, f64) {
     ) * (y2 * yh);
     // y / 12
     let ch = yh * opq_k[8];
-    let cl = f_fmla(
+    let cl = bk.fma(
         yl,
         opq_k[8],
-        f_fmla(yh, opq_k[9], dd_fmla(yh, opq_k[8], -ch)),
+        bk.fma(yh, opq_k[9], bk.dd_fma(yh, opq_k[8], -ch)),
     ) + tail;
 
     // log(2*pi)/2
     let s1 = DoubleDouble::from_exact_add(s0.hi, opq_k[10]);
     let s2 = DoubleDouble::from_exact_add(s1.hi, ch);
     let lo = ((s0.lo + pl) + (s1.lo + s2.lo)) + (opq_k[11] + cl);
-    // not normalized: lo holds the tail of the series, |lo| < 2^-19
+    // Leave the tail of the series in lo until the rounding test.
     let r = DoubleDouble::new(lo, s2.hi);
 
     // truncation error is bounded by the first omitted term B(20)/(20*19*x^19) < 1.4/x^19,
-    // fast_log_d_to_dd relative error is 2^-73.5
+    // both fast logarithms have relative error below 2^-73.5 here.
     let y4 = y2 * y2;
     let y8 = y4 * y4;
     let y19 = (y8 * y8) * (y2 * yh);
@@ -459,226 +444,214 @@ pub(crate) fn lgamma_stirling_parts(ax: f64, half: f64) -> (DoubleDouble, f64) {
 
 /// Stirling series for x >= 12 with absolute error bound, see [lgamma_stirling_parts]
 #[inline(always)]
-fn lgamma_stirling_fast(ax: f64, half: f64) -> (DoubleDouble, f64) {
-    let (r, trunc) = lgamma_stirling_parts(ax, half);
-    let r = DoubleDouble::from_exact_add(r.hi, r.lo);
-    let err = f_fmla(
+fn lgamma_stirling_fast<B: ExpfBackend>(ax: f64, half: f64, bk: &B) -> (DoubleDouble, f64) {
+    let (r, trunc) = stirling_parts(ax, half, lgamma_log(ax, bk), bk);
+
+    let err = bk.fma(
         r.hi.abs(),
-        f64::from_bits(0x3b70000000000000), // 2^-72
+        f64::from_bits(0x3b90000000000000), // 2^-70
         trunc,
     );
     (r, err)
 }
 
+#[inline(always)]
+fn lgamma_log<B: ExpfBackend>(x: f64, bk: &B) -> DoubleDouble {
+    let l = if B::HAS_FMA {
+        pow_log_1_b(x, bk).0
+    } else {
+        // Share the larger unfused polynomial across all argument ranges.
+        #[inline(never)]
+        fn portable(x: f64) -> DoubleDouble {
+            pow_log_1_b(x, &GenericExpfBackend {}).0
+        }
+        portable(x)
+    };
+    DoubleDouble::from_exact_add(l.hi, l.lo)
+}
+
+#[inline(always)]
+fn lgamma_log_dd<B: ExpfBackend>(x: DoubleDouble, bk: &B) -> DoubleDouble {
+    // log(hi + lo) = log(hi) + lo/hi + O((lo/hi)^2).
+    let l = lgamma_log(x.hi, bk);
+    DoubleDouble::from_exact_add(l.hi, l.lo + x.lo / x.hi)
+}
+
 /// Fast path, returns approximation, its absolute error bound and sign of gamma(x)
 #[inline(always)]
-fn lgamma_fast(x: f64) -> (DoubleDouble, f64, i32) {
-    let ax = f64::from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
-
-    if x.is_sign_positive() {
-        if ax >= 12. {
-            if ax >= f64::from_bits(0x7f5754d9278b51a6) {
-                // x >= 0x1.006df1bfac84ep+1015, overflow
-                return (DoubleDouble::new(0., f64::INFINITY), 0., 1);
-            }
-            let (r, err) = lgamma_stirling_fast(ax, -0.5);
-            return (r, err, 1);
-        }
-        // lgamma(x) is approximated by polynomials around c = 1/2 + i/32 on [1/2; 1 - 1/32),
-        // around c = 1 + i/16 on [1 - 1/32; 4), and around c = 4 + i/4 on [4, 12).
-        // see notes/lgamma_tables.py
-        if ax >= 0.5 {
-            let (c, t) = if ax < 0.96875 {
-                let i = (ax * 32. - 15.5) as usize;
-                let t = f_fmla(i as f64, -0.03125, ax - 0.5); // exact
-                (&LGAMMA_POLY.0[82 + i], t)
-            } else if ax < 4. {
-                let i = (ax * 16. - 15.5) as usize;
-                let t = f_fmla(i as f64, -0.0625, ax - 1.); // exact
-                (&LGAMMA_POLY.0[i], t)
-            } else {
-                let i = (ax * 4. - 15.5) as usize;
-                let t = f_fmla(i as f64, -0.25, ax - 4.); // exact
-                (&LGAMMA_POLY.0[49 + i], t)
-            };
-            let r = lgamma_poly(t, c);
+fn lgamma_fast<B: ExpfBackend>(x: f64, bk: &B) -> (DoubleDouble, f64, i32) {
+    let ax = x.abs();
+    if ax < TINY {
+        // log(Gamma(1+x)) = -EulerGamma*x + O(x^2), negligible here.
+        let l = lgamma_log(ax, bk);
+        return (
+            -l,
+            -l.hi * f64::from_bits(0x3b70_0000_0000_0000),
+            if x < 0. { -1 } else { 1 },
+        );
+    }
+    if x >= 0.5 {
+        if x < 12. {
+            let (c, t) = gamma_grid(x);
+            let r = grid_poly(t, c, bk);
             return (r, lgamma_poly_err(t, c, r), 1);
         }
-        if ax == 0. {
-            return (DoubleDouble::new(0., f64::INFINITY), 0., 1);
+        if x >= HUGE {
+            let r = lgamma_huge(x, lgamma_log(x, bk), bk);
+            return (r, r.hi * f64::from_bits(0x3b70_0000_0000_0000), 1);
         }
-        // lgamma(x) = lgamma(x + 1) - log(x)
-        let i = (ax * 16. + 0.5) as usize;
-        let t = f_fmla(i as f64, -0.0625, ax); // exact
-        let c = &LGAMMA_POLY.0[i];
-        let p = lgamma_poly(t, c);
-        let d_log = fast_log_d_to_dd(ax);
-        // fast_log_d_to_dd relative error is 2^-73.5 when x < 1/sqrt(2)
-        let err = f_fmla(
-            d_log.hi.abs(),
-            f64::from_bits(0x3b60000000000000), // 2^-73
-            lgamma_poly_err(t, c, p),
-        );
-        return (DoubleDouble::full_dd_sub(p, d_log), err, 1);
+        let (r, err) = lgamma_stirling_fast(x, -0.5, bk);
+        return (r, err, 1);
+    }
+    if x > -1. {
+        // Shift x into [1,2]. Reduce x itself to retain the low bits of
+        // the remainder when 1+x or 2+x rounds.
+        let (i, t) = reduce(ax, 0.0625);
+        let (index, t, d_log, sign) = if x > 0. {
+            (i, t, lgamma_log(x, bk), 1)
+        } else {
+            let u = DoubleDouble::from_exact_sub(1., ax);
+            (16 - i, -t, lgamma_log_dd(bk.quick_mult_f64(u, ax), bk), -1)
+        };
+        let c = &LGAMMA_POLY.0[index];
+        let p = grid_poly(t, c, bk);
+        let err = bk.fma(d_log.hi.abs(), LOG_ERR, lgamma_poly_err(t, c, p));
+        return (DoubleDouble::sub(p, d_log), err, sign);
     }
 
-    if ax < 1. {
-        if ax == 0. {
-            return (DoubleDouble::new(0., f64::INFINITY), 0., -1);
-        }
-        // lgamma(-x) = lgamma(2 - x) - log(x * (1 - x)), 0 < x < 1
-        let u = DoubleDouble::from_full_exact_sub(1., ax);
-        let i = (u.hi * 16. + 0.5) as usize;
-        let t = f_fmla(i as f64, -0.0625, u.hi) + u.lo;
-        let c = &LGAMMA_POLY.0[i];
-        let p = lgamma_poly(t, c);
-        let den = DoubleDouble::quick_mult_f64(u, ax);
-        let den = DoubleDouble::from_exact_add(den.hi, den.lo);
-        let d_log = fast_log_dd(den);
-        // x * (1 - x) <= 0.25, hence fast_log_dd relative error is 2^-73.5
-        let err = f_fmla(
-            d_log.hi.abs(),
-            f64::from_bits(0x3b60000000000000), // 2^-73
-            lgamma_poly_err(t, c, p),
-        );
-        return (DoubleDouble::full_dd_sub(p, d_log), err, -1);
+    let n = ax.cpu_floor();
+    // Gamma is negative on (-2k-1, -2k). At a pole take the sign
+    // from the left, as in f_lgamma_r. Use -n even for huge integers.
+    let signgam = if is_odd_integer(-n) { 1 } else { -1 };
+    if n == ax {
+        return (DoubleDouble::new(0., f64::INFINITY), 0., signgam);
     }
 
-    let y1 = ax.cpu_floor();
-    if y1 == ax {
-        // pole
-        let is_odd = (!is_odd_integer(x)) as i32;
-        return (DoubleDouble::new(0., f64::INFINITY), 0., 1 - (is_odd << 1));
-    }
-    // gamma(x) is negative in (-2n-1,-2n), thus when fx is odd
-    let is_odd = (!is_odd_integer(y1)) as i32;
-    let signgam = 1 - (is_odd << 1);
-
-    let r;
-    let err;
-    if ax < 4. {
+    let (r, err) = if ax < 4. {
         // lgamma(x) = lgamma(x + k) - log(|x * (x + 1) * ... * (x + k - 1)|)
         // where 1 < x + k < 2.
         // All x + j are exact here, hence product keeps its relative accuracy near the poles.
-        let k = y1 as usize + 2;
-        let mut acc = [
-            DoubleDouble::from_exact_mult(x, x + 1.),
-            DoubleDouble::new(0., x + 2.),
-        ];
-        let mut j = 3usize;
-        let mut w = 1usize;
-        while j + 1 < k {
-            let q = DoubleDouble::from_exact_mult(x + j as f64, x + (j + 1) as f64);
-            acc[w] = DoubleDouble::quick_mult(acc[w], q);
-            w ^= 1;
-            j += 2;
+        let k = n + 2.;
+        let a = bk.exact_mult(x, x + 1.);
+        let b = if ax < 2. {
+            DoubleDouble::new(0., x + 2.)
+        } else {
+            bk.exact_mult(x + 2., x + 3.)
+        };
+        let mut prod = bk.quick_mult(a, b);
+        if ax >= 3. {
+            prod = bk.quick_mult_f64(prod, x + 4.);
         }
-        if j < k {
-            acc[w] = DoubleDouble::quick_mult_f64(acc[w], x + j as f64);
-        }
-        let prod = DoubleDouble::quick_mult(acc[0], acc[1]);
-        let sgn = if prod.hi < 0. { -1. } else { 1. };
-        let prod = DoubleDouble::from_exact_add(prod.hi * sgn, prod.lo * sgn);
-        let d_log = fast_log_dd(prod);
-
-        let z = x + k as f64; // exact
-        let i = (z * 16. - 15.5) as usize;
-        let t = f_fmla(i as f64, -0.0625, z - 1.); // exact
-        let c = &LGAMMA_POLY.0[i];
-        let p = lgamma_poly(t, c);
-        // fast_log_dd relative error is 2^-73.5, 2^-67 if argument is around 1
-        err = f_fmla(
+        let prod = if prod.hi < 0. { -prod } else { prod };
+        let d_log = lgamma_log_dd(DoubleDouble::from_exact_add(prod.hi, prod.lo), bk);
+        let (c, t) = gamma_grid(x + k);
+        let p = grid_poly(t, c, bk);
+        let err = bk.fma(
             d_log.hi.abs(),
-            f64::from_bits(0x3b60000000000000), // 2^-73
-            lgamma_poly_err(t, c, p) + f64::from_bits(0x3bb0000000000000), // 2^-68
+            LOG_ERR,
+            lgamma_poly_err(t, c, p) + LOG_NEAR_ONE_ERR,
         );
-        r = DoubleDouble::full_dd_sub(p, d_log);
-    } else if ax < 12. {
-        // Reflection formula, see below:
-        // lgamma(x) = -log(f * |x|) - log(sinc(f)) - lgamma(|x|)
-        let mut fraction = ax - y1; // excess over the boundary
-        if fraction > 0.5 {
-            fraction = 1. - fraction; // exact
-        }
-        let i = (fraction * 32. + 0.5) as usize;
-        let t = f_fmla(i as f64, -0.03125, fraction); // exact
-        let c = &LGAMMA_LOG_SINC.0[i];
-        let p = lgamma_poly(t, c);
-
-        let j = (ax * 4. - 15.5) as usize;
-        let u = f_fmla(j as f64, -0.25, ax - 4.); // exact
-        let cg = &LGAMMA_POLY.0[49 + j];
-        let g = lgamma_poly(u, cg);
-
-        let d_log = fast_log_dd(DoubleDouble::from_exact_mult(fraction, ax));
-        // fast_log_dd relative error is 2^-73.5, 2^-67 if argument is around 1
-        err = f_fmla(
-            d_log.hi.abs(),
-            f64::from_bits(0x3b60000000000000), // 2^-73
-            (lgamma_poly_err(t, c, p) + lgamma_poly_err(u, cg, g))
-                + f64::from_bits(0x3bb0000000000000), // 2^-68
-        );
-        let v = DoubleDouble::full_dd_add(DoubleDouble::full_dd_add(p, d_log), g);
-        r = DoubleDouble::new(-v.lo, -v.hi);
+        (DoubleDouble::sub(p, d_log), err)
     } else {
-        // For negative x, since (G is gamma function)
-        // -x*G(-x)*G(x) = pi/sin(pi*x),
-        // we have
-        // G(x) = pi/(sin(pi*x)*(-x)*G(-x))
-        // since G(-x) is positive, sign(G(x)) = sign(sin(pi*x)) for x<0
-        // Hence, for x<0, signgam = sign(sin(pi*x)) and
-        // lgamma(x) = log(|Gamma(x)|) = log(pi/(|x*sin(pi*x)|)) - lgamma(-x);
-        //
-        // sin(pi*x) = pi * f * sinc(f), where f is distance to the nearest integer, then
-        // lgamma(x) = -log(f) - log(sinc(f)) - (lgamma(-x) + log(-x))
-        let mut fraction = ax - y1; // excess over the boundary
-        if fraction > 0.5 {
-            fraction = 1. - fraction; // exact
-        }
-        // log(sin(pi*f)/(pi*f)) is approximated by polynomials around c = i/32,
-        // see notes/lgamma_tables.py
-        let i = (fraction * 32. + 0.5) as usize;
-        let t = f_fmla(i as f64, -0.03125, fraction); // exact
+        // Reflection with f the distance to the nearest pole:
+        // lgamma(-a) = -log(sinc(f)) - log(f) - log(a) - lgamma(a).
+        let fraction = ax - n;
+        let f = fraction.min(1. - fraction);
+        let (i, t) = reduce(f, 0.03125);
         let c = &LGAMMA_LOG_SINC.0[i];
-        let p = lgamma_poly(t, c);
-        let d_log = fast_log_d_to_dd(fraction);
-        let (s, s_err) = lgamma_stirling_fast(ax, 0.5);
-        // fast_log_d_to_dd relative error is 2^-73.5 since f <= 0.5
-        err = f_fmla(
+        let p = poly_full(t, c, bk);
+        let (g, g_err, d_log) = if ax < 12. {
+            let (cg, u) = gamma_grid(ax);
+            let g = grid_poly(u, cg, bk);
+            (
+                g,
+                lgamma_poly_err(u, cg, g),
+                lgamma_log_dd(bk.exact_mult(f, ax), bk),
+            )
+        } else {
+            // Include log(a) in the Stirling expansion.
+            let (s, e) = lgamma_stirling_fast(ax, 0.5, bk);
+            (s, e, lgamma_log(f, bk))
+        };
+        let err = bk.fma(
             d_log.hi.abs(),
-            f64::from_bits(0x3b60000000000000), // 2^-73
-            (s_err + lgamma_poly_err(t, c, p)) + f64::from_bits(0x3b90000000000000), // 2^-70
+            LOG_ERR,
+            lgamma_poly_err(t, c, p) + g_err + LOG_NEAR_ONE_ERR,
         );
-        let v = DoubleDouble::full_dd_add(DoubleDouble::full_dd_add(p, d_log), s);
-        r = DoubleDouble::new(-v.lo, -v.hi);
-    }
+        (-DoubleDouble::add(DoubleDouble::add(p, d_log), g), err)
+    };
     // lgamma(x) has two zeros in each interval (-n-1, -n) for n >= 2, where either
     // formula cancels out.
-    if r.hi.abs() < f64::from_bits(0x3f10000000000000) && (2. ..15.).contains(&ax) {
+    if r.to_f64().abs() < f64::from_bits(0x3f10000000000000) && (2. ..15.).contains(&ax) {
         return (lgamma_near_negative_zero(x, ax), 0., signgam);
     }
     (r, err, signgam)
 }
 
-/// Computes log(gamma(x))
+/// Computes log(|Gamma(x)|).
 ///
 /// ulp 0.5
 pub fn f_lgamma(x: f64) -> f64 {
-    let nx = x.to_bits().wrapping_shl(1);
-    if nx >= 0xfeaea9b24f16a34cu64 || nx == 0 {
-        // |x| >= 0x1.006df1bfac84ep+1015, zero, inf or NaN
-        if x.is_nan() {
-            return f64::NAN;
-        }
-        return f64::INFINITY;
-    }
-
-    lgamma_core(x).0.to_f64()
+    lgamma_core(x).0.hi
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_residuals_are_exact() {
+        // h = RN(a + t*p). Both a and h lie on the ulp grid of the
+        // smaller magnitude. If their difference fits in that binade
+        // or below, it is exact. The same bounds give |a| >= |t*p|
+        // for the portable fast two-sum, except for the trivial a = 0.
+        for (i, c) in LGAMMA_POLY.0.iter().enumerate() {
+            let radius = match i {
+                0..=48 => 1. / 32.,
+                49..=81 => 1. / 8.,
+                _ => 1. / 64.,
+            };
+            let mut p = f64::from_bits(c[4]).abs();
+            for j in [2, 0] {
+                let a = f64::from_bits(c[j]).abs();
+                let upper = (a + radius * p) * (1. + 8. * f64::EPSILON);
+                let delta = radius * p + 8. * f64::EPSILON * upper;
+                if a != 0. {
+                    assert!(
+                        a > delta && delta.to_bits() >> 52 <= (a - delta).to_bits() >> 52,
+                        "grid row {i}, coefficient {j}"
+                    );
+                }
+                p = upper;
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_and_rounding() {
+        // MPFR round-to-nearest. The last two finite inputs used to
+        // saturate, and x*log(x) overflowed before subtracting x.
+        for (input, expected, sign) in [
+            (0x7e73_4413_509f_79fd, 0x7f0a_0d37_1f47_5a41, 1),
+            (0x7f57_4c5e_34d4_8c3e, 0x7fef_f45a_3888_4545, 1),
+            (0x7f57_54d9_278b_51a5, 0x7fef_ffff_ffff_fffc, 1),
+            (0x7f57_54d9_278b_51a6, 0x7fef_ffff_ffff_fffe, 1),
+            (0x7f57_54d9_278b_51a7, 0x7fef_ffff_ffff_ffff, 1),
+            (0x7f57_54d9_278b_51a8, 0x7ff0_0000_0000_0000, 1),
+            (0xff57_54d9_278b_51a8, 0x7ff0_0000_0000_0000, -1),
+            (0x0007_3e16_5e80_b0ef, 0x4086_2983_25bc_fca2, 1),
+            (0x3fca_e9b6_38f9_bd3e, 0x3ff7_89d5_5568_7810, 1),
+            (0xbfd5_db9f_d901_a8d9, 0x3ff6_36cc_f83e_24f6, -1),
+            (0x3fff_8313_f8a3_45a6, 0xbf89_ca0e_eb37_8a8e, 1),
+            (0xc003_a7fc_9600_f86c, 0x3c90_323b_6d1f_e86d, -1),
+        ] {
+            let x = f64::from_bits(input);
+            assert_eq!(f_lgamma(x).to_bits(), expected, "{x:?}");
+            let (y, s) = crate::f_lgamma_r(x);
+            assert_eq!((y.to_bits(), s), (expected, sign), "{x:?}");
+        }
+    }
+
     #[test]
     fn test_lgamma() {
         assert_eq!(f_lgamma(0.), f64::INFINITY);
@@ -696,8 +669,6 @@ mod tests {
         assert_eq!(f_lgamma(2.0000000026484486), 0.0000000011197225706325235);
         assert_eq!(f_lgamma(f64::INFINITY), f64::INFINITY);
         assert!(f_lgamma(f64::NAN).is_nan());
-        // assert_eq!(f_lgamma(1.2902249255008019e301),
-        //            8932652024571557000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.);
         assert_eq!(
             f_lgamma(2.000000000000014),
             0.000000000000006008126761947661

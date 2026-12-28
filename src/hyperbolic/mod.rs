@@ -39,10 +39,11 @@ mod hyp_core;
 mod sinh;
 mod sinhf;
 mod tanh;
+mod tanh_table;
 mod tanhf;
 
 use crate::dyadic_float::DyadicFloat128;
-use crate::exponents::{LN2_F128, dyadic_div_small, rational128_exp};
+use crate::exponents::{LN2_F128, rational128_exp};
 use crate::logs::log_dyadic;
 
 /// Arithmetic the hyperbolic functions need, in two flavours: `GenHypBackend` is
@@ -171,33 +172,6 @@ pub(crate) fn sinh_cosh_dyadic(ax: f64, is_sinh: bool) -> f64 {
     let mut r = if is_sinh { ep - em } else { ep + em };
     r.exponent -= 1;
     r.fast_as_f64()
-}
-
-/// Hard-case evaluation of tanh(ax) for finite `ax > 0`, rounded once to nearest.
-///
-/// For ax < 0.5, tanh(ax) = ax * S / C with S = sinh(ax)/ax and C = cosh(ax) from
-/// their Taylor series to degree 32 (remainder below 2^-149, both near 1, so nothing
-/// cancels and the result is within about 2^-124 even for tiny ax). Above,
-/// tanh(ax) = (1 - E)/(1 + E) with E = e^(-2ax) from `rational128_exp` (about 2^-122),
-/// and 1 - E >= 0.63 loses less than a bit. Replaces the CORE-MATH table of
-/// exceptional cases.
-#[cold]
-#[inline(never)]
-pub(crate) fn tanh_dyadic(ax: f64) -> f64 {
-    let one = DyadicFloat128::new_from_f64(1.0);
-    if ax < 0.5 {
-        let x = DyadicFloat128::new_from_f64(ax);
-        let x2 = x * x;
-        let (mut s, mut c) = (one, one);
-        for k in (1..=16u64).rev() {
-            // s = 1 + x^2/((2k)(2k+1)) s, c = 1 + x^2/((2k-1)(2k)) c
-            s = one + dyadic_div_small(x2 * s, (2 * k) * (2 * k + 1));
-            c = one + dyadic_div_small(x2 * c, (2 * k - 1) * (2 * k));
-        }
-        return (x * s * c.reciprocal()).fast_as_f64();
-    }
-    let e = rational128_exp(-2.0 * ax);
-    ((one - e) * (one + e).reciprocal()).fast_as_f64()
 }
 
 /// Natural logarithm of `z` in `[1, 2^1000)`, as log(zh) + log1p(r), where zh is `z`

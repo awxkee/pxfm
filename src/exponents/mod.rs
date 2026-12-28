@@ -51,7 +51,9 @@ pub(crate) use exp::{
     EXP_REDUCE_T0, EXP_REDUCE_T1, EXP_SHIFT, EXP2_DIV128, EXP2_DIV16384, exp_table, exp2_table,
 };
 pub use exp::{exp, f_exp};
-pub(crate) use exp_f128::{rational128_exp, rational128_exp2, rational128_exp10};
+pub(crate) use exp_f128::{
+    one_minus_exp_neg_q128, rational128_exp, rational128_exp2, rational128_exp10,
+};
 pub use exp2::f_exp2;
 pub(crate) use exp2f::dirty_exp2f;
 pub use exp2f::f_exp2f;

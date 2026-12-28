@@ -26,11 +26,6 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-#[cfg(feature = "gamma")]
-use crate::common::f_fmla;
-#[cfg(feature = "gamma")]
-use crate::rounding::CpuRound;
-
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct ArgumentReducerPi {
     pub(crate) x: f64,
@@ -79,26 +74,4 @@ impl ArgumentReducerPi {
             kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
         })
     }
-
-    // Return k and y, where
-    // k = round(x * 2 / pi) and y = (x * 2 / pi) - k.
-    #[cfg(feature = "gamma")]
-    #[inline(always)]
-    pub(crate) fn reduce_0p25(self) -> (f64, i64) {
-        let kd = (self.x + self.x).cpu_round();
-        let y = f_fmla(kd, -0.5, self.x);
-        (y, unsafe {
-            kd.to_int_unchecked::<i64>() // indeterminate values is always filtered out before this call, as well only lowest bits are used
-        })
-    }
-
-    //
-    // // Return k and y, where
-    // // k = round(x * 2 / pi) and y = (x * 2 / pi) - k.
-    // #[inline]
-    // pub(crate) fn reduce_0p10(self) -> (f64, i64) {
-    //     let kd = (self.x * 4.).round();
-    //     let y = f_fmla(kd, -0.25, self.x);
-    //     (y, kd as i64)
-    // }
 }
